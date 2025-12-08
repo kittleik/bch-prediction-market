@@ -1,0 +1,5 @@
+{
+  "name": "BCH Predict",
+  "description": "A decentralized prediction market on Bitcoin Cash using CashScript and CashTokens.",
+  "requestFramePermissions": []
+}
