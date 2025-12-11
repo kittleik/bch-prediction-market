@@ -10,7 +10,7 @@ interface MarketTabsProps {
 }
 
 const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets }) => {
-  const [activeTab, setActiveTab] = useState<'volume' | 'holders' | 'activity'>('volume');
+  const [activeTab, setActiveTab] = useState<'volume' | 'holders' | 'activity'>('activity');
   const [filterOutcomeId, setFilterOutcomeId] = useState<string>('all');
 
   // Combine markets to get all possible outcomes in the group
@@ -82,14 +82,14 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets }) => {
       {/* Tabs Header */}
       <div className="flex border-b border-slate-700">
         <button
-          onClick={() => setActiveTab('volume')}
+          onClick={() => setActiveTab('activity')}
           className={`flex items-center gap-2 px-6 py-4 text-sm font-medium transition-colors border-b-2 ${
-            activeTab === 'volume'
+            activeTab === 'activity'
               ? 'border-bch-green text-white bg-slate-800/50'
               : 'border-transparent text-slate-400 hover:text-white hover:bg-slate-800/30'
           }`}
         >
-          <BarChart3 size={16} /> Volume
+          <Activity size={16} /> Activity
         </button>
         <button
           onClick={() => setActiveTab('holders')}
@@ -102,14 +102,14 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets }) => {
           <Users size={16} /> Top Holders
         </button>
         <button
-          onClick={() => setActiveTab('activity')}
+          onClick={() => setActiveTab('volume')}
           className={`flex items-center gap-2 px-6 py-4 text-sm font-medium transition-colors border-b-2 ${
-            activeTab === 'activity'
+            activeTab === 'volume'
               ? 'border-bch-green text-white bg-slate-800/50'
               : 'border-transparent text-slate-400 hover:text-white hover:bg-slate-800/30'
           }`}
         >
-          <Activity size={16} /> Activity
+          <BarChart3 size={16} /> Volume
         </button>
         {/* Comments tab - commented out for now
         <button
