@@ -366,36 +366,40 @@ const TradeForm: React.FC<TradeFormProps> = ({
              </div>
         </div>
 
-        {/* Buy/Sell Tabs */}
-        <div className="flex bg-slate-900 rounded-lg p-1 mb-4">
-          <button 
-            onClick={() => setMode('buy')}
-            className={`flex-1 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'buy' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
-          >
-            Buy
-          </button>
-          <button 
-            onClick={() => setMode('sell')}
-            className={`flex-1 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'sell' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
-          >
-            Sell
-          </button>
-        </div>
+        {/* Buy/Sell Tabs with Order Type */}
+        <div className="flex items-center justify-between mb-5">
+          {/* Buy/Sell Toggle */}
+          <div className="flex bg-slate-900 rounded-lg p-1">
+            <button 
+              onClick={() => setMode('buy')}
+              className={`px-5 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'buy' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
+            >
+              Buy
+            </button>
+            <button 
+              onClick={() => setMode('sell')}
+              className={`px-5 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'sell' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
+            >
+              Sell
+            </button>
+          </div>
 
-        {/* Order Type Selector */}
-        <div className="flex bg-slate-900/50 rounded-lg p-1 mb-5">
-          <button 
-            onClick={() => setOrderType('market')}
-            className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${orderType === 'market' ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-slate-300'}`}
-          >
-            Market
-          </button>
-          <button 
-            onClick={() => setOrderType('limit')}
-            className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${orderType === 'limit' ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-slate-300'}`}
-          >
-            Limit
-          </button>
+          {/* Order Type - subtle text toggle */}
+          <div className="flex items-center gap-1 text-xs">
+            <button 
+              onClick={() => setOrderType('market')}
+              className={`px-2 py-1 rounded transition-all ${orderType === 'market' ? 'text-white font-medium' : 'text-slate-500 hover:text-slate-300'}`}
+            >
+              Market
+            </button>
+            <span className="text-slate-600">|</span>
+            <button 
+              onClick={() => setOrderType('limit')}
+              className={`px-2 py-1 rounded transition-all ${orderType === 'limit' ? 'text-white font-medium' : 'text-slate-500 hover:text-slate-300'}`}
+            >
+              Limit
+            </button>
+          </div>
         </div>
 
         {/* Outcome Selector (YES/NO) */}
