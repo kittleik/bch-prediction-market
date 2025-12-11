@@ -1,0 +1,66 @@
+# BCH Prediction Market - Project Rules
+
+## Documentation Requirements
+
+**IMPORTANT: Always update relevant documentation when making code changes.**
+
+When modifying code in this project, you MUST:
+
+1. **Smart Contracts (`contracts/*.cash`)**
+   - Update `contracts/README.md` with any changes to:
+     - Contract parameters
+     - Function signatures
+     - State formats
+     - Opcode/byte counts
+   - Add inline comments explaining complex logic
+
+2. **Scripts (`scripts/*.ts`)**
+   - Update relevant README sections if script behavior changes
+   - Keep JSDoc comments current
+
+3. **Tests (`tests/**/*.test.ts`)**
+   - Document what each test validates
+   - Update test counts in documentation
+
+4. **New Features**
+   - Add documentation before marking feature complete
+   - Include usage examples where appropriate
+
+## Project Structure
+
+```
+contracts/     - CashScript smart contracts (.cash files)
+artifacts/     - Compiled contract artifacts (auto-generated)
+scripts/       - Deployment and utility scripts
+tests/         - Jest test suites
+src/sdk/       - TypeScript SDK wrappers for contracts
+```
+
+## CashScript Conventions
+
+- Use `pragma cashscript ^0.12.0;` for all contracts
+- Add descriptive comments for all functions
+- Use `console.log()` for debugging (removed in production)
+- Keep opcodes under 201 for standard transactions
+- Use meaningful error messages in `require()` statements
+
+## Testing Requirements
+
+- All contracts must have corresponding test files
+- Test both success and failure cases
+- Use `MockNetworkProvider` for unit tests
+- Use chipnet for integration tests
+
+## Git Commit Guidelines
+
+When committing changes:
+- Reference relevant documentation updates
+- Include test results if applicable
+- Note any breaking changes
+
+## Chipnet Testing
+
+- Never use mainnet private keys in test files
+- Always use `bchtest:` addresses for chipnet
+- Fund wallets via https://tbch.googol.cash/
+

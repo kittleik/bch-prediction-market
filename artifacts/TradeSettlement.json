@@ -1,0 +1,238 @@
+{
+  "contractName": "TradeSettlement",
+  "constructorInputs": [
+    {
+      "name": "yesCategory",
+      "type": "bytes32"
+    },
+    {
+      "name": "noCategory",
+      "type": "bytes32"
+    }
+  ],
+  "abi": [
+    {
+      "name": "settle",
+      "inputs": [
+        {
+          "name": "makerPk",
+          "type": "pubkey"
+        },
+        {
+          "name": "takerPk",
+          "type": "pubkey"
+        },
+        {
+          "name": "makerSig",
+          "type": "datasig"
+        },
+        {
+          "name": "takerSig",
+          "type": "datasig"
+        },
+        {
+          "name": "orderData",
+          "type": "bytes"
+        },
+        {
+          "name": "fillAmount",
+          "type": "int"
+        }
+      ]
+    },
+    {
+      "name": "swap",
+      "inputs": [
+        {
+          "name": "tokenAmount",
+          "type": "int"
+        },
+        {
+          "name": "bchAmount",
+          "type": "int"
+        }
+      ]
+    }
+  ],
+  "bytecode": "OP_2 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_7 OP_PICK OP_1 OP_SPLIT 20 OP_SPLIT OP_8 OP_SPLIT OP_8 OP_SPLIT OP_8 OP_SPLIT OP_DROP OP_4 OP_ROLL OP_BIN2NUM OP_3 OP_ROLL OP_BIN2NUM OP_3 OP_ROLL OP_BIN2NUM OP_3 OP_ROLL OP_BIN2NUM OP_0 OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_PICK OP_5 OP_ROLL OP_EQUAL OP_4 OP_PICK OP_6 OP_ROLL OP_EQUAL OP_BOOLOR OP_VERIFY OP_10 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_10 OP_PICK OP_ROT OP_LESSTHANOREQUAL OP_VERIFY OP_6 OP_ROLL OP_8 OP_PICK OP_6 OP_ROLL OP_CHECKDATASIGVERIFY OP_5 OP_ROLL OP_6 OP_ROLL OP_6 OP_ROLL OP_CHECKDATASIGVERIFY OP_4 OP_PICK OP_SWAP OP_MUL OP_SWAP OP_0 OP_NUMEQUAL OP_IF OP_0 OP_UTXOTOKENCATEGORY OP_2 OP_PICK OP_EQUALVERIFY OP_0 OP_UTXOTOKENAMOUNT OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_2 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP e803 OP_SUB OP_1 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_DROP OP_ELSE OP_1 OP_UTXOTOKENCATEGORY OP_2 OP_PICK OP_EQUALVERIFY OP_1 OP_UTXOTOKENAMOUNT OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP e803 OP_SUB OP_0 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_3 OP_PICK OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_5 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_DROP OP_ENDIF OP_2DROP OP_2DROP OP_1 OP_ELSE OP_ROT OP_1 OP_NUMEQUALVERIFY OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_3 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_0 OP_UTXOTOKENCATEGORY OP_DUP OP_ROT OP_EQUAL OP_OVER OP_3 OP_ROLL OP_EQUAL OP_BOOLOR OP_VERIFY OP_0 OP_UTXOTOKENAMOUNT OP_2 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_UTXOVALUE OP_3 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_LESSTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTBYTECODE OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY e803 OP_SUB OP_1 OP_OUTPUTVALUE OP_LESSTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUAL OP_ENDIF",
+  "source": "pragma cashscript ^0.12.0;\n\n/**\n * TradeSettlement Contract - CLOB Order Settlement\n * \n * Enables atomic peer-to-peer trades of YES/NO tokens for BCH.\n * Orders are signed off-chain and settled on-chain atomically.\n * \n * Architecture:\n *   - Maker creates and signs a limit order off-chain\n *   - Taker finds a matching order and creates counter-order\n *   - Settlement transaction executes the atomic swap\n * \n * Order Message Format (57 bytes):\n *   - bytes1 side:        0x00 = SELL tokens, 0x01 = BUY tokens\n *   - bytes32 tokenCat:   Token category (YES or NO)\n *   - bytes8 amount:      Token amount (little-endian int64)\n *   - bytes8 price:       Price per token in sats (little-endian int64)\n *   - bytes8 nonce:       Unique order ID for replay protection\n * \n * Total: 1 + 32 + 8 + 8 + 8 = 57 bytes\n * \n * Note: Expiry is checked off-chain by the SDK before submitting.\n */\ncontract TradeSettlement(\n    bytes32 yesCategory,    // YES token category (little-endian)\n    bytes32 noCategory      // NO token category (little-endian)\n) {\n    /**\n     * Settle a matched trade between maker and taker\n     * \n     * For SELL order: Maker sells tokens, receives BCH\n     *   Input 0: Maker's tokens\n     *   Input 1: Taker's BCH\n     *   Output 0: Tokens to taker\n     *   Output 1: BCH to maker\n     * \n     * For BUY order: Maker buys tokens, sends BCH\n     *   Input 0: Maker's BCH  \n     *   Input 1: Taker's tokens\n     *   Output 0: BCH to taker (seller)\n     *   Output 1: Tokens to maker (buyer)\n     * \n     * @param makerPk - Maker's public key\n     * @param takerPk - Taker's public key\n     * @param makerSig - Maker's signature over order data\n     * @param takerSig - Taker's signature over order data\n     * @param orderData - Serialized order (61 bytes)\n     * @param fillAmount - Amount to fill (for partial fills)\n     */\n    function settle(\n        pubkey makerPk,\n        pubkey takerPk,\n        datasig makerSig,\n        datasig takerSig,\n        bytes orderData,\n        int fillAmount\n    ) {\n        // Parse order data (57 bytes total)\n        // Format: side(1) + tokenCat(32) + amount(8) + price(8) + nonce(8)\n        bytes1 sideByte, bytes rest1 = orderData.split(1);\n        bytes32 tokenCategory, bytes rest2 = rest1.split(32);\n        bytes8 amountBytes, bytes rest3 = rest2.split(8);\n        bytes8 priceBytes, bytes rest4 = rest3.split(8);\n        bytes8 nonceBytes = bytes8(rest4.split(8)[0]);\n        \n        int side = int(sideByte);\n        int amount = int(amountBytes);\n        int price = int(priceBytes);\n        int nonce = int(nonceBytes);\n        \n        // Nonce provides replay protection via signature uniqueness\n        require(nonce >= 0, \"Invalid nonce\");\n        \n        // Validate token category is YES or NO\n        require(\n            tokenCategory == yesCategory || tokenCategory == noCategory,\n            \"Invalid token\"\n        );\n        \n        // Validate fill amount\n        require(fillAmount > 0, \"Invalid fill\");\n        require(fillAmount <= amount, \"Overfill\");\n        \n        // Verify maker signature over order\n        require(checkDataSig(makerSig, orderData, makerPk), \"Bad maker sig\");\n        \n        // Create taker's counter-order (opposite side, same params)\n        // Taker signs the same order data to agree to the terms\n        require(checkDataSig(takerSig, orderData, takerPk), \"Bad taker sig\");\n        \n        // Calculate BCH amount: fillAmount * price\n        int bchAmount = fillAmount * price;\n        \n        // Verify atomic swap based on order side\n        if (side == 0) {\n            // SELL order: Maker sells tokens for BCH\n            // Input 0: Maker's tokens (must match category and amount)\n            require(\n                tx.inputs[0].tokenCategory == tokenCategory,\n                \"Wrong token in\"\n            );\n            require(\n                tx.inputs[0].tokenAmount >= fillAmount,\n                \"Insufficient tokens\"\n            );\n            \n            // Output 0: Tokens go to taker\n            require(\n                tx.outputs[0].tokenCategory == tokenCategory,\n                \"Wrong token out\"\n            );\n            require(\n                tx.outputs[0].tokenAmount >= fillAmount,\n                \"Token amount mismatch\"\n            );\n            \n            // Output 1: BCH goes to maker (seller)\n            // Verify BCH amount (minus reasonable fee)\n            int minBch = bchAmount - 1000; // Allow 1000 sat fee\n            require(\n                tx.outputs[1].value >= minBch,\n                \"BCH payout too low\"\n            );\n        } else {\n            // BUY order: Maker buys tokens with BCH\n            // Input 1: Taker's tokens (seller provides tokens)\n            require(\n                tx.inputs[1].tokenCategory == tokenCategory,\n                \"Wrong token in\"\n            );\n            require(\n                tx.inputs[1].tokenAmount >= fillAmount,\n                \"Insufficient tokens\"\n            );\n            \n            // Output 0: BCH goes to taker (seller)\n            int minBch = bchAmount - 1000;\n            require(\n                tx.outputs[0].value >= minBch,\n                \"BCH payout too low\"\n            );\n            \n            // Output 1: Tokens go to maker (buyer)\n            require(\n                tx.outputs[1].tokenCategory == tokenCategory,\n                \"Wrong token out\"\n            );\n            require(\n                tx.outputs[1].tokenAmount >= fillAmount,\n                \"Token amount mismatch\"\n            );\n        }\n        \n        console.log(\"Settled:\", fillAmount, \"at\", price);\n    }\n    \n    /**\n     * Direct P2P swap without order signatures\n     * \n     * Simpler version for direct trades where both parties\n     * are online and can sign the transaction together.\n     * \n     * Input 0: Seller's tokens\n     * Input 1: Buyer's BCH\n     * Output 0: Tokens to buyer\n     * Output 1: BCH to seller\n     * \n     * @param tokenAmount - Amount of tokens to swap\n     * @param bchAmount - Amount of BCH to swap\n     */\n    function swap(int tokenAmount, int bchAmount) {\n        // Validate amounts\n        require(tokenAmount > 0, \"Invalid token amount\");\n        require(bchAmount > 0, \"Invalid BCH amount\");\n        \n        // Get token category from input\n        bytes32 tokenCat = bytes32(tx.inputs[0].tokenCategory);\n        \n        // Validate token is YES or NO\n        require(\n            tokenCat == yesCategory || tokenCat == noCategory,\n            \"Invalid token\"\n        );\n        \n        // Input 0: Must have tokens\n        require(\n            tx.inputs[0].tokenAmount >= tokenAmount,\n            \"Insufficient tokens\"\n        );\n        \n        // Input 1: Must have BCH\n        require(\n            tx.inputs[1].value >= bchAmount,\n            \"Insufficient BCH\"\n        );\n        \n        // Output 0: Tokens to buyer (input 1's owner)\n        require(\n            tx.outputs[0].tokenCategory == tokenCat,\n            \"Wrong token out\"\n        );\n        require(\n            tx.outputs[0].tokenAmount >= tokenAmount,\n            \"Token amount mismatch\"\n        );\n        require(\n            tx.outputs[0].lockingBytecode == tx.inputs[1].lockingBytecode,\n            \"Tokens to buyer\"\n        );\n        \n        // Output 1: BCH to seller (input 0's owner)\n        int minBch = bchAmount - 1000; // Allow fee\n        require(\n            tx.outputs[1].value >= minBch,\n            \"BCH payout too low\"\n        );\n        require(\n            tx.outputs[1].lockingBytecode == tx.inputs[0].lockingBytecode,\n            \"BCH to seller\"\n        );\n        \n        console.log(\"Swapped:\", tokenAmount, \"for\", bchAmount);\n    }\n}\n\n",
+  "debug": {
+    "bytecode": "5279009c635779517f01207f587f587f587f75547a81537a81537a81537a8100a2695379557a875479567a879b695a7900a0695a797ba169567a5879567abb557a567a567abb54797c957c009c6300ce52798800d05479a26900d152798800d35479a2697602e8039451cc78a269756751ce52798851d05479a2697602e8039400cc78a26951d153798851d35579a26975686d6d51677b519d527900a069537900a06900ce767b8778537a879b6900d05279a26951c65379a26900d18800d3a16900cd51c78802e8039451cca16951cd00c78768",
+    "sourceMap": "51:4:156:5;;;;;61:39:61:48;;:55::56;:39::57:1;62:57:62:59:0;:45::60:1;63:54:63:55:0;:42::56:1;64:53:64:54:0;:41::55:1;65:47:65:48:0;:35::49:1;:::52;67:23:67:31:0;;:19::32:1;68:25:68:36:0;;:21::37:1;69:24:69:34:0;;:20::35:1;70:24:70:34:0;;:20::35:1;73:25:73:26:0;:16:::1;:8::45;77:12:77:25:0;;:29::40;;:12:::1;:44::57:0;;:61::71;;:44:::1;:12;76:8:79:10;82:16:82:26:0;;:29::30;:16:::1;:8::48;83:16:83:26:0;;:30::36;:16:::1;:8::50;86:29:86:37:0;;:39::48;;:50::57;;:8::77:1;90:29:90:37:0;;:39::48;;:50::57;;:8::77:1;93:24:93:34:0;;:37::42;:24:::1;96:12:96:16:0;:20::21;:12:::1;:23:125:9:0;100:26:100:27;:16::42:1;:46::59:0;;99:12:102:14:1;104:26:104:27:0;:16::40:1;:44::54:0;;:16:::1;103:12:106:14;110:27:110:28:0;:16::43:1;:47::60:0;;109:12:112:14:1;114:27:114:28:0;:16::41:1;:45::55:0;;:16:::1;113:12:116:14;120:25:120:34:0;:37::41;:25:::1;122:27:122:28:0;:16::35:1;:39::45:0;:16:::1;121:12:124:14;96:23:125:9;125:15:153::0;129:26:129:27;:16::42:1;:46::59:0;;128:12:131:14:1;133:26:133:27:0;:16::40:1;:44::54:0;;:16:::1;132:12:135:14;138:25:138:34:0;:37::41;:25:::1;140:27:140:28:0;:16::35:1;:39::45:0;:16:::1;139:12:142:14;146:27:146:28:0;:16::43:1;:47::60:0;;145:12:148:14:1;150:27:150:28:0;:16::41:1;:45::55:0;;:16:::1;149:12:152:14;125:15:153:9;;51:4:156:5;;;;172::224::0;;;174:16:174:27;;:30::31;:16:::1;:8::57;175:16:175:25:0;;:28::29;:16:::1;:8::53;178:45:178:46:0;:35::61:1;182:12:182:20:0;:24::35;:12:::1;:39::47:0;:51::61;;:39:::1;:12;181:8:184:10;188:22:188:23:0;:12::36:1;:40::51:0;;:12:::1;187:8:190:10;194:22:194:23:0;:12::30:1;:34::43:0;;:12:::1;193:8:196:10;200:23:200:24:0;:12::39:1;199:8:202:10;204:23:204:24:0;:12::37:1;:::52;203:8:206:10;208:23:208:24:0;:12::41:1;:55::56:0;:45::73:1;207:8:210:10;213:33:213:37:0;:21:::1;215:23:215:24:0;:12::31:1;:::41;214:8:217:10;219:23:219:24:0;:12::41:1;:55::56:0;:45::73:1;218:8:221:10;25:0:225:1",
+    "logs": [
+      {
+        "ip": 143,
+        "line": 155,
+        "data": [
+          "Settled:",
+          {
+            "stackIndex": 3,
+            "type": "int",
+            "ip": 143
+          },
+          "at",
+          {
+            "type": "int",
+            "stackIndex": 1,
+            "ip": 73
+          }
+        ]
+      },
+      {
+        "ip": 207,
+        "line": 223,
+        "data": [
+          "Swapped:",
+          {
+            "type": "int",
+            "stackIndex": 1,
+            "ip": 188
+          },
+          "for",
+          {
+            "type": "int",
+            "stackIndex": 0,
+            "ip": 195
+          }
+        ]
+      }
+    ],
+    "requires": [
+      {
+        "ip": 34,
+        "line": 73,
+        "message": "Invalid nonce"
+      },
+      {
+        "ip": 46,
+        "line": 76,
+        "message": "Invalid token"
+      },
+      {
+        "ip": 51,
+        "line": 82,
+        "message": "Invalid fill"
+      },
+      {
+        "ip": 56,
+        "line": 83,
+        "message": "Overfill"
+      },
+      {
+        "ip": 63,
+        "line": 86,
+        "message": "Bad maker sig"
+      },
+      {
+        "ip": 70,
+        "line": 90,
+        "message": "Bad taker sig"
+      },
+      {
+        "ip": 83,
+        "line": 99,
+        "message": "Wrong token in"
+      },
+      {
+        "ip": 89,
+        "line": 103,
+        "message": "Insufficient tokens"
+      },
+      {
+        "ip": 94,
+        "line": 109,
+        "message": "Wrong token out"
+      },
+      {
+        "ip": 100,
+        "line": 113,
+        "message": "Token amount mismatch"
+      },
+      {
+        "ip": 108,
+        "line": 121,
+        "message": "BCH payout too low"
+      },
+      {
+        "ip": 115,
+        "line": 128,
+        "message": "Wrong token in"
+      },
+      {
+        "ip": 121,
+        "line": 132,
+        "message": "Insufficient tokens"
+      },
+      {
+        "ip": 129,
+        "line": 139,
+        "message": "BCH payout too low"
+      },
+      {
+        "ip": 134,
+        "line": 145,
+        "message": "Wrong token out"
+      },
+      {
+        "ip": 140,
+        "line": 149,
+        "message": "Token amount mismatch"
+      },
+      {
+        "ip": 154,
+        "line": 174,
+        "message": "Invalid token amount"
+      },
+      {
+        "ip": 159,
+        "line": 175,
+        "message": "Invalid BCH amount"
+      },
+      {
+        "ip": 170,
+        "line": 181,
+        "message": "Invalid token"
+      },
+      {
+        "ip": 176,
+        "line": 187,
+        "message": "Insufficient tokens"
+      },
+      {
+        "ip": 182,
+        "line": 193,
+        "message": "Insufficient BCH"
+      },
+      {
+        "ip": 185,
+        "line": 199,
+        "message": "Wrong token out"
+      },
+      {
+        "ip": 189,
+        "line": 203,
+        "message": "Token amount mismatch"
+      },
+      {
+        "ip": 194,
+        "line": 207,
+        "message": "Tokens to buyer"
+      },
+      {
+        "ip": 200,
+        "line": 214,
+        "message": "BCH payout too low"
+      },
+      {
+        "ip": 206,
+        "line": 218,
+        "message": "BCH to seller"
+      }
+    ]
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.12.0"
+  },
+  "updatedAt": "2025-12-10T17:15:20.162Z"
+}

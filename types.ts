@@ -21,6 +21,9 @@ export interface Market {
   outcomeLabel?: string; // Label for this specific market's YES outcome (e.g. "Wolves", "Draw")
   color?: string;        // Hex color for the outcome bar (e.g. team color)
   sortOrder?: number;    // Explicit order for display in tabs
+  // On-chain fields (populated when market is deployed)
+  tokenCategory?: string; // CashToken category ID (hex) for this market's YES/NO tokens
+  contractAddress?: string; // Address of the prediction market contract
 }
 
 export interface OrderBookEntry {

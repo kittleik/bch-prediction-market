@@ -1,0 +1,321 @@
+pragma cashscript ^0.12.0;
+
+/**
+ * ConditionalTokens Contract (MVP)
+ * 
+ * Core prediction market primitive that manages YES/NO outcome tokens.
+ * Users can:
+ *   1. mint() - Deposit BCH, receive equal amounts of YES and NO tokens
+ *   2. redeem() - After market resolution, exchange winning tokens for BCH
+ *   3. merge() - Exchange equal YES/NO tokens back to BCH (exit before resolution)
+ * 
+ * Token Design:
+ *   - YES tokens: fungible tokens with yesCategory
+ *   - NO tokens: fungible tokens with noCategory
+ *   - Both are minted 1:1 with deposited BCH (1 sat = 1 YES + 1 NO)
+ *   - After resolution, winning tokens can be redeemed 1:1 for BCH
+ * 
+ * Contract State (stored in NFT commitment - 40 bytes max):
+ *   - bytes1 resolved: 0x00 = unresolved, 0x01 = resolved
+ *   - bytes1 outcome: 0x00 = NO won, 0x01 = YES won (only valid if resolved)
+ *   - bytes4 resolutionBlock: block height when resolved (0 if unresolved)
+ * 
+ * The contract holds:
+ *   - Minting NFT (for creating YES/NO tokens)
+ *   - BCH collateral
+ *   - Contract state in NFT commitment
+ */
+contract ConditionalTokens(
+    bytes32 yesCategory,    // Token category for YES outcome tokens
+    bytes32 noCategory,     // Token category for NO outcome tokens  
+    pubkey oraclePk,        // Oracle public key for resolution
+    int minResolutionBlock  // Minimum block for resolution (prevents early resolution)
+) {
+    /**
+     * Mint new YES/NO token pairs by depositing BCH
+     * 
+     * Input 0: Contract UTXO with minting NFT
+     * Input 1+: Depositor's BCH UTXOs
+     * 
+     * Output 0: Contract with updated BCH balance
+     * Output 1: YES tokens to depositor  
+     * Output 2: NO tokens to depositor
+     * Output 3: Optional BCH change to depositor
+     */
+    function mint(int depositAmount) {
+        // Contract must be first input
+        require(this.activeInputIndex == 0, "Contract must be first input");
+        
+        // Parse contract state from NFT commitment
+        bytes commitment = tx.inputs[0].nftCommitment;
+        bytes1 resolved = commitment.split(1)[0];
+        
+        // Market must not be resolved
+        require(resolved == 0x00, "Market already resolved");
+        
+        // Contract must continue with same state
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == commitment,
+            "State must not change"
+        );
+        
+        // BCH balance must increase by deposit amount
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value + depositAmount,
+            "Must deposit BCH"
+        );
+        
+        // Output 1: YES tokens to depositor (equal to deposit amount)
+        require(
+            tx.outputs[1].tokenCategory == yesCategory,
+            "Output 1 must be YES tokens"
+        );
+        require(
+            tx.outputs[1].tokenAmount == depositAmount,
+            "YES amount must equal deposit"
+        );
+        
+        // Output 2: NO tokens to depositor (equal to deposit amount)
+        require(
+            tx.outputs[2].tokenCategory == noCategory,
+            "Output 2 must be NO tokens"
+        );
+        require(
+            tx.outputs[2].tokenAmount == depositAmount,
+            "NO amount must equal deposit"
+        );
+        
+        // Limit outputs to prevent unauthorized minting
+        require(tx.outputs.length <= 4, "Too many outputs");
+        
+        // Optional change output must not have tokens
+        if (tx.outputs.length == 4) {
+            require(
+                tx.outputs[3].tokenCategory == 0x,
+                "Change must not have tokens"
+            );
+        }
+        
+        console.log("Minted pairs:", depositAmount);
+    }
+    
+    /**
+     * Merge equal YES/NO tokens back to BCH
+     * Allows exiting position before market resolution
+     * 
+     * Input 0: Contract UTXO
+     * Input 1: YES tokens to burn
+     * Input 2: NO tokens to burn
+     * 
+     * Output 0: Contract with reduced BCH
+     * Output 1: BCH to user
+     * Output 2-3: Optional token change outputs
+     */
+    function merge(int mergeAmount) {
+        // Contract must be first input
+        require(this.activeInputIndex == 0, "Contract must be first input");
+        
+        // Parse contract state
+        bytes commitment = tx.inputs[0].nftCommitment;
+        bytes1 resolved = commitment.split(1)[0];
+        
+        // Market must not be resolved
+        require(resolved == 0x00, "Market already resolved");
+        
+        // Input 1 must be YES tokens
+        require(
+            tx.inputs[1].tokenCategory == yesCategory,
+            "Input 1 must be YES tokens"
+        );
+        require(
+            tx.inputs[1].tokenAmount >= mergeAmount,
+            "Insufficient YES tokens"
+        );
+        
+        // Input 2 must be NO tokens  
+        require(
+            tx.inputs[2].tokenCategory == noCategory,
+            "Input 2 must be NO tokens"
+        );
+        require(
+            tx.inputs[2].tokenAmount >= mergeAmount,
+            "Insufficient NO tokens"
+        );
+        
+        // Contract must continue with same state
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == commitment,
+            "State must not change"
+        );
+        
+        // Release BCH to user (minus small fee for miner)
+        int minerFee = 1000;
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value - mergeAmount - minerFee,
+            "Incorrect BCH release"
+        );
+        
+        // Output 1: BCH to user (same address as token input)
+        require(
+            tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
+            "BCH must go to token provider"
+        );
+        require(
+            tx.outputs[1].value >= mergeAmount - minerFee,
+            "Must release BCH to user"
+        );
+        require(
+            tx.outputs[1].tokenCategory == 0x,
+            "User output must not have tokens"
+        );
+        
+        // Handle token change outputs (optional)
+        // Tokens are burned if not returned - TransactionBuilder handles this
+        require(tx.outputs.length <= 4, "Too many outputs");
+        
+        console.log("Merged pairs:", mergeAmount);
+    }
+    
+    /**
+     * Redeem winning tokens for BCH after market resolution
+     * 
+     * Input 0: Contract UTXO (resolved state)
+     * Input 1: Winning tokens to redeem
+     * 
+     * Output 0: Contract with reduced BCH
+     * Output 1: BCH to winner
+     * Output 2: Optional token change
+     */
+    function redeem(int redeemAmount) {
+        // Contract must be first input
+        require(this.activeInputIndex == 0, "Contract must be first input");
+        
+        // Parse contract state
+        bytes commitment = tx.inputs[0].nftCommitment;
+        bytes1 resolvedByte, bytes remaining = commitment.split(1);
+        bytes1 outcomeByte = remaining.split(1)[0];
+        
+        // Market must be resolved
+        require(resolvedByte == 0x01, "Market not resolved");
+        
+        // Determine winning token category based on outcome and verify input
+        if (outcomeByte == 0x01) {
+            // YES won - input must be YES tokens
+            require(
+                tx.inputs[1].tokenCategory == yesCategory,
+                "Must provide winning tokens (YES)"
+            );
+        } else {
+            // NO won - input must be NO tokens
+            require(
+                tx.inputs[1].tokenCategory == noCategory,
+                "Must provide winning tokens (NO)"
+            );
+        }
+        require(
+            tx.inputs[1].tokenAmount >= redeemAmount,
+            "Insufficient winning tokens"
+        );
+        
+        // Contract must continue
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == commitment,
+            "State must not change"  
+        );
+        
+        // Release BCH to winner
+        int minerFee = 1000;
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value - redeemAmount - minerFee,
+            "Incorrect BCH release"
+        );
+        
+        // Output 1: BCH to winner (same address as token input)
+        require(
+            tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
+            "BCH must go to token provider"
+        );
+        require(
+            tx.outputs[1].value >= redeemAmount - minerFee,
+            "Must release BCH"
+        );
+        require(
+            tx.outputs[1].tokenCategory == 0x,
+            "Winner output must not have tokens"
+        );
+        
+        require(tx.outputs.length <= 3, "Too many outputs");
+        
+        console.log("Redeemed:", redeemAmount);
+    }
+    
+    /**
+     * Resolve the market using oracle signature
+     * 
+     * @param oracleSig - Oracle's datasig over the outcome message
+     * @param oracleMessage - Format: blockHeight (4) + outcome (1)
+     */
+    function resolve(datasig oracleSig, bytes oracleMessage) {
+        // Contract must be first input
+        require(this.activeInputIndex == 0, "Contract must be first input");
+        
+        // Parse current state
+        bytes commitment = tx.inputs[0].nftCommitment;
+        bytes1 resolved = commitment.split(1)[0];
+        
+        // Market must not already be resolved
+        require(resolved == 0x00, "Already resolved");
+        
+        // Parse oracle message: blockHeight (4 bytes) + outcome (1 byte)
+        bytes4 blockHeightBin, bytes outcomeBin = oracleMessage.split(4);
+        int blockHeight = int(blockHeightBin);
+        int outcome = int(outcomeBin);
+        
+        // Validate timing
+        require(blockHeight >= minResolutionBlock, "Resolution too early");
+        require(tx.time >= blockHeight, "Block height in future");
+        
+        // Validate outcome (must be 0 or 1)
+        require(outcome == 0 || outcome == 1, "Invalid outcome");
+        
+        // Verify oracle signature
+        require(checkDataSig(oracleSig, oracleMessage, oraclePk), "Invalid oracle signature");
+        
+        // Build new state: resolved (0x01) + outcome + blockHeight
+        bytes newState = 0x01 + bytes1(outcome) + blockHeightBin;
+        
+        // Contract must continue with updated state
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == newState,
+            "Invalid new state"
+        );
+        
+        // BCH must stay in contract
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value - 1000,
+            "Cannot withdraw during resolution"
+        );
+        
+        // Only allow contract output during resolution
+        require(tx.outputs.length == 1, "Only contract output allowed");
+        
+        console.log("Market resolved with outcome:", outcome);
+    }
+}
+

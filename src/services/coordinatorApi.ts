@@ -1,0 +1,175 @@
+/**
+ * Coordinator API Client
+ * 
+ * Frontend service to interact with the coordinator backend.
+ */
+
+const COORDINATOR_URL = 'http://localhost:3002';
+
+export interface StoredMarket {
+  id: string;
+  question: string;
+  contractAddress: string;
+  tokenAddress: string;
+  yesCategory: string;
+  yesCategoryTxid: string;
+  noCategory: string;
+  noCategoryTxid: string;
+  oraclePk: string;
+  minResolutionBlock: number;
+  tokenSupply: string;
+  createdAt: string;
+  status: 'active' | 'resolved';
+  outcome?: 'yes' | 'no';
+}
+
+export interface CreateMarketRequest {
+  question: string;
+  minResolutionBlock?: number;
+}
+
+export interface CreateMarketResponse {
+  success: boolean;
+  market: StoredMarket;
+  transactions: {
+    deploy: string;
+    yesGenesis: string;
+    noGenesis: string;
+  };
+}
+
+export interface CoordinatorInfo {
+  address: string;
+  tokenAddress: string;
+  balance?: {
+    satoshis: string;
+    utxoCount: number;
+  };
+  balanceError?: string;
+}
+
+export interface BuyTokensRequest {
+  amount: number;
+  tokenType: 'yes' | 'no';
+  recipientTokenAddress: string;
+}
+
+export interface BuyTokensResponse {
+  success: boolean;
+  txid: string;
+  tokenType: string;
+  amount: string;
+  recipient: string;
+  explorerUrl: string;
+}
+
+export interface MarketSupply {
+  marketId: string;
+  yesSupply: string;
+  noSupply: string;
+  yesCategoryTxid: string;
+  noCategoryTxid: string;
+}
+
+/**
+ * Check if coordinator API is running
+ */
+export async function checkCoordinatorHealth(): Promise<boolean> {
+  try {
+    const response = await fetch(`${COORDINATOR_URL}/`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Get coordinator info
+ */
+export async function getCoordinatorInfo(): Promise<CoordinatorInfo> {
+  const response = await fetch(`${COORDINATOR_URL}/coordinator`);
+  if (!response.ok) {
+    throw new Error(`Failed to get coordinator info: ${response.status}`);
+  }
+  return response.json();
+}
+
+/**
+ * List all markets
+ */
+export async function listMarkets(): Promise<StoredMarket[]> {
+  const response = await fetch(`${COORDINATOR_URL}/markets`);
+  if (!response.ok) {
+    throw new Error(`Failed to list markets: ${response.status}`);
+  }
+  return response.json();
+}
+
+/**
+ * Get a single market by ID
+ */
+export async function getMarket(id: string): Promise<StoredMarket> {
+  const response = await fetch(`${COORDINATOR_URL}/markets/${id}`);
+  if (!response.ok) {
+    throw new Error(`Market not found: ${id}`);
+  }
+  return response.json();
+}
+
+/**
+ * Create a new market
+ */
+export async function createMarket(params: CreateMarketRequest): Promise<CreateMarketResponse> {
+  const response = await fetch(`${COORDINATOR_URL}/markets`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+  
+  const data = await response.json();
+  
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to create market');
+  }
+  
+  return data;
+}
+
+/**
+ * Buy tokens from the coordinator
+ */
+export async function buyTokens(
+  marketId: string,
+  params: BuyTokensRequest,
+): Promise<BuyTokensResponse> {
+  const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/buy`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+  
+  const data = await response.json();
+  
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to buy tokens');
+  }
+  
+  return data;
+}
+
+/**
+ * Get coordinator's token supply for a market
+ */
+export async function getMarketSupply(marketId: string): Promise<MarketSupply> {
+  const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/supply`);
+  
+  if (!response.ok) {
+    throw new Error(`Failed to get market supply: ${response.status}`);
+  }
+  
+  return response.json();
+}

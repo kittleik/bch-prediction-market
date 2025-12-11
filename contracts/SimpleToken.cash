@@ -1,0 +1,193 @@
+pragma cashscript ^0.12.0;
+
+/**
+ * SimpleToken Contract
+ * 
+ * Demonstrates CashTokens patterns needed for prediction market YES/NO shares:
+ * - Minting fungible tokens with a minting NFT
+ * - Burning tokens
+ * - Covenant enforcement of token categories
+ * 
+ * The contract holds a minting NFT that gives it authority to create new tokens.
+ * Users can deposit BCH to mint tokens at a 1:1 ratio.
+ * 
+ * Token Category:
+ * The tokenCategory is derived from the genesis transaction's txid.
+ * We pass it as a constructor parameter after token creation.
+ */
+contract SimpleToken(
+    bytes32 tokenCategory,  // Category ID for our fungible tokens
+    pubkey adminPk          // Admin public key for management functions
+) {
+    /**
+     * Mint new fungible tokens by depositing BCH collateral
+     * Tokens are minted at 1 sat = 1 token ratio
+     * 
+     * The contract UTXO must contain the minting NFT (tokenCategory + 0x02)
+     * New tokens go to the depositor's address (output 1)
+     */
+    function mint(int depositAmount) {
+        // Verify this contract has the minting NFT
+        require(this.activeInputIndex == 0, "Contract must be first input");
+        
+        // Check that input has the minting NFT
+        bytes inputCategory = tx.inputs[0].tokenCategory;
+        require(inputCategory == tokenCategory + 0x02, "Missing minting NFT");
+        
+        // Output 0: Contract continues with minting NFT and increased BCH balance
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].tokenCategory == inputCategory,
+            "Must preserve minting NFT"
+        );
+        
+        // The contract's BCH balance should increase by depositAmount
+        int inputValue = tx.inputs[0].value;
+        require(
+            tx.outputs[0].value >= inputValue + depositAmount,
+            "Must deposit BCH"
+        );
+        
+        // Output 1: Minted tokens go to depositor
+        // Amount of tokens minted equals deposit amount (1:1 ratio)
+        require(
+            tx.outputs[1].tokenCategory == tokenCategory,
+            "Wrong token category"
+        );
+        require(
+            tx.outputs[1].tokenAmount == depositAmount,
+            "Token amount must equal deposit"
+        );
+        
+        // Limit outputs to prevent unauthorized minting
+        require(tx.outputs.length <= 3, "Too many outputs");
+        
+        // Output 2 (optional): BCH change for depositor - no tokens allowed
+        if (tx.outputs.length == 3) {
+            require(
+                tx.outputs[2].tokenCategory == 0x,
+                "Change must not have tokens"
+            );
+        }
+        
+        console.log("Minted tokens:", depositAmount);
+    }
+    
+    /**
+     * Redeem tokens for BCH at 1:1 ratio
+     * Tokens are burned (not included in outputs)
+     * BCH is released to the redeemer
+     */
+    function redeem(int redeemAmount) {
+        // Verify this contract has the minting NFT
+        require(this.activeInputIndex == 0, "Contract must be first input");
+        
+        // Check that input has the minting NFT
+        bytes inputCategory = tx.inputs[0].tokenCategory;
+        require(inputCategory == tokenCategory + 0x02, "Missing minting NFT");
+        
+        // Input 1 must contain the tokens being redeemed
+        require(
+            tx.inputs[1].tokenCategory == tokenCategory,
+            "Must provide tokens to redeem"
+        );
+        require(
+            tx.inputs[1].tokenAmount >= redeemAmount,
+            "Insufficient tokens"
+        );
+        
+        // Output 0: Contract continues with minting NFT and reduced BCH balance
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].tokenCategory == inputCategory,
+            "Must preserve minting NFT"
+        );
+        
+        // The contract's BCH balance should decrease by redeemAmount
+        int inputValue = tx.inputs[0].value;
+        int minerFee = 1000;  // Fixed miner fee
+        require(
+            tx.outputs[0].value >= inputValue - redeemAmount - minerFee,
+            "Incorrect BCH release"
+        );
+        
+        // Output 1: BCH goes to redeemer (from input 1's locking bytecode)
+        require(
+            tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
+            "BCH must go to token provider"
+        );
+        require(
+            tx.outputs[1].value >= redeemAmount - minerFee,
+            "Must release BCH"
+        );
+        
+        // No tokens in output 1 - they are burned
+        require(
+            tx.outputs[1].tokenCategory == 0x,
+            "Tokens must be burned"
+        );
+        
+        // Handle token change if partial redemption
+        int tokenChange = tx.inputs[1].tokenAmount - redeemAmount;
+        if (tokenChange > 0) {
+            require(tx.outputs.length >= 3, "Need output for token change");
+            require(
+                tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,
+                "Token change to provider"
+            );
+            require(
+                tx.outputs[2].tokenCategory == tokenCategory,
+                "Wrong token change category"
+            );
+            require(
+                tx.outputs[2].tokenAmount == tokenChange,
+                "Incorrect token change"
+            );
+        }
+        
+        // Limit outputs
+        require(tx.outputs.length <= 4, "Too many outputs");
+        
+        console.log("Redeemed tokens:", redeemAmount);
+    }
+    
+    /**
+     * Admin function to withdraw excess BCH
+     * Can only be called by admin with signature
+     */
+    function adminWithdraw(sig adminSig, int amount) {
+        require(checkSig(adminSig, adminPk), "Invalid admin signature");
+        
+        // Verify this contract has the minting NFT
+        require(this.activeInputIndex == 0, "Contract must be first input");
+        
+        bytes inputCategory = tx.inputs[0].tokenCategory;
+        require(inputCategory == tokenCategory + 0x02, "Missing minting NFT");
+        
+        // Output 0: Contract continues
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].tokenCategory == inputCategory,
+            "Must preserve minting NFT"
+        );
+        
+        // BCH can be withdrawn
+        int inputValue = tx.inputs[0].value;
+        require(
+            tx.outputs[0].value >= inputValue - amount,
+            "Withdraw too much"
+        );
+        
+        console.log("Admin withdrew:", amount);
+    }
+}
+

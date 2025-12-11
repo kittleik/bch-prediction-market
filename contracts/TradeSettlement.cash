@@ -1,0 +1,226 @@
+pragma cashscript ^0.12.0;
+
+/**
+ * TradeSettlement Contract - CLOB Order Settlement
+ * 
+ * Enables atomic peer-to-peer trades of YES/NO tokens for BCH.
+ * Orders are signed off-chain and settled on-chain atomically.
+ * 
+ * Architecture:
+ *   - Maker creates and signs a limit order off-chain
+ *   - Taker finds a matching order and creates counter-order
+ *   - Settlement transaction executes the atomic swap
+ * 
+ * Order Message Format (57 bytes):
+ *   - bytes1 side:        0x00 = SELL tokens, 0x01 = BUY tokens
+ *   - bytes32 tokenCat:   Token category (YES or NO)
+ *   - bytes8 amount:      Token amount (little-endian int64)
+ *   - bytes8 price:       Price per token in sats (little-endian int64)
+ *   - bytes8 nonce:       Unique order ID for replay protection
+ * 
+ * Total: 1 + 32 + 8 + 8 + 8 = 57 bytes
+ * 
+ * Note: Expiry is checked off-chain by the SDK before submitting.
+ */
+contract TradeSettlement(
+    bytes32 yesCategory,    // YES token category (little-endian)
+    bytes32 noCategory      // NO token category (little-endian)
+) {
+    /**
+     * Settle a matched trade between maker and taker
+     * 
+     * For SELL order: Maker sells tokens, receives BCH
+     *   Input 0: Maker's tokens
+     *   Input 1: Taker's BCH
+     *   Output 0: Tokens to taker
+     *   Output 1: BCH to maker
+     * 
+     * For BUY order: Maker buys tokens, sends BCH
+     *   Input 0: Maker's BCH  
+     *   Input 1: Taker's tokens
+     *   Output 0: BCH to taker (seller)
+     *   Output 1: Tokens to maker (buyer)
+     * 
+     * @param makerPk - Maker's public key
+     * @param takerPk - Taker's public key
+     * @param makerSig - Maker's signature over order data
+     * @param takerSig - Taker's signature over order data
+     * @param orderData - Serialized order (61 bytes)
+     * @param fillAmount - Amount to fill (for partial fills)
+     */
+    function settle(
+        pubkey makerPk,
+        pubkey takerPk,
+        datasig makerSig,
+        datasig takerSig,
+        bytes orderData,
+        int fillAmount
+    ) {
+        // Parse order data (57 bytes total)
+        // Format: side(1) + tokenCat(32) + amount(8) + price(8) + nonce(8)
+        bytes1 sideByte, bytes rest1 = orderData.split(1);
+        bytes32 tokenCategory, bytes rest2 = rest1.split(32);
+        bytes8 amountBytes, bytes rest3 = rest2.split(8);
+        bytes8 priceBytes, bytes rest4 = rest3.split(8);
+        bytes8 nonceBytes = bytes8(rest4.split(8)[0]);
+        
+        int side = int(sideByte);
+        int amount = int(amountBytes);
+        int price = int(priceBytes);
+        int nonce = int(nonceBytes);
+        
+        // Nonce provides replay protection via signature uniqueness
+        require(nonce >= 0, "Invalid nonce");
+        
+        // Validate token category is YES or NO
+        require(
+            tokenCategory == yesCategory || tokenCategory == noCategory,
+            "Invalid token"
+        );
+        
+        // Validate fill amount
+        require(fillAmount > 0, "Invalid fill");
+        require(fillAmount <= amount, "Overfill");
+        
+        // Verify maker signature over order
+        require(checkDataSig(makerSig, orderData, makerPk), "Bad maker sig");
+        
+        // Create taker's counter-order (opposite side, same params)
+        // Taker signs the same order data to agree to the terms
+        require(checkDataSig(takerSig, orderData, takerPk), "Bad taker sig");
+        
+        // Calculate BCH amount: fillAmount * price
+        int bchAmount = fillAmount * price;
+        
+        // Verify atomic swap based on order side
+        if (side == 0) {
+            // SELL order: Maker sells tokens for BCH
+            // Input 0: Maker's tokens (must match category and amount)
+            require(
+                tx.inputs[0].tokenCategory == tokenCategory,
+                "Wrong token in"
+            );
+            require(
+                tx.inputs[0].tokenAmount >= fillAmount,
+                "Insufficient tokens"
+            );
+            
+            // Output 0: Tokens go to taker
+            require(
+                tx.outputs[0].tokenCategory == tokenCategory,
+                "Wrong token out"
+            );
+            require(
+                tx.outputs[0].tokenAmount >= fillAmount,
+                "Token amount mismatch"
+            );
+            
+            // Output 1: BCH goes to maker (seller)
+            // Verify BCH amount (minus reasonable fee)
+            int minBch = bchAmount - 1000; // Allow 1000 sat fee
+            require(
+                tx.outputs[1].value >= minBch,
+                "BCH payout too low"
+            );
+        } else {
+            // BUY order: Maker buys tokens with BCH
+            // Input 1: Taker's tokens (seller provides tokens)
+            require(
+                tx.inputs[1].tokenCategory == tokenCategory,
+                "Wrong token in"
+            );
+            require(
+                tx.inputs[1].tokenAmount >= fillAmount,
+                "Insufficient tokens"
+            );
+            
+            // Output 0: BCH goes to taker (seller)
+            int minBch = bchAmount - 1000;
+            require(
+                tx.outputs[0].value >= minBch,
+                "BCH payout too low"
+            );
+            
+            // Output 1: Tokens go to maker (buyer)
+            require(
+                tx.outputs[1].tokenCategory == tokenCategory,
+                "Wrong token out"
+            );
+            require(
+                tx.outputs[1].tokenAmount >= fillAmount,
+                "Token amount mismatch"
+            );
+        }
+        
+        console.log("Settled:", fillAmount, "at", price);
+    }
+    
+    /**
+     * Direct P2P swap without order signatures
+     * 
+     * Simpler version for direct trades where both parties
+     * are online and can sign the transaction together.
+     * 
+     * Input 0: Seller's tokens
+     * Input 1: Buyer's BCH
+     * Output 0: Tokens to buyer
+     * Output 1: BCH to seller
+     * 
+     * @param tokenAmount - Amount of tokens to swap
+     * @param bchAmount - Amount of BCH to swap
+     */
+    function swap(int tokenAmount, int bchAmount) {
+        // Validate amounts
+        require(tokenAmount > 0, "Invalid token amount");
+        require(bchAmount > 0, "Invalid BCH amount");
+        
+        // Get token category from input
+        bytes32 tokenCat = bytes32(tx.inputs[0].tokenCategory);
+        
+        // Validate token is YES or NO
+        require(
+            tokenCat == yesCategory || tokenCat == noCategory,
+            "Invalid token"
+        );
+        
+        // Input 0: Must have tokens
+        require(
+            tx.inputs[0].tokenAmount >= tokenAmount,
+            "Insufficient tokens"
+        );
+        
+        // Input 1: Must have BCH
+        require(
+            tx.inputs[1].value >= bchAmount,
+            "Insufficient BCH"
+        );
+        
+        // Output 0: Tokens to buyer (input 1's owner)
+        require(
+            tx.outputs[0].tokenCategory == tokenCat,
+            "Wrong token out"
+        );
+        require(
+            tx.outputs[0].tokenAmount >= tokenAmount,
+            "Token amount mismatch"
+        );
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[1].lockingBytecode,
+            "Tokens to buyer"
+        );
+        
+        // Output 1: BCH to seller (input 0's owner)
+        int minBch = bchAmount - 1000; // Allow fee
+        require(
+            tx.outputs[1].value >= minBch,
+            "BCH payout too low"
+        );
+        require(
+            tx.outputs[1].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "BCH to seller"
+        );
+        
+        console.log("Swapped:", tokenAmount, "for", bchAmount);
+    }
+}
+

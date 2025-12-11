@@ -1,0 +1,174 @@
+pragma cashscript ^0.12.0;
+
+/**
+ * ConditionalTokens MVP Contract (PRE-MINT model)
+ * 
+ * Prediction market where token supply is fixed at genesis.
+ * Users "buy" tokens from the supply, not mint new ones.
+ * 
+ * Architecture:
+ *   - State NFT (mutable): tracks resolution state
+ *   - YES supply: fungible tokens held by contract
+ *   - NO supply: fungible tokens held by contract
+ *   - BCH: deposited by buyers, redeemed by winners
+ * 
+ * Contract State (NFT commitment - 6 bytes):
+ *   - bytes1 resolved: 0x00 = unresolved, 0x01 = resolved
+ *   - bytes1 outcome: 0x00 = NO won, 0x01 = YES won  
+ *   - bytes4 resolutionBlock: block height when resolved
+ */
+contract ConditionalTokensMVP(
+    bytes32 yesCategory,    // YES token category (little-endian)
+    bytes32 noCategory,     // NO token category (little-endian)
+    pubkey oraclePk,        // Oracle public key
+    int minResolutionBlock  // Minimum block for resolution
+) {
+    /**
+     * Buy YES/NO token pairs by depositing BCH
+     * Releases tokens from pre-minted supply.
+     * 
+     * Input 0: State UTXO (this contract)
+     * Inputs 1-3: Supply UTXOs + BCH deposit (signed by coordinator)
+     * 
+     * Output 0: State UTXO (BCH increased)
+     * Output 1: YES supply (reduced)
+     * Output 2: NO supply (reduced)
+     * Output 3: YES tokens to buyer
+     * Output 4: NO tokens to buyer
+     */
+    function buy(int amount) {
+        // Must be first input
+        require(this.activeInputIndex == 0, "Not first input");
+        
+        // Check not resolved
+        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];
+        require(resolved == 0x00, "Market resolved");
+        
+        // Contract state continues unchanged
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == tx.inputs[0].nftCommitment,
+            "State unchanged"
+        );
+        
+        // BCH balance must increase by deposit amount
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value + amount,
+            "Deposit BCH"
+        );
+        
+        // Output 3: YES tokens to buyer
+        require(tx.outputs[3].tokenCategory == yesCategory, "YES to buyer");
+        require(tx.outputs[3].tokenAmount == amount, "YES amount");
+        
+        // Output 4: NO tokens to buyer
+        require(tx.outputs[4].tokenCategory == noCategory, "NO to buyer");
+        require(tx.outputs[4].tokenAmount == amount, "NO amount");
+        
+        console.log("Bought:", amount);
+    }
+    
+    /**
+     * Redeem winning tokens for BCH after resolution
+     * 
+     * Input 0: State UTXO (this contract)
+     * Input 1: Winning tokens
+     * 
+     * Output 0: State UTXO (BCH reduced)
+     * Output 1: BCH to winner
+     */
+    function redeem(int redeemAmount) {
+        // Must be first input
+        require(this.activeInputIndex == 0, "Not first input");
+        
+        // Parse state
+        bytes commitment = tx.inputs[0].nftCommitment;
+        bytes1 resolvedByte, bytes rest = commitment.split(1);
+        bytes1 outcomeByte = rest.split(1)[0];
+        
+        // Must be resolved
+        require(resolvedByte == 0x01, "Not resolved");
+        
+        // Check winning tokens provided
+        if (outcomeByte == 0x01) {
+            require(tx.inputs[1].tokenCategory == yesCategory, "Need YES");
+        } else {
+            require(tx.inputs[1].tokenCategory == noCategory, "Need NO");
+        }
+        require(tx.inputs[1].tokenAmount >= redeemAmount, "Insufficient tokens");
+        
+        // Contract continues with same state
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == commitment,
+            "State unchanged"
+        );
+        
+        // Release BCH (minus fee)
+        int fee = 1000;
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value - redeemAmount - fee,
+            "BCH release"
+        );
+        
+        // BCH to winner
+        require(
+            tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
+            "BCH to winner"
+        );
+        require(tx.outputs[1].value >= redeemAmount - fee, "Winner payout");
+        
+        console.log("Redeemed:", redeemAmount);
+    }
+    
+    /**
+     * Resolve market with oracle signature
+     * 
+     * @param oracleSig - Oracle datasig over message
+     * @param oracleMessage - blockHeight (4) + outcome (1)
+     */
+    function resolve(datasig oracleSig, bytes oracleMessage) {
+        // Must be first input
+        require(this.activeInputIndex == 0, "Not first input");
+        
+        // Check not already resolved
+        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];
+        require(resolved == 0x00, "Already resolved");
+        
+        // Parse message (5 bytes: blockHeight 4 + outcome 1)
+        bytes4 blockHeightBin, bytes remaining = oracleMessage.split(4);
+        bytes1 outcomeBin = remaining.split(1)[0];
+        int blockHeight = int(blockHeightBin);
+        int outcome = int(outcomeBin);
+        
+        // Validate timing and outcome
+        require(blockHeight >= minResolutionBlock, "Too early");
+        require(tx.time >= blockHeight, "Future block");
+        require(outcome == 0 || outcome == 1, "Invalid outcome");
+        
+        // Verify oracle signature
+        require(checkDataSig(oracleSig, oracleMessage, oraclePk), "Bad oracle sig");
+        
+        // Build new state: resolved (1) + outcome + blockHeight
+        bytes newState = 0x01 + bytes1(outcome) + blockHeightBin;
+        
+        // Contract continues with new state
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(tx.outputs[0].nftCommitment == newState, "New state");
+        
+        // Keep BCH in contract (allow small fee)
+        require(tx.outputs[0].value >= tx.inputs[0].value - 1000, "Keep BCH");
+        require(tx.outputs.length == 1, "Only contract output");
+        
+        console.log("Resolved:", outcome);
+    }
+}

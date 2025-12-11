@@ -6,17 +6,37 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "compile": "cashc contracts/*.cash -o artifacts/",
+    "compile:ts": "cashc contracts/*.cash -o artifacts/ -f ts",
+    "test": "NODE_OPTIONS='--experimental-vm-modules' jest",
+    "test:contracts": "NODE_OPTIONS='--experimental-vm-modules' jest tests/contracts",
+    "orderbook": "npx tsx scripts/start-orderbook.ts",
+    "coordinator": "npx tsx src/coordinator/server.ts",
+    "demo:trade": "npx tsx scripts/demo-secondary-trade.ts",
+    "demo:orderbook": "npx tsx scripts/demo-orderbook.ts",
+    "demo:market": "npx tsx scripts/demo-market-lifecycle.ts"
   },
   "dependencies": {
-    "recharts": "^3.5.1",
+    "@bitauth/libauth": "^3.1.0-next.8",
+    "@hono/node-server": "^1.19.7",
+    "@walletconnect/modal": "^2.7.0",
+    "@walletconnect/sign-client": "^2.23.0",
+    "cashscript": "^0.12.0",
+    "hono": "^4.10.8",
     "lucide-react": "^0.556.0",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.2.1",
     "react-dom": "^19.2.1",
-    "react": "^19.2.1"
+    "react-router-dom": "^7.10.1",
+    "recharts": "^3.5.1"
   },
   "devDependencies": {
+    "@types/jest": "^30.0.0",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "jest": "^30.2.0",
+    "ts-jest": "^29.4.6",
     "typescript": "~5.8.2",
     "vite": "^6.2.0"
   }

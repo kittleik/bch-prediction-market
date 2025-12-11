@@ -1,8 +1,9 @@
-
 import React, { useState, useRef, useEffect } from 'react';
 import Button from './Button';
 import { Market, OutcomeType } from '../types';
-import { Info, Wallet, ChevronDown, Check } from 'lucide-react';
+import { Info, Wallet, ChevronDown, Check, Loader2, AlertCircle } from 'lucide-react';
+import { useWallet, useOrderSigning, submitOrder } from '../src/wallet';
+import { OrderSide, OrderTokenType, OrderType } from '../src/sdk/types';
 
 interface TradeFormProps {
   market: Market;
@@ -21,6 +22,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
   selectedSide = OutcomeType.YES,
   onSideChange 
 }) => {
+  // Wallet state
+  const { isConnected, connect, isConnecting } = useWallet();
+  const { createAndSignOrder, isSigningOrder, signingError } = useOrderSigning();
+
   // Use props if available, otherwise internal state (fallback)
   const [internalSide, setInternalSide] = useState<OutcomeType>(OutcomeType.YES);
   const outcome = onSideChange ? selectedSide : internalSide;
@@ -33,14 +38,36 @@ const TradeForm: React.FC<TradeFormProps> = ({
   };
 
   const [mode, setMode] = useState<'buy' | 'sell'>('buy');
+  const [orderType, setOrderType] = useState<'market' | 'limit'>('market');
   const [amount, setAmount] = useState<string>('');
+  const [limitPrice, setLimitPrice] = useState<string>('');
+  const [shares, setShares] = useState<string>('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const price = outcome === OutcomeType.YES ? market.probYes : market.probNo;
-  const potentialReturn = amount ? (parseFloat(amount) / price).toFixed(2) : '0.00';
-  const potentialProfit = amount ? (parseFloat(potentialReturn) - parseFloat(amount)).toFixed(2) : '0.00';
-  const roi = amount ? (((parseFloat(potentialReturn) - parseFloat(amount)) / parseFloat(amount)) * 100).toFixed(0) : '0';
+  const currentPrice = outcome === OutcomeType.YES ? market.probYes : market.probNo;
+  
+  // Market order calculations
+  const marketPotentialReturn = amount ? (parseFloat(amount) / currentPrice).toFixed(2) : '0.00';
+  const marketPotentialProfit = amount ? (parseFloat(marketPotentialReturn) - parseFloat(amount)).toFixed(2) : '0.00';
+  const marketRoi = amount ? (((parseFloat(marketPotentialReturn) - parseFloat(amount)) / parseFloat(amount)) * 100).toFixed(0) : '0';
+
+  // Limit order calculations
+  const limitPriceNum = parseFloat(limitPrice) || 0;
+  const sharesNum = parseFloat(shares) || 0;
+  const limitTotalCost = (limitPriceNum * sharesNum).toFixed(2);
+  const limitPotentialReturn = sharesNum.toFixed(2);
+  const limitPotentialProfit = shares && limitPrice ? (sharesNum - limitPriceNum * sharesNum).toFixed(2) : '0.00';
+  const limitRoi = shares && limitPrice && limitPriceNum > 0 ? (((1 - limitPriceNum) / limitPriceNum) * 100).toFixed(0) : '0';
+
+  // Use the right values based on order type
+  const price = orderType === 'market' ? currentPrice : limitPriceNum;
+  const potentialReturn = orderType === 'market' ? marketPotentialReturn : limitPotentialReturn;
+  const potentialProfit = orderType === 'market' ? marketPotentialProfit : limitPotentialProfit;
+  const roi = orderType === 'market' ? marketRoi : limitRoi;
 
   // Sort by sortOrder if present, otherwise by ID
   const allMarkets = [market, ...relatedMarkets].sort((a, b) => {
@@ -65,10 +92,121 @@ const TradeForm: React.FC<TradeFormProps> = ({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  // Clear success/error messages after a delay
+  useEffect(() => {
+    if (submitSuccess) {
+      const timer = setTimeout(() => setSubmitSuccess(false), 3000);
+      return () => clearTimeout(timer);
+    }
+  }, [submitSuccess]);
+
+  useEffect(() => {
+    if (submitError) {
+      const timer = setTimeout(() => setSubmitError(null), 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [submitError]);
+
   // Calculate Headline text
   const headlineText = market.outcomeLabel 
     ? (market.outcomeLabel === 'Draw' ? market.outcomeLabel : `${market.outcomeLabel} Win`)
     : market.question;
+
+  // Handle trade execution
+  const handleTrade = async () => {
+    if (!isConnected) return;
+    
+    // Validate inputs based on order type
+    if (orderType === 'market' && !amount) return;
+    if (orderType === 'limit' && (!limitPrice || !shares)) return;
+
+    setIsSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      // Calculate values based on order type
+      let amountSats: bigint;
+      let priceSats: bigint;
+      
+      if (orderType === 'market') {
+        // Market order: use amount and current market price
+        amountSats = BigInt(Math.floor(parseFloat(amount) * 100000));
+        priceSats = BigInt(Math.floor(currentPrice * 100000));
+      } else {
+        // Limit order: use shares and limit price
+        amountSats = BigInt(Math.floor(parseFloat(shares) * 100000));
+        priceSats = BigInt(Math.floor(parseFloat(limitPrice) * 100000));
+      }
+
+      // Create and sign the order
+      const signedOrder = await createAndSignOrder({
+        marketId: market.id,
+        tokenCategory: market.tokenCategory || market.id, // Use market's token category
+        tokenType: outcome === OutcomeType.YES ? OrderTokenType.Yes : OrderTokenType.No,
+        side: mode === 'buy' ? OrderSide.Buy : OrderSide.Sell,
+        amount: amountSats,
+        price: priceSats,
+        orderType: orderType === 'market' ? OrderType.Market : OrderType.Limit,
+      });
+
+      // Submit to order book API
+      const result = await submitOrder(signedOrder);
+
+      if (result.success) {
+        setSubmitSuccess(true);
+        // Clear form
+        setAmount('');
+        setLimitPrice('');
+        setShares('');
+        console.log('[TradeForm] Order submitted:', result.orderId);
+      } else {
+        setSubmitError(result.error || 'Failed to submit order');
+      }
+    } catch (error: any) {
+      console.error('[TradeForm] Trade failed:', error);
+      setSubmitError(error.message || 'Trade failed');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Determine button state and text
+  const isLoading = isSigningOrder || isSubmitting || isConnecting;
+  const getButtonContent = () => {
+    if (isConnecting) {
+      return (
+        <>
+          <Loader2 className="animate-spin mr-2" size={16} />
+          Connecting...
+        </>
+      );
+    }
+    if (!isConnected) {
+      return (
+        <>
+          <Wallet size={16} className="mr-2" />
+          Connect Wallet
+        </>
+      );
+    }
+    if (isSigningOrder) {
+      return (
+        <>
+          <Loader2 className="animate-spin mr-2" size={16} />
+          Sign in Wallet...
+        </>
+      );
+    }
+    if (isSubmitting) {
+      return (
+        <>
+          <Loader2 className="animate-spin mr-2" size={16} />
+          Submitting...
+        </>
+      );
+    }
+    return `${mode === 'buy' ? 'Buy' : 'Sell'} ${outcome}`;
+  };
 
   return (
     <div className="bg-market-card border border-slate-700 rounded-xl flex flex-col h-auto overflow-hidden">
@@ -229,7 +367,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
         </div>
 
         {/* Buy/Sell Tabs */}
-        <div className="flex bg-slate-900 rounded-lg p-1 mb-5">
+        <div className="flex bg-slate-900 rounded-lg p-1 mb-4">
           <button 
             onClick={() => setMode('buy')}
             className={`flex-1 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'buy' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
@@ -241,6 +379,22 @@ const TradeForm: React.FC<TradeFormProps> = ({
             className={`flex-1 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'sell' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
           >
             Sell
+          </button>
+        </div>
+
+        {/* Order Type Selector */}
+        <div className="flex bg-slate-900/50 rounded-lg p-1 mb-5">
+          <button 
+            onClick={() => setOrderType('market')}
+            className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${orderType === 'market' ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-slate-300'}`}
+          >
+            Market
+          </button>
+          <button 
+            onClick={() => setOrderType('limit')}
+            className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${orderType === 'limit' ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-slate-300'}`}
+          >
+            Limit
           </button>
         </div>
 
@@ -275,53 +429,155 @@ const TradeForm: React.FC<TradeFormProps> = ({
           </button>
         </div>
 
-        {/* Input */}
-        <div className="mb-4">
-          <div className="flex justify-between text-xs text-slate-400 mb-1.5">
-            <span>Amount (MUSD)</span>
-            <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green">
-              <Wallet size={10} /> Bal: 1,250 MUSD
-            </span>
+        {/* Input Fields - differ based on order type */}
+        {orderType === 'market' ? (
+          // Market Order: Amount input
+          <div className="mb-4">
+            <div className="flex justify-between text-xs text-slate-400 mb-1.5">
+              <span>Amount (MUSD)</span>
+              <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green">
+                <Wallet size={10} /> Bal: 1,250 MUSD
+              </span>
+            </div>
+            <div className="relative">
+              <input 
+                type="number" 
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.00"
+                disabled={isLoading}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg py-3 px-4 text-white placeholder-slate-500 focus:outline-none focus:border-bch-green focus:ring-1 focus:ring-bch-green disabled:opacity-50"
+              />
+              <button 
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-bch-green bg-bch-green/10 px-2 py-1 rounded hover:bg-bch-green/20 disabled:opacity-50"
+                disabled={isLoading}
+              >
+                MAX
+              </button>
+            </div>
           </div>
-          <div className="relative">
-            <input 
-              type="number" 
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="0.00"
-              className="w-full bg-slate-900 border border-slate-700 rounded-lg py-3 px-4 text-white placeholder-slate-500 focus:outline-none focus:border-bch-green focus:ring-1 focus:ring-bch-green"
-            />
-            <button className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-bch-green bg-bch-green/10 px-2 py-1 rounded hover:bg-bch-green/20">
-              MAX
-            </button>
+        ) : (
+          // Limit Order: Price and Shares inputs
+          <div className="space-y-3 mb-4">
+            {/* Limit Price Input */}
+            <div>
+              <div className="flex justify-between text-xs text-slate-400 mb-1.5">
+                <span>Limit Price</span>
+                <span className="text-slate-500">
+                  Market: ${currentPrice.toFixed(2)}
+                </span>
+              </div>
+              <div className="relative">
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500">$</span>
+                <input 
+                  type="number" 
+                  value={limitPrice}
+                  onChange={(e) => setLimitPrice(e.target.value)}
+                  placeholder="0.00"
+                  step="0.01"
+                  min="0.01"
+                  max="0.99"
+                  disabled={isLoading}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg py-3 pl-8 pr-4 text-white placeholder-slate-500 focus:outline-none focus:border-bch-green focus:ring-1 focus:ring-bch-green disabled:opacity-50"
+                />
+              </div>
+            </div>
+
+            {/* Shares Input */}
+            <div>
+              <div className="flex justify-between text-xs text-slate-400 mb-1.5">
+                <span>Shares</span>
+                <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green">
+                  <Wallet size={10} /> Bal: 1,250 MUSD
+                </span>
+              </div>
+              <div className="relative">
+                <input 
+                  type="number" 
+                  value={shares}
+                  onChange={(e) => setShares(e.target.value)}
+                  placeholder="0"
+                  disabled={isLoading}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg py-3 px-4 text-white placeholder-slate-500 focus:outline-none focus:border-bch-green focus:ring-1 focus:ring-bch-green disabled:opacity-50"
+                />
+              </div>
+            </div>
+
+            {/* Total Cost Display */}
+            {limitPrice && shares && (
+              <div className="bg-slate-900/50 rounded-lg px-4 py-3 border border-slate-700/50">
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-400">Total Cost</span>
+                  <span className="text-white font-medium">{limitTotalCost} MUSD</span>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        )}
 
         {/* Summary */}
         <div className="space-y-2 mb-6 text-sm">
-          <div className="flex justify-between">
-            <span className="text-slate-400">Avg Price</span>
-            <span className="text-white font-medium">${price.toFixed(2)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-400">Est. Shares</span>
-            <span className="text-white font-medium">{potentialReturn}</span>
-          </div>
-          <div className="flex justify-between pt-2 border-t border-slate-700">
-            <span className="text-slate-400">Potential Return</span>
-            <span className="text-bch-green font-medium">+{potentialProfit} MUSD ({roi}%)</span>
-          </div>
+          {orderType === 'market' ? (
+            <>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Avg Price</span>
+                <span className="text-white font-medium">${currentPrice.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Est. Shares</span>
+                <span className="text-white font-medium">{marketPotentialReturn}</span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-slate-700">
+                <span className="text-slate-400">Potential Return</span>
+                <span className="text-bch-green font-medium">+{marketPotentialProfit} MUSD ({marketRoi}%)</span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Limit Price</span>
+                <span className="text-white font-medium">${limitPrice || '—'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Shares</span>
+                <span className="text-white font-medium">{shares || '0'}</span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-slate-700">
+                <span className="text-slate-400">If Wins</span>
+                <span className="text-bch-green font-medium">
+                  +{limitPotentialProfit} MUSD ({limitRoi}%)
+                </span>
+              </div>
+            </>
+          )}
         </div>
+
+        {/* Success Message */}
+        {submitSuccess && (
+          <div className="mb-4 p-3 bg-emerald-900/20 border border-emerald-800/50 rounded-lg flex items-center gap-2">
+            <Check className="text-emerald-400" size={16} />
+            <span className="text-emerald-400 text-sm">Order submitted successfully!</span>
+          </div>
+        )}
+
+        {/* Error Message */}
+        {(submitError || signingError) && (
+          <div className="mb-4 p-3 bg-rose-900/20 border border-rose-800/50 rounded-lg flex items-center gap-2">
+            <AlertCircle className="text-rose-400 flex-shrink-0" size={16} />
+            <span className="text-rose-400 text-sm">{submitError || signingError}</span>
+          </div>
+        )}
 
         {/* Action Button */}
         <div className="mt-auto">
           <Button 
             fullWidth 
             size="lg"
-            variant={outcome === OutcomeType.YES ? 'yes' : 'no'}
-            disabled={!amount}
+            variant={!isConnected ? 'primary' : (outcome === OutcomeType.YES ? 'yes' : 'no')}
+            disabled={isConnected && (orderType === 'market' ? !amount : (!limitPrice || !shares)) || isLoading}
+            onClick={isConnected ? handleTrade : connect}
           >
-            {mode === 'buy' ? 'Buy' : 'Sell'} {outcome}
+            {getButtonContent()}
           </Button>
           <div className="flex items-center gap-1 justify-center mt-3 text-xs text-slate-500">
             <Info size={12} />
