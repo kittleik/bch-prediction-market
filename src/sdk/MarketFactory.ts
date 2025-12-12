@@ -137,10 +137,12 @@ export class MarketFactory {
     yesOrder: ActivationOrder,
     noOrder: ActivationOrder,
   ): Promise<ActivateMarketResult> {
+    const TOKEN_SCALE = 100000n;
+    const BCH_PRICE_USD = 500;
     console.log('\n=== Activating Market (First Trade) ===');
     console.log(`Market ID: ${pendingMarket.id}`);
-    console.log(`YES buyer: ${yesOrder.wallet.tokenAddress} (${yesOrder.amount} tokens @ ${yesOrder.bchAmount} sats)`);
-    console.log(`NO buyer: ${noOrder.wallet.tokenAddress} (${noOrder.amount} tokens @ ${noOrder.bchAmount} sats)`);
+    console.log(`YES buyer: ${yesOrder.wallet.tokenAddress} (${yesOrder.amount / TOKEN_SCALE} shares @ $${Number(yesOrder.bchAmount) * BCH_PRICE_USD / 100000000} USD = ${yesOrder.bchAmount} sats)`);
+    console.log(`NO buyer: ${noOrder.wallet.tokenAddress} (${noOrder.amount / TOKEN_SCALE} shares @ $${Number(noOrder.bchAmount) * BCH_PRICE_USD / 100000000} USD = ${noOrder.bchAmount} sats)`);
     
     // Validate orders are complementary
     if (yesOrder.tokenType !== OrderTokenType.YES) {

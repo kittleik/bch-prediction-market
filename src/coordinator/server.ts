@@ -284,9 +284,10 @@ app.post('/markets/:id/activate', async (c) => {
       }, 500);
     }
     
+    const TOKEN_SCALE = 100000n;
     console.log(`\n[Coordinator] Activating market ${id}...`);
-    console.log(`YES buyer: ${yesOrder.tokenAddress} (${yesOrder.amount} tokens)`);
-    console.log(`NO buyer: ${noOrder.tokenAddress} (${noOrder.amount} tokens)`);
+    console.log(`YES buyer: ${yesOrder.tokenAddress} (${BigInt(yesOrder.amount) / TOKEN_SCALE} tokens)`);
+    console.log(`NO buyer: ${noOrder.tokenAddress} (${BigInt(noOrder.amount) / TOKEN_SCALE} tokens)`);
     
     // For demo, we'll use known wallets
     // In production, users would sign their orders
