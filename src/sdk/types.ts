@@ -22,6 +22,164 @@ export enum MarketOutcome {
   Yes = 1,
 }
 
+// =============================================================================
+// On-the-Fly Minting Types (NEW)
+// =============================================================================
+
+/**
+ * Market activation status
+ * 
+ * Markets start as 'pending' (off-chain only) and become 'active'
+ * when the first complementary orders match and tokens are created.
+ */
+export enum MarketActivationStatus {
+  /** Market registered but no tokens created yet */
+  Pending = 'pending',
+  /** First trade completed, tokens exist on-chain */
+  Active = 'active',
+}
+
+/**
+ * UTXO reference for minting NFTs
+ * Used to track the coordinator's ability to mint more tokens
+ */
+export interface MintingNftUtxo {
+  txid: string;
+  vout: number;
+  satoshis?: bigint;
+}
+
+/**
+ * A pending market (before first trade activates it)
+ * 
+ * No on-chain transactions have occurred yet.
+ * Token categories are unknown until activation.
+ */
+export interface PendingMarket {
+  /** Unique market identifier */
+  id: string;
+  /** Market question/description */
+  question: string;
+  /** Oracle's public key (33 bytes compressed) */
+  oraclePk: Uint8Array;
+  /** Minimum block height for resolution */
+  minResolutionBlock: number;
+  /** Market activation status - always 'pending' for this type */
+  status: MarketActivationStatus.Pending;
+  /** Creation timestamp */
+  createdAt: Date;
+}
+
+/**
+ * An active market (after first trade, tokens exist)
+ * 
+ * First complementary trade has occurred:
+ * - YES/NO token categories created
+ * - Contract deployed with BCH collateral
+ * - Minting NFTs held by coordinator for future mints
+ */
+export interface ActiveMarket {
+  /** Unique market identifier */
+  id: string;
+  /** Market question/description */
+  question: string;
+  /** Oracle's public key */
+  oraclePk: Uint8Array;
+  /** Minimum resolution block */
+  minResolutionBlock: number;
+  /** Market activation status - always 'active' for this type */
+  status: MarketActivationStatus.Active;
+  /** YES token category */
+  yesCategory: TokenCategory;
+  /** NO token category */
+  noCategory: TokenCategory;
+  /** Contract instance */
+  contract: Contract;
+  /** Contract address (for receiving BCH) */
+  address: string;
+  /** Contract token address (for receiving tokens) */
+  tokenAddress: string;
+  /** Creation timestamp (when registered) */
+  createdAt: Date;
+  /** Activation timestamp (when first trade happened) */
+  activatedAt: Date;
+  /** Genesis transaction ID (combined genesis + distribution) */
+  genesisTxid: string;
+  /** YES minting NFT UTXO (for future on-demand minting) */
+  yesMintingNftUtxo: MintingNftUtxo;
+  /** NO minting NFT UTXO (for future on-demand minting) */
+  noMintingNftUtxo: MintingNftUtxo;
+  /** Total YES tokens minted so far */
+  yesMintedSupply: bigint;
+  /** Total NO tokens minted so far */
+  noMintedSupply: bigint;
+}
+
+/**
+ * Union type for any market (pending or active)
+ */
+export type AnyMarket = PendingMarket | ActiveMarket;
+
+/**
+ * Type guard to check if a market is active
+ */
+export function isActiveMarket(market: AnyMarket): market is ActiveMarket {
+  return market.status === MarketActivationStatus.Active;
+}
+
+/**
+ * Type guard to check if a market is pending
+ */
+export function isPendingMarket(market: AnyMarket): market is PendingMarket {
+  return market.status === MarketActivationStatus.Pending;
+}
+
+/**
+ * Parameters for registering a new market (off-chain only)
+ */
+export interface RegisterMarketParams {
+  /** Human-readable market question/description */
+  question: string;
+  /** Oracle's public key (33 bytes compressed) */
+  oraclePk: Uint8Array;
+  /** Minimum block height for resolution */
+  minResolutionBlock: number;
+}
+
+/**
+ * First trade order for market activation
+ * Represents one side of the complementary match
+ */
+export interface ActivationOrder {
+  /** Wallet making this order */
+  wallet: {
+    privateKey: Uint8Array;
+    publicKey: Uint8Array;
+    address: string;
+    tokenAddress: string;
+  };
+  /** Token type this user wants (YES or NO) */
+  tokenType: OrderTokenType;
+  /** Amount of tokens to receive */
+  amount: bigint;
+  /** BCH to pay (amount * price per token) */
+  bchAmount: bigint;
+}
+
+/**
+ * Result of market activation (first trade)
+ */
+export interface ActivateMarketResult {
+  /** The now-active market */
+  market: ActiveMarket;
+  /** Pre-genesis transaction ID for YES category */
+  yesPreGenesisTxid: string;
+  /** Pre-genesis transaction ID for NO category */
+  noPreGenesisTxid: string;
+  /** Combined genesis + distribution transaction ID */
+  genesisTxid: string;
+}
+
 /**
  * Token category information
  */

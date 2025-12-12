@@ -2,8 +2,9 @@ import React, { useState, useRef, useEffect } from 'react';
 import Button from './Button';
 import { Market, OutcomeType } from '../types';
 import { Info, Wallet, ChevronDown, Check, Loader2, AlertCircle } from 'lucide-react';
-import { useWallet, useOrderSigning, submitOrder } from '../src/wallet';
+import { useWallet, useOrderSigning } from '../src/wallet';
 import { OrderSide, OrderTokenType, OrderType } from '../src/sdk/types';
+import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook } from '../src/services/orderBookApi';
 
 interface TradeFormProps {
   market: Market;
@@ -12,6 +13,12 @@ interface TradeFormProps {
   onOpenInfo?: () => void;
   selectedSide?: OutcomeType;
   onSideChange?: (side: OutcomeType) => void;
+  /** Market ID for order book (optional, uses market.id if not specified) */
+  marketId?: string;
+  /** YES token category (txid format) for checking holdings */
+  yesTokenCategory?: string;
+  /** NO token category (txid format) for checking holdings */
+  noTokenCategory?: string;
 }
 
 const TradeForm: React.FC<TradeFormProps> = ({ 
@@ -20,11 +27,73 @@ const TradeForm: React.FC<TradeFormProps> = ({
   onNavigate, 
   onOpenInfo,
   selectedSide = OutcomeType.YES,
-  onSideChange 
+  onSideChange,
+  marketId,
+  yesTokenCategory,
+  noTokenCategory,
 }) => {
   // Wallet state
-  const { isConnected, connect, isConnecting } = useWallet();
+  const { isConnected, connect, isConnecting, address, balance } = useWallet();
   const { createAndSignOrder, isSigningOrder, signingError } = useOrderSigning();
+  
+  // Order book server state
+  const [orderBookOnline, setOrderBookOnline] = useState<boolean | null>(null);
+  const [yesBestAsk, setYesBestAsk] = useState<number | null>(null);
+  const [yesBestBid, setYesBestBid] = useState<number | null>(null);
+  const [noBestAsk, setNoBestAsk] = useState<number | null>(null);
+  const [noBestBid, setNoBestBid] = useState<number | null>(null);
+  
+  // Check order book health on mount
+  useEffect(() => {
+    checkOrderBookHealth().then(setOrderBookOnline);
+  }, []);
+
+  // Fetch order book prices
+  const effectiveMarketId = marketId || market.id;
+  useEffect(() => {
+    const fetchPrices = async () => {
+      try {
+        // Fetch YES order book
+        const yesBook = await getOrderBook(effectiveMarketId, 'YES');
+        if (yesBook) {
+          // Best ask is the lowest sell price (what you pay to buy)
+          if (yesBook.asks && yesBook.asks.length > 0) {
+            setYesBestAsk(parseFloat(yesBook.asks[0].price) / 100000000);
+          } else {
+            setYesBestAsk(null);
+          }
+          // Best bid is the highest buy price (what you get when selling)
+          if (yesBook.bids && yesBook.bids.length > 0) {
+            setYesBestBid(parseFloat(yesBook.bids[0].price) / 100000000);
+          } else {
+            setYesBestBid(null);
+          }
+        }
+        
+        // Fetch NO order book
+        const noBook = await getOrderBook(effectiveMarketId, 'NO');
+        if (noBook) {
+          if (noBook.asks && noBook.asks.length > 0) {
+            setNoBestAsk(parseFloat(noBook.asks[0].price) / 100000000);
+          } else {
+            setNoBestAsk(null);
+          }
+          if (noBook.bids && noBook.bids.length > 0) {
+            setNoBestBid(parseFloat(noBook.bids[0].price) / 100000000);
+          } else {
+            setNoBestBid(null);
+          }
+        }
+      } catch (err) {
+        console.log('[TradeForm] Failed to fetch order book prices:', err);
+      }
+    };
+    
+    fetchPrices();
+    // Refresh prices every 5 seconds
+    const interval = setInterval(fetchPrices, 5000);
+    return () => clearInterval(interval);
+  }, [effectiveMarketId]);
 
   // Use props if available, otherwise internal state (fallback)
   const [internalSide, setInternalSide] = useState<OutcomeType>(OutcomeType.YES);
@@ -48,12 +117,51 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const currentPrice = outcome === OutcomeType.YES ? market.probYes : market.probNo;
+  // Use live order book price if available, fallback to market.prob
+  // Buy: use ask price (what you pay), Sell: use bid price (what you get)
+  const currentPrice = outcome === OutcomeType.YES 
+    ? (mode === 'buy' ? (yesBestAsk ?? market.probYes) : (yesBestBid ?? market.probYes))
+    : (mode === 'buy' ? (noBestAsk ?? market.probNo) : (noBestBid ?? market.probNo));
   
-  // Market order calculations
-  const marketPotentialReturn = amount ? (parseFloat(amount) / currentPrice).toFixed(2) : '0.00';
-  const marketPotentialProfit = amount ? (parseFloat(marketPotentialReturn) - parseFloat(amount)).toFixed(2) : '0.00';
-  const marketRoi = amount ? (((parseFloat(marketPotentialReturn) - parseFloat(amount)) / parseFloat(amount)) * 100).toFixed(0) : '0';
+  // Helper to get user's share holdings for the selected outcome
+  const getUserSharesForOutcome = (): number => {
+    if (!balance?.tokens) {
+      return 0;
+    }
+    
+    // Use the specific token category based on selected outcome
+    const tokenCategory = outcome === OutcomeType.YES 
+      ? (yesTokenCategory || market.tokenCategory)
+      : (noTokenCategory || market.tokenCategory);
+    
+    if (!tokenCategory) {
+      console.log('[TradeForm] No tokenCategory for outcome:', outcome);
+      return 0;
+    }
+    
+    const tokenHolding = balance.tokens.get(tokenCategory);
+    // Token balance from Electrum is already in raw token units (1 token = 1 share)
+    return tokenHolding ? Number(tokenHolding.fungible) : 0;
+  };
+  
+  // Market order calculations (different for buy vs sell)
+  // Buy: input is MUSD, output is shares
+  // Sell: input is shares, output is MUSD
+  const marketPotentialReturn = amount 
+    ? (mode === 'buy' 
+        ? (parseFloat(amount) / currentPrice).toFixed(2)  // Buy: MUSD -> shares
+        : (parseFloat(amount) * currentPrice).toFixed(2)) // Sell: shares -> MUSD
+    : '0.00';
+  const marketPotentialProfit = amount 
+    ? (mode === 'buy'
+        ? (parseFloat(marketPotentialReturn) - parseFloat(amount)).toFixed(2)
+        : (parseFloat(amount) - parseFloat(marketPotentialReturn)).toFixed(2)) // Sell profit = shares sold - MUSD received (negative since you're selling)
+    : '0.00';
+  const marketRoi = amount 
+    ? (mode === 'buy'
+        ? (((parseFloat(marketPotentialReturn) - parseFloat(amount)) / parseFloat(amount)) * 100).toFixed(0)
+        : (((1 - currentPrice) / currentPrice) * 100).toFixed(0)) // Sell ROI based on price
+    : '0';
 
   // Limit order calculations
   const limitPriceNum = parseFloat(limitPrice) || 0;
@@ -114,53 +222,134 @@ const TradeForm: React.FC<TradeFormProps> = ({
 
   // Handle trade execution
   const handleTrade = async () => {
-    if (!isConnected) return;
+    console.log('[TradeForm] handleTrade called', { orderType, amount, limitPrice, shares, isConnected, address });
+    
+    if (!isConnected || !address) {
+      console.log('[TradeForm] Not connected');
+      setSubmitError('Please connect your wallet first');
+      return;
+    }
     
     // Validate inputs based on order type
-    if (orderType === 'market' && !amount) return;
-    if (orderType === 'limit' && (!limitPrice || !shares)) return;
+    if (orderType === 'market' && !amount) {
+      console.log('[TradeForm] Market order validation failed: no amount');
+      setSubmitError('Please enter an amount');
+      return;
+    }
+    if (orderType === 'limit' && (!limitPrice || !shares)) {
+      console.log('[TradeForm] Limit order validation failed:', { limitPrice, shares });
+      setSubmitError('Please enter limit price and shares');
+      return;
+    }
+    
+    // Validate limit price range (0.01 to 0.99)
+    if (orderType === 'limit') {
+      const priceNum = parseFloat(limitPrice);
+      if (priceNum < 0.01 || priceNum > 0.99) {
+        console.log('[TradeForm] Limit price out of range:', priceNum);
+        setSubmitError('Limit price must be between $0.01 and $0.99');
+        return;
+      }
+    }
+    
+    // Validate sell orders - user must have shares to sell
+    if (mode === 'sell') {
+      // For both market and limit sell orders, the input is now in shares
+      const sharesToSell = orderType === 'market' 
+        ? parseFloat(amount)  // Market sell: amount is in shares
+        : parseFloat(shares); // Limit sell: shares field
+      
+      // Check if user has any tokens for this market
+      const userShares = getUserSharesForOutcome();
+      
+      if (userShares <= 0) {
+        console.log('[TradeForm] No shares to sell');
+        setSubmitError(`You don't own any ${outcome} shares to sell`);
+        return;
+      }
+      
+      if (sharesToSell > userShares) {
+        console.log('[TradeForm] Not enough shares to sell:', { sharesToSell, userShares });
+        setSubmitError(`You only have ${userShares.toLocaleString()} shares. Cannot sell ${sharesToSell.toLocaleString()}`);
+        return;
+      }
+    }
+
+    // Check order book server status
+    if (orderBookOnline === false) {
+      console.log('[TradeForm] Order book offline');
+      setSubmitError('Order book server is offline. Start with: npm run orderbook');
+      return;
+    }
 
     setIsSubmitting(true);
     setSubmitError(null);
 
     try {
       // Calculate values based on order type
-      let amountSats: bigint;
-      let priceSats: bigint;
+      let amountValue: bigint;
+      let priceValue: bigint;
       
       if (orderType === 'market') {
         // Market order: use amount and current market price
-        amountSats = BigInt(Math.floor(parseFloat(amount) * 100000));
-        priceSats = BigInt(Math.floor(currentPrice * 100000));
+        // For BUY: amount is MUSD, need to convert to shares
+        // For SELL: amount is already in shares
+        if (mode === 'buy') {
+          // Buy: amount is MUSD, convert to shares for the order
+          amountValue = BigInt(Math.floor(parseFloat(amount) * 100000));
+        } else {
+          // Sell: amount is already shares
+          amountValue = BigInt(Math.floor(parseFloat(amount) * 100000));
+        }
+        priceValue = BigInt(Math.floor(currentPrice * 100000000)); // Price in sats
       } else {
-        // Limit order: use shares and limit price
-        amountSats = BigInt(Math.floor(parseFloat(shares) * 100000));
-        priceSats = BigInt(Math.floor(parseFloat(limitPrice) * 100000));
+        // Limit order: use shares and limit price (same for buy/sell)
+        amountValue = BigInt(Math.floor(parseFloat(shares) * 100000));
+        priceValue = BigInt(Math.floor(parseFloat(limitPrice) * 100000000));
       }
+
+      const effectiveMarketId = marketId || market.id;
 
       // Create and sign the order
       const signedOrder = await createAndSignOrder({
-        marketId: market.id,
-        tokenCategory: market.tokenCategory || market.id, // Use market's token category
-        tokenType: outcome === OutcomeType.YES ? OrderTokenType.Yes : OrderTokenType.No,
+        marketId: effectiveMarketId,
+        tokenCategory: market.tokenCategory || market.id,
+        tokenType: outcome === OutcomeType.YES ? OrderTokenType.YES : OrderTokenType.NO,
         side: mode === 'buy' ? OrderSide.Buy : OrderSide.Sell,
-        amount: amountSats,
-        price: priceSats,
+        amount: amountValue,
+        price: priceValue,
         orderType: orderType === 'market' ? OrderType.Market : OrderType.Limit,
       });
 
+      // Build request payload
+      const orderPayload = {
+        marketId: effectiveMarketId,
+        side: signedOrder.side,
+        tokenType: signedOrder.tokenType,
+        amount: signedOrder.amount.toString(),
+        price: signedOrder.price.toString(),
+        expiry: Number(signedOrder.expiry), // Convert BigInt to number
+        nonce: signedOrder.nonce.toString(),
+        makerPk: signedOrder.makerPk || signedOrder.maker, // Use pubkey from wallet if available, else address
+        maker: signedOrder.maker,
+        signature: signedOrder.signature,
+      };
+      
+      console.log('[TradeForm] Signed order:', signedOrder);
+      console.log('[TradeForm] Submitting order payload:', JSON.stringify(orderPayload, null, 2));
+      
       // Submit to order book API
-      const result = await submitOrder(signedOrder);
+      const result = await submitToOrderBook(orderPayload);
 
-      if (result.success) {
-        setSubmitSuccess(true);
-        // Clear form
-        setAmount('');
-        setLimitPrice('');
-        setShares('');
-        console.log('[TradeForm] Order submitted:', result.orderId);
-      } else {
-        setSubmitError(result.error || 'Failed to submit order');
+      setSubmitSuccess(true);
+      // Clear form
+      setAmount('');
+      setLimitPrice('');
+      setShares('');
+      console.log('[TradeForm] Order submitted:', result.orderId);
+      
+      if (result.matches && result.matches.length > 0) {
+        console.log('[TradeForm] Matches found:', result.matches.length);
       }
     } catch (error: any) {
       console.error('[TradeForm] Trade failed:', error);
@@ -371,13 +560,13 @@ const TradeForm: React.FC<TradeFormProps> = ({
           {/* Buy/Sell Toggle */}
           <div className="flex bg-slate-900 rounded-lg p-1">
             <button 
-              onClick={() => setMode('buy')}
+              onClick={() => { setMode('buy'); setAmount(''); }}
               className={`px-5 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'buy' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
             >
               Buy
             </button>
             <button 
-              onClick={() => setMode('sell')}
+              onClick={() => { setMode('sell'); setAmount(''); }}
               className={`px-5 text-sm font-medium py-1.5 rounded-md transition-all ${mode === 'sell' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
             >
               Sell
@@ -414,7 +603,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
           >
             <span className="text-lg font-bold">YES</span>
             <span className={`text-sm ${outcome === OutcomeType.YES ? 'text-market-yes' : ''}`}>
-              ${market.probYes.toFixed(2)}
+              {/* Buy: show ask price (what you pay), Sell: show bid price (what you get) */}
+              {mode === 'buy' 
+                ? (yesBestAsk !== null ? `$${yesBestAsk.toFixed(2)}` : '—')
+                : (yesBestBid !== null ? `$${yesBestBid.toFixed(2)}` : '—')}
             </span>
           </button>
 
@@ -428,19 +620,21 @@ const TradeForm: React.FC<TradeFormProps> = ({
           >
             <span className="text-lg font-bold">NO</span>
             <span className={`text-sm ${outcome === OutcomeType.NO ? 'text-market-no' : ''}`}>
-              ${market.probNo.toFixed(2)}
+              {mode === 'buy'
+                ? (noBestAsk !== null ? `$${noBestAsk.toFixed(2)}` : '—')
+                : (noBestBid !== null ? `$${noBestBid.toFixed(2)}` : '—')}
             </span>
           </button>
         </div>
 
         {/* Input Fields - differ based on order type */}
         {orderType === 'market' ? (
-          // Market Order: Amount input
+          // Market Order: Amount input (MUSD for buy, Shares for sell)
           <div className="mb-4">
             <div className="flex justify-between text-xs text-slate-400 mb-1.5">
-              <span>Amount (MUSD)</span>
+              <span>{mode === 'buy' ? 'Amount (MUSD)' : 'Shares to Sell'}</span>
               <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green">
-                <Wallet size={10} /> Bal: 1,250 MUSD
+                <Wallet size={10} /> {mode === 'buy' ? 'Bal: 1,250 MUSD' : `Holdings: ${getUserSharesForOutcome().toLocaleString()}`}
               </span>
             </div>
             <div className="relative">
@@ -448,11 +642,18 @@ const TradeForm: React.FC<TradeFormProps> = ({
                 type="number" 
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                placeholder="0.00"
+                placeholder={mode === 'buy' ? '0.00' : '0'}
                 disabled={isLoading}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg py-3 px-4 text-white placeholder-slate-500 focus:outline-none focus:border-bch-green focus:ring-1 focus:ring-bch-green disabled:opacity-50"
               />
               <button 
+                onClick={() => {
+                  if (mode === 'sell') {
+                    // Set to max shares owned
+                    const maxShares = getUserSharesForOutcome();
+                    setAmount(maxShares.toString());
+                  }
+                }}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-bch-green bg-bch-green/10 px-2 py-1 rounded hover:bg-bch-green/20 disabled:opacity-50"
                 disabled={isLoading}
               >
@@ -474,13 +675,28 @@ const TradeForm: React.FC<TradeFormProps> = ({
               <div className="relative">
                 <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500">$</span>
                 <input 
-                  type="number" 
+                  type="text"
+                  inputMode="decimal"
                   value={limitPrice}
-                  onChange={(e) => setLimitPrice(e.target.value)}
-                  placeholder="0.00"
-                  step="0.01"
-                  min="0.01"
-                  max="0.99"
+                  onChange={(e) => {
+                    // Allow only valid decimal input (digits and one dot)
+                    const val = e.target.value.replace(',', '.'); // Convert comma to dot
+                    if (val === '' || /^[0-9]*\.?[0-9]*$/.test(val)) {
+                      setLimitPrice(val);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    // Clamp value between 0.01 and 0.99 on blur
+                    const val = e.target.value.replace(',', '.');
+                    if (val === '') return;
+                    const num = parseFloat(val);
+                    if (!isNaN(num)) {
+                      if (num < 0.01) setLimitPrice('0.01');
+                      else if (num > 0.99) setLimitPrice('0.99');
+                      else setLimitPrice(num.toString()); // Normalize format
+                    }
+                  }}
+                  placeholder="0.01 - 0.99"
                   disabled={isLoading}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg py-3 pl-8 pr-4 text-white placeholder-slate-500 focus:outline-none focus:border-bch-green focus:ring-1 focus:ring-bch-green disabled:opacity-50"
                 />
@@ -490,9 +706,9 @@ const TradeForm: React.FC<TradeFormProps> = ({
             {/* Shares Input */}
             <div>
               <div className="flex justify-between text-xs text-slate-400 mb-1.5">
-                <span>Shares</span>
+                <span>{mode === 'buy' ? 'Shares' : 'Shares to Sell'}</span>
                 <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green">
-                  <Wallet size={10} /> Bal: 1,250 MUSD
+                  <Wallet size={10} /> {mode === 'buy' ? 'Bal: 1,250 MUSD' : `Holdings: ${getUserSharesForOutcome().toLocaleString()}`}
                 </span>
               </div>
               <div className="relative">
@@ -504,14 +720,23 @@ const TradeForm: React.FC<TradeFormProps> = ({
                   disabled={isLoading}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg py-3 px-4 text-white placeholder-slate-500 focus:outline-none focus:border-bch-green focus:ring-1 focus:ring-bch-green disabled:opacity-50"
                 />
+                {mode === 'sell' && (
+                  <button 
+                    onClick={() => setShares(getUserSharesForOutcome().toString())}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-bch-green bg-bch-green/10 px-2 py-1 rounded hover:bg-bch-green/20 disabled:opacity-50"
+                    disabled={isLoading}
+                  >
+                    MAX
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Total Cost Display */}
+            {/* Total Cost/Value Display */}
             {limitPrice && shares && (
               <div className="bg-slate-900/50 rounded-lg px-4 py-3 border border-slate-700/50">
                 <div className="flex justify-between text-sm">
-                  <span className="text-slate-400">Total Cost</span>
+                  <span className="text-slate-400">{mode === 'buy' ? 'Total Cost' : 'Total Value'}</span>
                   <span className="text-white font-medium">{limitTotalCost} MUSD</span>
                 </div>
               </div>
@@ -528,13 +753,19 @@ const TradeForm: React.FC<TradeFormProps> = ({
                 <span className="text-white font-medium">${currentPrice.toFixed(2)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Est. Shares</span>
-                <span className="text-white font-medium">{marketPotentialReturn}</span>
+                <span className="text-slate-400">{mode === 'buy' ? 'Est. Shares' : 'Est. Return'}</span>
+                <span className="text-white font-medium">
+                  {mode === 'buy' ? marketPotentialReturn : `${marketPotentialReturn} MUSD`}
+                </span>
               </div>
-              <div className="flex justify-between pt-2 border-t border-slate-700">
-                <span className="text-slate-400">Potential Return</span>
-                <span className="text-bch-green font-medium">+{marketPotentialProfit} MUSD ({marketRoi}%)</span>
-              </div>
+              {mode === 'buy' && (
+                <div className="flex justify-between pt-2 border-t border-slate-700">
+                  <span className="text-slate-400">Potential Return</span>
+                  <span className="text-bch-green font-medium">
+                    +{marketPotentialProfit} MUSD ({marketRoi}%)
+                  </span>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -546,12 +777,22 @@ const TradeForm: React.FC<TradeFormProps> = ({
                 <span className="text-slate-400">Shares</span>
                 <span className="text-white font-medium">{shares || '0'}</span>
               </div>
-              <div className="flex justify-between pt-2 border-t border-slate-700">
-                <span className="text-slate-400">If Wins</span>
-                <span className="text-bch-green font-medium">
-                  +{limitPotentialProfit} MUSD ({limitRoi}%)
-                </span>
-              </div>
+              {mode === 'buy' && (
+                <div className="flex justify-between pt-2 border-t border-slate-700">
+                  <span className="text-slate-400">Potential Profit</span>
+                  <span className="text-bch-green font-medium">
+                    +{limitPotentialProfit} MUSD ({limitRoi}%)
+                  </span>
+                </div>
+              )}
+              {mode === 'sell' && limitPrice && shares && (
+                <div className="flex justify-between pt-2 border-t border-slate-700">
+                  <span className="text-slate-400">You Receive</span>
+                  <span className="text-white font-medium">
+                    {limitTotalCost} MUSD
+                  </span>
+                </div>
+              )}
             </>
           )}
         </div>

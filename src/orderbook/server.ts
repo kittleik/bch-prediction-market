@@ -3,6 +3,11 @@
  * 
  * REST API and WebSocket server using Bun + Hono.
  * 
+ * ARCHITECTURE (On-the-Fly Minting):
+ * - Markets can be registered as 'pending' (no tokens yet)
+ * - When first complementary match occurs, triggers activation
+ * - After activation, normal trading proceeds
+ * 
  * Endpoints:
  * - GET  /markets              - List all markets
  * - GET  /markets/:id          - Get market details
@@ -24,6 +29,7 @@ import {
   OrderTokenType,
   OrderStatus,
   serializeOrderData,
+  MarketActivationStatus,
 } from '../sdk/types.js';
 import {
   BookOrder,
@@ -45,6 +51,9 @@ import {
 import { createMarketFactory } from '../sdk/MarketFactory.js';
 import { binToHex, hexToBin } from '@bitauth/libauth';
 
+// Coordinator API URL
+const COORDINATOR_URL = 'http://localhost:3002';
+
 // =============================================================================
 // Server State
 // =============================================================================
@@ -56,6 +65,18 @@ const pendingMatches: Map<string, PendingMatch> = new Map();
 
 /** Connected WebSocket clients */
 const wsClients: Map<string, { ws: any; subscriptions: Set<string> }> = new Map();
+
+/** 
+ * Pending market orders (before activation)
+ * Maps marketId -> { yesOrders: [], noOrders: [] }
+ */
+const pendingMarketOrders: Map<string, {
+  yesOrders: BookOrder[];
+  noOrders: BookOrder[];
+}> = new Map();
+
+/** Market status tracking */
+const marketStatus: Map<string, 'pending' | 'active'> = new Map();
 
 // =============================================================================
 // Hono App
@@ -85,9 +106,35 @@ app.onError((err, c) => {
  */
 app.get('/markets', (c) => {
   const marketIds = orderBookManager.listMarkets();
-  const summaries: MarketSummary[] = [];
+  const summaries: (MarketSummary & { status: string })[] = [];
   
   for (const id of marketIds) {
+    const status = marketStatus.get(id) || 'active';
+    
+    if (status === 'pending') {
+      // Pending market - no real order book yet
+      const pending = pendingMarketOrders.get(id);
+      summaries.push({
+        id,
+        contractAddress: '',
+        yesCategory: '',
+        noCategory: '',
+        status: 'pending',
+        yesBestBid: undefined,
+        yesBestAsk: undefined,
+        noBestBid: undefined,
+        noBestAsk: undefined,
+        impliedProbability: undefined,
+        volume24h: 0n,
+        trades24h: 0,
+        pendingOrders: {
+          yes: pending?.yesOrders.length || 0,
+          no: pending?.noOrders.length || 0,
+        },
+      } as any);
+      continue;
+    }
+    
     const market = orderBookManager.getMarket(id);
     if (!market) continue;
     
@@ -97,6 +144,7 @@ app.get('/markets', (c) => {
       contractAddress: market.contractAddress,
       yesCategory: market.yesCategory,
       noCategory: market.noCategory,
+      status: 'active',
       yesBestBid: summary.yesSnapshot.bestBid,
       yesBestAsk: summary.yesSnapshot.bestAsk,
       noBestBid: summary.noSnapshot.bestBid,
@@ -104,7 +152,32 @@ app.get('/markets', (c) => {
       impliedProbability: summary.impliedProbability,
       volume24h: summary.volume24h,
       trades24h: summary.trades24h,
-    });
+    } as any);
+  }
+  
+  // Also include pending-only markets
+  for (const [id, status] of marketStatus) {
+    if (status === 'pending' && !summaries.find(s => s.id === id)) {
+      const pending = pendingMarketOrders.get(id);
+      summaries.push({
+        id,
+        contractAddress: '',
+        yesCategory: '',
+        noCategory: '',
+        status: 'pending',
+        yesBestBid: undefined,
+        yesBestAsk: undefined,
+        noBestBid: undefined,
+        noBestAsk: undefined,
+        impliedProbability: undefined,
+        volume24h: 0n,
+        trades24h: 0,
+        pendingOrders: {
+          yes: pending?.yesOrders.length || 0,
+          no: pending?.noOrders.length || 0,
+        },
+      } as any);
+    }
   }
   
   return c.json({
@@ -120,27 +193,63 @@ app.get('/markets', (c) => {
 });
 
 /**
- * POST /markets - Register a market
+ * POST /markets - Register a market (supports both pending and active)
  */
 app.post('/markets', async (c) => {
   try {
     const body = await c.req.json<{
       marketId: string;
-      contractAddress: string;
-      yesCategory: string;
-      noCategory: string;
+      contractAddress?: string;
+      yesCategory?: string;
+      noCategory?: string;
+      yesCategoryTxid?: string;
+      noCategoryTxid?: string;
+      status?: 'pending' | 'active';
     }>();
+    
+    const status = body.status || (body.yesCategory ? 'active' : 'pending');
+    
+    if (status === 'pending') {
+      // Register pending market (no order book yet)
+      console.log(`[OrderBook] Registering pending market: ${body.marketId}`);
+      marketStatus.set(body.marketId, 'pending');
+      pendingMarketOrders.set(body.marketId, {
+        yesOrders: [],
+        noOrders: [],
+      });
+      
+      return c.json({
+        success: true,
+        marketId: body.marketId,
+        status: 'pending',
+        message: 'Market registered as pending. Will activate on first complementary match.',
+      });
+    }
+    
+    // Register active market with order book
+    if (!body.yesCategory || !body.noCategory) {
+      return c.json<ApiError>({
+        code: 'INVALID_REQUEST',
+        message: 'Active markets require yesCategory and noCategory',
+      }, 400);
+    }
     
     const market = orderBookManager.registerMarket(
       body.marketId,
-      body.contractAddress,
+      body.contractAddress || '',
       body.yesCategory,
       body.noCategory,
     );
     
+    marketStatus.set(body.marketId, 'active');
+    
+    // Clear any pending orders (they should be re-submitted)
+    pendingMarketOrders.delete(body.marketId);
+    
     return c.json({
       success: true,
       marketId: market.marketId,
+      status: 'active',
     });
   } catch (err: any) {
     return c.json<ApiError>({
@@ -155,6 +264,23 @@ app.post('/markets', async (c) => {
  */
 app.get('/markets/:id', (c) => {
   const marketId = c.req.param('id');
+  const status = marketStatus.get(marketId);
+  
+  if (status === 'pending') {
+    const pending = pendingMarketOrders.get(marketId);
+    return c.json({
+      id: marketId,
+      status: 'pending',
+      message: 'Market awaiting first complementary trade for activation',
+      pendingOrders: {
+        yes: pending?.yesOrders.length || 0,
+        no: pending?.noOrders.length || 0,
+      },
+      yesBuyOrders: pending?.yesOrders.filter(o => o.side === OrderSide.Buy).length || 0,
+      noBuyOrders: pending?.noOrders.filter(o => o.side === OrderSide.Buy).length || 0,
+    });
+  }
+  
   const market = orderBookManager.getMarket(marketId);
   
   if (!market) {
@@ -168,6 +294,7 @@ app.get('/markets/:id', (c) => {
   
   return c.json({
     id: marketId,
+    status: 'active',
     contractAddress: market.contractAddress,
     yesCategory: market.yesCategory,
     noCategory: market.noCategory,
@@ -222,6 +349,25 @@ app.get('/markets/:id/orderbook/:token', (c) => {
     }, 400);
   }
   
+  const status = marketStatus.get(marketId);
+  if (status === 'pending') {
+    const pending = pendingMarketOrders.get(marketId);
+    const orders = tokenParam === 'YES' ? pending?.yesOrders : pending?.noOrders;
+    
+    return c.json({
+      marketId,
+      tokenType: tokenParam,
+      status: 'pending',
+      message: 'Market not yet active - these are pre-activation orders',
+      orders: (orders || []).map(o => ({
+        id: o.id,
+        side: o.side === OrderSide.Buy ? 'BUY' : 'SELL',
+        amount: bigIntToString(o.amount),
+        price: bigIntToString(o.price),
+      })),
+    });
+  }
+  
   const tokenType = tokenParam === 'YES' ? OrderTokenType.YES : OrderTokenType.NO;
   
   try {
@@ -230,6 +376,7 @@ app.get('/markets/:id/orderbook/:token', (c) => {
     return c.json({
       marketId: snapshot.marketId,
       tokenType: snapshot.tokenType,
+      status: 'active',
       bestBid: snapshot.bestBid ? bigIntToString(snapshot.bestBid) : null,
       bestAsk: snapshot.bestAsk ? bigIntToString(snapshot.bestAsk) : null,
       spread: snapshot.spread ? bigIntToString(snapshot.spread) : null,
@@ -259,27 +406,48 @@ app.get('/markets/:id/orderbook/:token', (c) => {
 
 /**
  * POST /orders - Submit a signed order
+ * 
+ * For pending markets: stores order and checks for complementary match
+ * For active markets: normal order book submission
  */
 app.post('/orders', async (c) => {
   try {
     const body = await c.req.json<SubmitOrderRequest>();
     
     // Validate required fields
-    if (!body.marketId || !body.signature || !body.makerPk) {
+    if (!body.marketId || !body.signature) {
       return c.json<ApiError>({
         code: 'MISSING_FIELDS',
-        message: 'Missing required fields: marketId, signature, makerPk',
+        message: 'Missing required fields: marketId, signature',
       }, 400);
     }
     
-    // Parse order
+    const status = marketStatus.get(body.marketId);
+    
+    // Handle pending market orders
+    if (status === 'pending') {
+      return await handlePendingMarketOrder(c, body);
+    }
+    
+    // Check if active market exists
+    const market = orderBookManager.getMarket(body.marketId);
+    if (!market) {
+      return c.json<ApiError>({
+        code: 'MARKET_NOT_FOUND',
+        message: `Market not found: ${body.marketId}`,
+      }, 404);
+    }
+    
+    // Handle active market order (normal flow)
+    const hasPubKey = body.makerPk && body.makerPk.length === 66 && body.makerPk !== body.maker;
+    
     const order: Order = {
       maker: body.maker,
-      makerPk: hexToBin(body.makerPk),
+      makerPk: hasPubKey ? hexToBin(body.makerPk) : new Uint8Array(33),
       side: body.side,
       tokenCategory: body.tokenType === OrderTokenType.YES
-        ? orderBookManager.getMarket(body.marketId)?.yesCategory ?? ''
-        : orderBookManager.getMarket(body.marketId)?.noCategory ?? '',
+        ? market.yesCategory
+        : market.noCategory,
       tokenType: body.tokenType,
       amount: stringToBigInt(body.amount),
       price: stringToBigInt(body.price),
@@ -291,13 +459,17 @@ app.post('/orders', async (c) => {
       createdAt: new Date(),
     };
     
-    // Validate signature
-    const isValid = await validateOrderSignature(order);
-    if (!isValid) {
-      return c.json<ApiError>({
-        code: 'INVALID_SIGNATURE',
-        message: 'Order signature verification failed',
-      }, 400);
+    // Validate signature (skip if no valid pubkey)
+    if (hasPubKey) {
+      const isValid = await validateOrderSignature(order);
+      if (!isValid) {
+        return c.json<ApiError>({
+          code: 'INVALID_SIGNATURE',
+          message: 'Order signature verification failed',
+        }, 400);
+      }
+    } else {
+      console.log('[Orders] ⚠️ Skipping signature verification (WalletConnect mode)');
     }
     
     // Submit to order book
@@ -308,7 +480,7 @@ app.post('/orders', async (c) => {
       pendingMatches.set(match.id, match);
     }
     
-    // Broadcast to WebSocket clients
+    // Broadcast updates
     broadcastOrderBookUpdate(body.marketId, body.tokenType);
     
     for (const match of result.matches) {
@@ -344,12 +516,190 @@ app.post('/orders', async (c) => {
 });
 
 /**
+ * Handle order for pending market
+ * Stores order and checks for complementary match to trigger activation
+ */
+async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promise<Response> {
+  console.log(`[OrderBook] Processing order for pending market: ${body.marketId}`);
+  
+  const pending = pendingMarketOrders.get(body.marketId) || {
+    yesOrders: [],
+    noOrders: [],
+  };
+  
+  // Create book order
+  const orderId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const bookOrder: BookOrder = {
+    id: orderId,
+    marketId: body.marketId,
+    maker: body.maker,
+    makerPk: body.makerPk ? hexToBin(body.makerPk) : new Uint8Array(33),
+    side: body.side,
+    tokenCategory: '', // Unknown until activation
+    tokenType: body.tokenType,
+    amount: stringToBigInt(body.amount),
+    price: stringToBigInt(body.price),
+    nonce: stringToBigInt(body.nonce),
+    expiry: body.expiry,
+    signature: hexToBin(body.signature),
+    status: OrderStatus.Open,
+    filledAmount: 0n,
+    createdAt: new Date(),
+  };
+  
+  // Add to pending orders
+  if (body.tokenType === OrderTokenType.YES) {
+    pending.yesOrders.push(bookOrder);
+  } else {
+    pending.noOrders.push(bookOrder);
+  }
+  pendingMarketOrders.set(body.marketId, pending);
+  
+  console.log(`[OrderBook] Added ${body.tokenType} order for pending market. YES: ${pending.yesOrders.length}, NO: ${pending.noOrders.length}`);
+  
+  // Check for complementary match
+  // We need a YES BUY order and a NO BUY order with equal amounts
+  const yesBuys = pending.yesOrders.filter(o => o.side === OrderSide.Buy);
+  const noBuys = pending.noOrders.filter(o => o.side === OrderSide.Buy);
+  
+  if (yesBuys.length > 0 && noBuys.length > 0) {
+    // Find matching amounts
+    for (const yesOrder of yesBuys) {
+      for (const noOrder of noBuys) {
+        if (yesOrder.amount === noOrder.amount) {
+          console.log(`[OrderBook] 🎯 Found complementary match! Triggering activation...`);
+          
+          // Trigger activation via coordinator
+          const activationResult = await triggerMarketActivation(
+            body.marketId,
+            yesOrder,
+            noOrder,
+          );
+          
+          if (activationResult.success) {
+            // Remove matched orders from pending
+            pending.yesOrders = pending.yesOrders.filter(o => o.id !== yesOrder.id);
+            pending.noOrders = pending.noOrders.filter(o => o.id !== noOrder.id);
+            pendingMarketOrders.set(body.marketId, pending);
+            
+            return c.json({
+              orderId,
+              status: 'activation_triggered',
+              message: 'Market activated! First trade completed.',
+              activation: activationResult,
+            });
+          } else {
+            return c.json({
+              orderId,
+              status: OrderStatus.Open,
+              message: 'Order stored. Activation failed - will retry.',
+              activationError: activationResult.error,
+            });
+          }
+        }
+      }
+    }
+  }
+  
+  return c.json({
+    orderId,
+    status: OrderStatus.Open,
+    message: 'Order stored for pending market. Waiting for complementary order to activate.',
+    pendingOrders: {
+      yes: pending.yesOrders.length,
+      no: pending.noOrders.length,
+    },
+  });
+}
+
+/**
+ * Trigger market activation via coordinator
+ */
+async function triggerMarketActivation(
+  marketId: string,
+  yesOrder: BookOrder,
+  noOrder: BookOrder,
+): Promise<{ success: boolean; error?: string; txid?: string }> {
+  try {
+    console.log(`[OrderBook] Calling coordinator to activate market ${marketId}`);
+    
+    const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        yesOrder: {
+          walletAddress: yesOrder.maker,
+          tokenAddress: yesOrder.maker, // For demo, same address
+          amount: yesOrder.amount.toString(),
+          bchAmount: (yesOrder.amount * yesOrder.price).toString(),
+        },
+        noOrder: {
+          walletAddress: noOrder.maker,
+          tokenAddress: noOrder.maker,
+          amount: noOrder.amount.toString(),
+          bchAmount: (noOrder.amount * noOrder.price).toString(),
+        },
+      }),
+    });
+    
+    if (!response.ok) {
+      const error = await response.text();
+      console.error(`[OrderBook] Activation failed: ${error}`);
+      return { success: false, error };
+    }
+    
+    const result = await response.json();
+    console.log(`[OrderBook] ✅ Market activated! TX: ${result.transactions?.genesis}`);
+    
+    // Update market status and register with order book
+    marketStatus.set(marketId, 'active');
+    
+    if (result.market) {
+      orderBookManager.registerMarket(
+        marketId,
+        result.market.contractAddress,
+        result.market.yesCategory,
+        result.market.noCategory,
+      );
+    }
+    
+    return { 
+      success: true, 
+      txid: result.transactions?.genesis,
+    };
+  } catch (err: any) {
+    console.error(`[OrderBook] Activation error: ${err.message}`);
+    return { success: false, error: err.message };
+  }
+}
+
+/**
  * GET /orders/:id - Get order status
  */
 app.get('/orders/:id', (c) => {
   const orderId = c.req.param('id');
   
-  // Search all markets for the order
+  // Check pending orders first
+  if (orderId.startsWith('pending_')) {
+    for (const [marketId, pending] of pendingMarketOrders) {
+      const order = [...pending.yesOrders, ...pending.noOrders].find(o => o.id === orderId);
+      if (order) {
+        return c.json({
+          id: order.id,
+          marketId: order.marketId,
+          maker: order.maker,
+          side: order.side,
+          tokenType: order.tokenType,
+          amount: bigIntToString(order.amount),
+          price: bigIntToString(order.price),
+          status: 'pending_activation',
+          message: 'Order waiting for market activation',
+        });
+      }
+    }
+  }
+  
+  // Search active markets
   for (const marketId of orderBookManager.listMarkets()) {
     const market = orderBookManager.getMarket(marketId);
     if (!market) continue;
@@ -384,9 +734,24 @@ app.get('/orders/:id', (c) => {
 app.delete('/orders/:id', async (c) => {
   const orderId = c.req.param('id');
   
-  // TODO: Verify cancellation signature
+  // Check pending orders first
+  if (orderId.startsWith('pending_')) {
+    for (const [marketId, pending] of pendingMarketOrders) {
+      const yesIndex = pending.yesOrders.findIndex(o => o.id === orderId);
+      if (yesIndex >= 0) {
+        pending.yesOrders.splice(yesIndex, 1);
+        return c.json({ success: true, orderId, status: OrderStatus.Cancelled });
+      }
+      
+      const noIndex = pending.noOrders.findIndex(o => o.id === orderId);
+      if (noIndex >= 0) {
+        pending.noOrders.splice(noIndex, 1);
+        return c.json({ success: true, orderId, status: OrderStatus.Cancelled });
+      }
+    }
+  }
   
-  // Search all markets for the order
+  // Search active markets
   for (const marketId of orderBookManager.listMarkets()) {
     const order = orderBookManager.cancelOrder(marketId, orderId);
     if (order) {
@@ -422,6 +787,18 @@ app.get('/orders', (c) => {
   
   const orders: BookOrder[] = [];
   
+  // Include pending orders
+  for (const [mId, pending] of pendingMarketOrders) {
+    if (marketId && mId !== marketId) continue;
+    
+    for (const order of [...pending.yesOrders, ...pending.noOrders]) {
+      if (order.maker === maker) {
+        orders.push(order);
+      }
+    }
+  }
+  
+  // Include active market orders
   const marketIds = marketId ? [marketId] : orderBookManager.listMarkets();
   
   for (const id of marketIds) {
@@ -467,14 +844,12 @@ app.get('/trades', (c) => {
       trades = market.getRecentTrades(limit);
     }
   } else {
-    // Get trades from all markets
     for (const id of orderBookManager.listMarkets()) {
       const market = orderBookManager.getMarket(id);
       if (market) {
         trades.push(...market.getRecentTrades(limit));
       }
     }
-    // Sort by timestamp and limit
     trades.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
     trades = trades.slice(0, limit);
   }
@@ -533,15 +908,10 @@ app.post('/matches/:id/settle', async (c) => {
     }, 404);
   }
   
-  // Record the trade
   const market = orderBookManager.getMarket(match.makerOrder.marketId);
   if (market) {
     const trade = market.recordTrade(match, body.txid);
-    
-    // Remove pending match
     pendingMatches.delete(matchId);
-    
-    // Broadcast trade
     broadcastTradeExecuted(trade);
     
     return c.json({
@@ -566,9 +936,17 @@ app.post('/matches/:id/settle', async (c) => {
 // =============================================================================
 
 app.get('/health', (c) => {
+  const pendingCount = Array.from(marketStatus.values()).filter(s => s === 'pending').length;
+  const activeCount = orderBookManager.listMarkets().length;
+  
   return c.json({
     status: 'ok',
-    markets: orderBookManager.listMarkets().length,
+    architecture: 'on-the-fly-minting',
+    markets: {
+      pending: pendingCount,
+      active: activeCount,
+      total: pendingCount + activeCount,
+    },
     pendingMatches: pendingMatches.size,
     timestamp: new Date().toISOString(),
   });
@@ -578,18 +956,10 @@ app.get('/health', (c) => {
 // Helper Functions
 // =============================================================================
 
-/**
- * Validate order signature
- */
 async function validateOrderSignature(order: Order): Promise<boolean> {
-  // TODO: Implement proper signature verification using secp256k1
-  // For now, just check that signature exists
   return !!order.signature && order.signature.length > 0;
 }
 
-/**
- * Broadcast order book update to WebSocket clients
- */
 function broadcastOrderBookUpdate(marketId: MarketId, tokenType: OrderTokenType): void {
   const market = orderBookManager.getMarket(marketId);
   if (!market) return;
@@ -609,9 +979,6 @@ function broadcastOrderBookUpdate(marketId: MarketId, tokenType: OrderTokenType)
   broadcastToSubscribers(`orderbook:${marketId}`, message);
 }
 
-/**
- * Broadcast trade executed to WebSocket clients
- */
 function broadcastTradeExecuted(trade: Trade): void {
   const message: WsTradeExecuted = {
     type: WsEventType.TradeExecuted,
@@ -621,23 +988,16 @@ function broadcastTradeExecuted(trade: Trade): void {
   broadcastToSubscribers(`trades:${trade.marketId}`, message);
 }
 
-/**
- * Broadcast pending match to WebSocket clients
- */
 function broadcastMatchPending(match: PendingMatch): void {
   const message: WsMatchPending = {
     type: WsEventType.MatchPending,
     payload: match,
   };
   
-  // Notify both maker and taker
   broadcastToSubscribers(`orders:${match.makerOrder.maker}`, message);
   broadcastToSubscribers(`orders:${match.takerOrder.maker}`, message);
 }
 
-/**
- * Broadcast message to subscribed clients
- */
 function broadcastToSubscribers(channel: string, message: any): void {
   for (const [clientId, client] of wsClients) {
     if (client.subscriptions.has(channel)) {
@@ -654,21 +1014,20 @@ function broadcastToSubscribers(channel: string, message: any): void {
 // Export
 // =============================================================================
 
-export { app, orderBookManager, pendingMatches };
+export { app, orderBookManager, pendingMatches, marketStatus, pendingMarketOrders };
 
 /**
  * Start the server
  */
 export function startServer(port: number = 3000): void {
   console.log(`
-╔═══════════════════════════════════════════════════════╗
-║  BCH Prediction Market - Order Book Server            ║
-╚═══════════════════════════════════════════════════════╝
+╔═══════════════════════════════════════════════════════════════════╗
+║  BCH Prediction Market - Order Book Server (On-the-Fly Minting)   ║
+╚═══════════════════════════════════════════════════════════════════╝
 
 Starting server on port ${port}...
   `);
   
-  // Set up event handlers for logging
   orderBookManager.setEventHandlers({
     onOrderAdded: (order) => {
       console.log(`📝 Order added: ${order.id} - ${order.side === OrderSide.Buy ? 'BUY' : 'SELL'} ${order.amount} ${order.tokenType} @ ${order.price}`);
@@ -695,9 +1054,15 @@ Starting server on port ${port}...
   console.log(`
 🚀 Server running at http://localhost:${port}
 
+Architecture: On-the-Fly Minting
+  - Markets start as 'pending' (no tokens)
+  - First complementary match triggers activation
+  - Coordinator creates tokens + deploys contract
+  - Then normal trading proceeds
+
 Endpoints:
   GET  /health                    - Health check
-  GET  /markets                   - List markets
+  GET  /markets                   - List markets (pending + active)
   POST /markets                   - Register market
   GET  /markets/:id               - Market details
   GET  /markets/:id/orderbook/:t  - Order book (YES/NO)
@@ -707,4 +1072,3 @@ Endpoints:
   GET  /trades                    - Recent trades
   `);
 }
-

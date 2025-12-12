@@ -1,29 +1,24 @@
-#!/usr/bin/env bun
+#!/usr/bin/env npx tsx
 /**
  * BCH Prediction Market - Order Book Server Startup
  * 
- * Starts the HTTP REST API and WebSocket server.
+ * Starts the HTTP REST API server.
  * 
  * Usage:
- *   bun run scripts/start-orderbook.ts [port]
+ *   npx tsx scripts/start-orderbook.ts [port]
  * 
- * Default port: 3000
+ * Default port: 3003
  */
 
+import { serve } from '@hono/node-server';
 import { app, orderBookManager } from '../src/orderbook/server.js';
-import {
-  handleConnection,
-  handleMessage,
-  handleDisconnect,
-  getClientCount,
-} from '../src/orderbook/websocket.js';
 import { OrderSide, OrderTokenType } from '../src/sdk/types.js';
 
 // =============================================================================
 // Configuration
 // =============================================================================
 
-const PORT = parseInt(process.argv[2] ?? '3000');
+const PORT = parseInt(process.argv[2] ?? '3003');
 
 // =============================================================================
 // Server Setup
@@ -56,48 +51,15 @@ orderBookManager.setEventHandlers({
 });
 
 // =============================================================================
-// Start Server with WebSocket Support
+// Start Server (HTTP only, no WebSocket for now)
 // =============================================================================
 
-const server = Bun.serve({
+const server = serve({
+  fetch: app.fetch,
   port: PORT,
-  
-  // HTTP handler (Hono app)
-  fetch(req, server) {
-    // Check for WebSocket upgrade
-    if (req.headers.get('upgrade') === 'websocket') {
-      const success = server.upgrade(req, {
-        data: { clientId: null },
-      });
-      return success
-        ? undefined
-        : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-    
-    // Handle HTTP request with Hono
-    return app.fetch(req);
-  },
-  
-  // WebSocket handlers
-  websocket: {
-    open(ws) {
-      const clientId = handleConnection(ws);
-      ws.data.clientId = clientId;
-    },
-    
-    message(ws, message) {
-      const data = typeof message === 'string' ? message : message.toString();
-      handleMessage(ws.data.clientId, data);
-    },
-    
-    close(ws) {
-      handleDisconnect(ws.data.clientId);
-    },
-  },
 });
 
 console.log(`🚀 Server running at http://localhost:${PORT}`);
-console.log(`🔌 WebSocket available at ws://localhost:${PORT}`);
 console.log(`
 REST API Endpoints:
   GET  /health                     - Health check
@@ -113,14 +75,6 @@ REST API Endpoints:
   GET  /trades                     - Recent trades
   GET  /matches/:id                - Pending match details
   POST /matches/:id/settle         - Confirm settlement
-
-WebSocket Events:
-  → subscribe    { marketId, channels: ['orderbook', 'trades', 'orders'] }
-  → unsubscribe  { channels: [...] }
-  ← orderbook:update  Order book changes
-  ← trade:executed    Trade settled on-chain
-  ← match:pending     Match awaiting settlement
-  ← order:update      Your order status changed
 `);
 
 // =============================================================================
@@ -130,7 +84,7 @@ WebSocket Events:
 // Log status every 30 seconds
 setInterval(() => {
   const markets = orderBookManager.listMarkets();
-  console.log(`\n📊 Status: ${markets.length} markets, ${getClientCount()} WS clients`);
+  console.log(`\n📊 Status: ${markets.length} markets registered`);
   
   for (const marketId of markets) {
     const market = orderBookManager.getMarket(marketId);
@@ -144,7 +98,7 @@ setInterval(() => {
 // Graceful shutdown
 process.on('SIGINT', () => {
   console.log('\n\n👋 Shutting down...');
-  server.stop();
+  server.close();
   process.exit(0);
 });
 

@@ -15,9 +15,26 @@ interface MarketDetailProps {
   relatedMarkets?: Market[]; // Siblings in the same group
   onNavigate: (id: string) => void;
   onBack: () => void;
+  /** Market ID for live order book (optional, uses market.id if not specified) */
+  marketId?: string;
+  /** Enable live order book data from API */
+  useLiveOrderBook?: boolean;
+  /** YES token category (txid format) for checking holdings */
+  yesTokenCategory?: string;
+  /** NO token category (txid format) for checking holdings */
+  noTokenCategory?: string;
 }
 
-const MarketDetail: React.FC<MarketDetailProps> = ({ market, relatedMarkets = [], onNavigate, onBack }) => {
+const MarketDetail: React.FC<MarketDetailProps> = ({ 
+  market, 
+  relatedMarkets = [],
+  onNavigate, 
+  onBack,
+  marketId,
+  useLiveOrderBook = false,
+  yesTokenCategory,
+  noTokenCategory,
+}) => {
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
   // Lifted state for YES/NO selection to synchronize TradeForm and OrderBook
   const [selectedSide, setSelectedSide] = useState<OutcomeType>(OutcomeType.YES);
@@ -103,14 +120,19 @@ const MarketDetail: React.FC<MarketDetailProps> = ({ market, relatedMarkets = []
               onOpenInfo={() => setIsInfoModalOpen(true)}
               selectedSide={selectedSide}
               onSideChange={setSelectedSide}
+              marketId={marketId}
+              yesTokenCategory={yesTokenCategory}
+              noTokenCategory={noTokenCategory}
             />
           </div>
           <div className="h-[450px]">
             <OrderBook 
-              bids={getOrderBook(market.id, selectedSide).bids} 
-              asks={getOrderBook(market.id, selectedSide).asks} 
+              bids={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).bids} 
+              asks={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).asks} 
               market={market}
               selectedSide={selectedSide}
+              marketId={marketId}
+              useLiveData={useLiveOrderBook}
             />
           </div>
         </div>

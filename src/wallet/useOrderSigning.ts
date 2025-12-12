@@ -25,6 +25,8 @@ export interface CreateOrderParams {
 
 export interface SignedOrder extends Order {
   marketId: string;
+  /** Public key as hex string (from WalletConnect) */
+  makerPk?: string;
 }
 
 export interface UseOrderSigningResult {
@@ -97,6 +99,10 @@ export function useOrderSigning(): UseOrderSigningResult {
       console.log('[OrderSigning] Requesting signature for order...');
       const signResult = await signMessage(signParams);
       
+      console.log('[OrderSigning] Sign result:', JSON.stringify(signResult));
+      console.log('[OrderSigning] Signature:', signResult.signature);
+      console.log('[OrderSigning] PublicKey:', signResult.publicKey);
+      
       // Create complete signed order
       const signedOrder: SignedOrder = {
         ...orderData,
@@ -104,9 +110,11 @@ export function useOrderSigning(): UseOrderSigningResult {
         status: OrderStatus.Open,
         filledAmount: 0n,
         marketId: params.marketId,
+        // Store public key if available (from WalletConnect)
+        makerPk: signResult.publicKey,
       };
 
-      console.log('[OrderSigning] Order signed successfully');
+      console.log('[OrderSigning] Order signed successfully, signature length:', signedOrder.signature?.length);
       return signedOrder;
 
     } catch (error: any) {

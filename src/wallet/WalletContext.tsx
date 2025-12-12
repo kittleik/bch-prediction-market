@@ -132,20 +132,25 @@ export function WalletProvider({ children }: WalletProviderProps) {
           console.log('[Wallet] Existing session detected');
           setIsConnected(true);
           
-          try {
-            const addrs = await wcGetAddresses();
-            console.log('[Wallet] Got addresses via RPC (raw):', JSON.stringify(addrs));
-            
-            // Normalize addresses - handle both {address: string} and plain string formats
-            const normalizedAddrs = normalizeAddresses(addrs);
-            console.log('[Wallet] Normalized addresses:', normalizedAddrs);
-            setAddresses(normalizedAddrs);
-          } catch (addrErr) {
-            console.warn('[Wallet] RPC failed, extracting addresses from session:', addrErr);
-            // Fallback: extract addresses directly from session
-            const sessionAddrs = getAddressesFromSession();
+          // First, try to get addresses from session (instant, no RPC)
+          const sessionAddrs = getAddressesFromSession();
+          if (sessionAddrs.length > 0) {
             console.log('[Wallet] Addresses from session:', sessionAddrs);
             setAddresses(sessionAddrs);
+          }
+          
+          // Then try RPC with timeout (wallet might not respond if not open)
+          try {
+            const timeoutPromise = new Promise<never>((_, reject) => 
+              setTimeout(() => reject(new Error('RPC timeout')), 3000)
+            );
+            const addrs = await Promise.race([wcGetAddresses(), timeoutPromise]);
+            console.log('[Wallet] Got addresses via RPC:', JSON.stringify(addrs));
+            const normalizedAddrs = normalizeAddresses(addrs);
+            setAddresses(normalizedAddrs);
+          } catch (addrErr) {
+            console.warn('[Wallet] RPC failed or timed out, using session addresses:', addrErr);
+            // Already set from session above, so no action needed
           }
         }
       } catch (err) {

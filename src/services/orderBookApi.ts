@@ -1,0 +1,510 @@
+/**
+ * Order Book API Client
+ * 
+ * Frontend service to interact with the order book server.
+ */
+
+import { OrderSide, OrderTokenType, OrderStatus } from '../sdk/types';
+
+const ORDERBOOK_URL = 'http://localhost:3003';
+
+// =============================================================================
+// Types
+// =============================================================================
+
+export interface OrderBookLevel {
+  price: string;
+  quantity: string;
+  orderCount: number;
+}
+
+export interface PendingOrder {
+  id: string;
+  side: 'BUY' | 'SELL';
+  amount: string;
+  price: string;
+}
+
+export interface OrderBookSnapshot {
+  marketId: string;
+  tokenType: string;
+  status?: 'pending' | 'active';
+  bids: OrderBookLevel[];
+  asks: OrderBookLevel[];
+  bestBid: string | null;
+  bestAsk: string | null;
+  spread: string | null;
+  timestamp: string;
+  // For pending markets
+  orders?: PendingOrder[];
+  message?: string;
+}
+
+export interface MarketSummary {
+  id: string;
+  contractAddress: string;
+  yesCategory: string;
+  noCategory: string;
+  yesBestBid: string | null;
+  yesBestAsk: string | null;
+  noBestBid: string | null;
+  noBestAsk: string | null;
+  impliedProbability?: number;
+  volume24h: string;
+  trades24h: number;
+}
+
+export interface MarketDetails {
+  id: string;
+  contractAddress: string;
+  yesCategory: string;
+  noCategory: string;
+  yesOrderBook: {
+    bestBid: string | null;
+    bestAsk: string | null;
+    spread: string | null;
+    bids: OrderBookLevel[];
+    asks: OrderBookLevel[];
+  };
+  noOrderBook: {
+    bestBid: string | null;
+    bestAsk: string | null;
+    spread: string | null;
+    bids: OrderBookLevel[];
+    asks: OrderBookLevel[];
+  };
+  impliedProbability?: number;
+  volume24h: string;
+  trades24h: number;
+}
+
+export interface SubmitOrderRequest {
+  marketId: string;
+  side: OrderSide;
+  tokenType: OrderTokenType;
+  amount: string;
+  price: string;
+  expiry: number;
+  nonce: string;
+  makerPk: string;
+  maker: string;
+  signature: string;
+}
+
+export interface SubmitOrderResponse {
+  orderId: string;
+  status: OrderStatus;
+  matches?: {
+    id: string;
+    fillAmount: string;
+    bchAmount: string;
+    expiresAt: string;
+  }[];
+}
+
+export interface OrderInfo {
+  id: string;
+  marketId: string;
+  side: OrderSide;
+  tokenType: OrderTokenType;
+  amount: string;
+  filledAmount: string;
+  price: string;
+  status: OrderStatus;
+  maker: string;
+  createdAt: string;
+}
+
+export interface Trade {
+  id: string;
+  marketId: string;
+  tokenType: string;
+  price: string;
+  amount: string;
+  bchAmount: string;
+  makerOrderId: string;
+  takerOrderId: string;
+  txid?: string;
+  timestamp: string;
+}
+
+// =============================================================================
+// Connection Check
+// =============================================================================
+
+/**
+ * Check if order book server is running
+ */
+export async function checkOrderBookHealth(): Promise<boolean> {
+  try {
+    const response = await fetch(`${ORDERBOOK_URL}/markets`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+// =============================================================================
+// Market Registration
+// =============================================================================
+
+/**
+ * Register a market with the order book
+ */
+export async function registerMarket(
+  marketId: string,
+  contractAddress: string,
+  yesCategory: string,
+  noCategory: string,
+): Promise<{ success: boolean; marketId: string }> {
+  const response = await fetch(`${ORDERBOOK_URL}/markets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      marketId,
+      contractAddress,
+      yesCategory,
+      noCategory,
+    }),
+  });
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to register market');
+  }
+
+  return response.json();
+}
+
+/**
+ * Check if a market is registered
+ */
+export async function isMarketRegistered(marketId: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${ORDERBOOK_URL}/markets/${marketId}`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+// =============================================================================
+// Order Book Queries
+// =============================================================================
+
+/**
+ * List all registered markets
+ */
+export async function listOrderBookMarkets(): Promise<MarketSummary[]> {
+  const response = await fetch(`${ORDERBOOK_URL}/markets`);
+  
+  if (!response.ok) {
+    throw new Error('Failed to list markets');
+  }
+
+  const data = await response.json();
+  return data.markets || [];
+}
+
+/**
+ * Get market details with order book
+ */
+export async function getMarketDetails(marketId: string): Promise<MarketDetails> {
+  const response = await fetch(`${ORDERBOOK_URL}/markets/${marketId}`);
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Market not found');
+  }
+
+  return response.json();
+}
+
+/**
+ * Get order book for a specific token (YES or NO)
+ * 
+ * For pending markets, converts the `orders` array to `bids`/`asks` format.
+ */
+export async function getOrderBook(
+  marketId: string,
+  tokenType: 'YES' | 'NO',
+  depth: number = 20,
+): Promise<OrderBookSnapshot> {
+  const response = await fetch(
+    `${ORDERBOOK_URL}/markets/${marketId}/orderbook/${tokenType}?depth=${depth}`
+  );
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to get order book');
+  }
+
+  const data = await response.json();
+  
+  // Handle pending market response format
+  // Pending markets return { orders: [...] } instead of { bids, asks }
+  if (data.status === 'pending' && data.orders) {
+    // Convert pending orders to bids/asks format
+    const bids: OrderBookLevel[] = [];
+    const asks: OrderBookLevel[] = [];
+    
+    for (const order of data.orders as PendingOrder[]) {
+      const level: OrderBookLevel = {
+        price: order.price,
+        quantity: order.amount,
+        orderCount: 1,
+      };
+      
+      if (order.side === 'BUY') {
+        // Check if there's already a level at this price
+        const existing = bids.find(b => b.price === order.price);
+        if (existing) {
+          existing.quantity = (BigInt(existing.quantity) + BigInt(order.amount)).toString();
+          existing.orderCount++;
+        } else {
+          bids.push(level);
+        }
+      } else {
+        const existing = asks.find(a => a.price === order.price);
+        if (existing) {
+          existing.quantity = (BigInt(existing.quantity) + BigInt(order.amount)).toString();
+          existing.orderCount++;
+        } else {
+          asks.push(level);
+        }
+      }
+    }
+    
+    // Sort bids high to low, asks low to high
+    bids.sort((a, b) => Number(BigInt(b.price) - BigInt(a.price)));
+    asks.sort((a, b) => Number(BigInt(a.price) - BigInt(b.price)));
+    
+    return {
+      marketId: data.marketId,
+      tokenType: data.tokenType,
+      status: 'pending',
+      bids,
+      asks,
+      bestBid: bids.length > 0 ? bids[0].price : null,
+      bestAsk: asks.length > 0 ? asks[0].price : null,
+      spread: null,
+      timestamp: new Date().toISOString(),
+      message: data.message,
+    };
+  }
+  
+  return data;
+}
+
+// =============================================================================
+// Order Management
+// =============================================================================
+
+/**
+ * Submit a signed order to the order book
+ */
+export async function submitOrder(request: SubmitOrderRequest): Promise<SubmitOrderResponse> {
+  const response = await fetch(`${ORDERBOOK_URL}/orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to submit order');
+  }
+
+  return response.json();
+}
+
+/**
+ * Get order status by ID
+ */
+export async function getOrder(orderId: string): Promise<OrderInfo> {
+  const response = await fetch(`${ORDERBOOK_URL}/orders/${orderId}`);
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Order not found');
+  }
+
+  return response.json();
+}
+
+/**
+ * Cancel an order
+ */
+export async function cancelOrder(
+  orderId: string,
+  signature: string,
+): Promise<{ success: boolean; orderId: string }> {
+  const response = await fetch(`${ORDERBOOK_URL}/orders/${orderId}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ signature }),
+  });
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to cancel order');
+  }
+
+  return response.json();
+}
+
+/**
+ * Get orders for a user in a specific market
+ */
+export async function getMyOrders(
+  marketId: string,
+  userAddress: string,
+): Promise<OrderInfo[]> {
+  const response = await fetch(
+    `${ORDERBOOK_URL}/markets/${marketId}/orders?maker=${encodeURIComponent(userAddress)}`
+  );
+
+  if (!response.ok) {
+    return []; // Return empty if endpoint doesn't exist or no orders
+  }
+
+  const data = await response.json();
+  return data.orders || [];
+}
+
+// =============================================================================
+// Trade History
+// =============================================================================
+
+/**
+ * Get recent trades for a market
+ */
+export async function getMarketTrades(
+  marketId: string,
+  limit: number = 50,
+): Promise<Trade[]> {
+  const response = await fetch(
+    `${ORDERBOOK_URL}/trades/${marketId}?limit=${limit}`
+  );
+
+  if (!response.ok) {
+    return []; // Return empty if no trades
+  }
+
+  const data = await response.json();
+  return data.trades || [];
+}
+
+/**
+ * Get all recent trades
+ */
+export async function getRecentTrades(limit: number = 50): Promise<Trade[]> {
+  const response = await fetch(`${ORDERBOOK_URL}/trades?limit=${limit}`);
+
+  if (!response.ok) {
+    return [];
+  }
+
+  const data = await response.json();
+  return data.trades || [];
+}
+
+// =============================================================================
+// WebSocket Connection
+// =============================================================================
+
+export type OrderBookUpdateCallback = (data: {
+  marketId: string;
+  tokenType: string;
+  bids: OrderBookLevel[];
+  asks: OrderBookLevel[];
+}) => void;
+
+export type TradeCallback = (trade: Trade) => void;
+
+/**
+ * Create a WebSocket connection for real-time updates
+ */
+export function createOrderBookWebSocket(
+  marketId: string,
+  callbacks: {
+    onOrderBookUpdate?: OrderBookUpdateCallback;
+    onTrade?: TradeCallback;
+    onError?: (error: Error) => void;
+    onConnect?: () => void;
+    onDisconnect?: () => void;
+  },
+): {
+  subscribe: (tokenType: 'YES' | 'NO') => void;
+  unsubscribe: (tokenType: 'YES' | 'NO') => void;
+  close: () => void;
+} {
+  const wsUrl = ORDERBOOK_URL.replace('http://', 'ws://').replace('https://', 'wss://');
+  const ws = new WebSocket(`${wsUrl}/ws`);
+
+  ws.onopen = () => {
+    console.log('[OrderBookWS] Connected');
+    callbacks.onConnect?.();
+    
+    // Subscribe to market
+    ws.send(JSON.stringify({
+      type: 'subscribe',
+      payload: {
+        marketId,
+        channels: ['orderbook', 'trades'],
+      },
+    }));
+  };
+
+  ws.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      
+      switch (message.type) {
+        case 'orderbook:update':
+          callbacks.onOrderBookUpdate?.(message.payload);
+          break;
+        case 'trade:executed':
+          callbacks.onTrade?.(message.payload);
+          break;
+        case 'error':
+          callbacks.onError?.(new Error(message.payload?.message || 'WebSocket error'));
+          break;
+      }
+    } catch (err) {
+      console.error('[OrderBookWS] Parse error:', err);
+    }
+  };
+
+  ws.onerror = (event) => {
+    console.error('[OrderBookWS] Error:', event);
+    callbacks.onError?.(new Error('WebSocket connection error'));
+  };
+
+  ws.onclose = () => {
+    console.log('[OrderBookWS] Disconnected');
+    callbacks.onDisconnect?.();
+  };
+
+  return {
+    subscribe: (tokenType: 'YES' | 'NO') => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'subscribe',
+          payload: { marketId, tokenType },
+        }));
+      }
+    },
+    unsubscribe: (tokenType: 'YES' | 'NO') => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'unsubscribe',
+          payload: { marketId, tokenType },
+        }));
+      }
+    },
+    close: () => {
+      ws.close();
+    },
+  };
+}

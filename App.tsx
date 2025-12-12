@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Home from './pages/Home';
 import Playground from './pages/Playground';
+import MarketDetailPage from './pages/MarketDetailPage';
 
 function App() {
   return (
@@ -14,6 +15,7 @@ function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/playground" element={<Playground />} />
+            <Route path="/market/:id" element={<MarketDetailPage />} />
           </Routes>
         </main>
 

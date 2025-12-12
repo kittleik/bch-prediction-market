@@ -11,15 +11,16 @@
     "compile:ts": "cashc contracts/*.cash -o artifacts/ -f ts",
     "test": "NODE_OPTIONS='--experimental-vm-modules' jest",
     "test:contracts": "NODE_OPTIONS='--experimental-vm-modules' jest tests/contracts",
-    "orderbook": "npx tsx scripts/start-orderbook.ts",
     "coordinator": "npx tsx src/coordinator/server.ts",
+    "orderbook": "npx tsx scripts/start-orderbook.ts",
     "demo:trade": "npx tsx scripts/demo-secondary-trade.ts",
     "demo:orderbook": "npx tsx scripts/demo-orderbook.ts",
-    "demo:market": "npx tsx scripts/demo-market-lifecycle.ts"
+    "demo:market": "npx tsx scripts/demo-premint-lifecycle.ts",
+    "demo:market-old": "npx tsx scripts/demo-market-lifecycle.ts",
+    "consolidate": "npx tsx scripts/consolidate-utxos.ts"
   },
   "dependencies": {
     "@bitauth/libauth": "^3.1.0-next.8",
-    "@hono/node-server": "^1.19.7",
     "@walletconnect/modal": "^2.7.0",
     "@walletconnect/sign-client": "^2.23.0",
     "cashscript": "^0.12.0",

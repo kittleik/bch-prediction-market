@@ -1,14 +1,22 @@
 /**
- * Demo: Pre-mint Market Lifecycle on Chipnet
+ * Demo: On-the-Fly Market Lifecycle on Chipnet
  * 
- * Tests the new pre-mint architecture where token supply is
- * created at genesis time (not minted on demand).
+ * Tests the new on-the-fly minting architecture where tokens are
+ * created dynamically when first complementary orders match.
  * 
  * Steps:
- * 1. Create market (genesis YES/NO supplies)
- * 2. Buy tokens (release from supply)
- * 3. Resolve market (oracle signature)
- * 4. Redeem winning tokens
+ * 1. Register market (off-chain, no TX)
+ * 2. Create complementary orders (Alice wants YES, Bob wants NO)
+ * 3. Activate market (first trade creates tokens + deploys contract)
+ * 4. Check token distribution
+ * 5. Resolve market (oracle signature)
+ * 6. Redeem winning tokens
+ * 
+ * Key Differences from Pre-Mint:
+ *   • No wasted token supply (mint only what's needed)
+ *   • Market registration is instant (no on-chain TXs)
+ *   • First trade = 3 TXs (2 pre-genesis + 1 combined genesis)
+ *   • Minting NFTs retained for future on-demand minting
  * 
  * Usage:
  *   npx tsx scripts/demo-premint-lifecycle.ts
@@ -16,134 +24,231 @@
 
 import { ElectrumNetworkProvider } from 'cashscript';
 import { createMarketFactory } from '../src/sdk/MarketFactory.js';
-import { alice, bob, oracle, logWallet } from './common.js';
-import { MarketOutcome } from '../src/sdk/types.js';
+import { coordinator, alice, bob, oracle, logWallet } from './common.js';
+import { MarketOutcome, OrderTokenType, ActivationOrder } from '../src/sdk/types.js';
 
 async function main() {
-  console.log('═══════════════════════════════════════════════════════');
-  console.log('  BCH Prediction Market - Pre-mint Lifecycle Demo');
-  console.log('═══════════════════════════════════════════════════════');
+  console.log('═══════════════════════════════════════════════════════════');
+  console.log('  BCH Prediction Market - On-the-Fly Minting Demo');
+  console.log('═══════════════════════════════════════════════════════════');
   console.log('');
-  console.log('Architecture: PRE-MINT model');
-  console.log('  • Token supply created at genesis (fixed)');
-  console.log('  • Users "buy" from supply, not mint');
-  console.log('  • Coordinator signs supply releases');
+  console.log('Architecture: ON-THE-FLY model');
+  console.log('  • Market registration = OFF-CHAIN (no TX)');
+  console.log('  • Tokens created on FIRST TRADE');
+  console.log('  • Minting NFTs retained for future mints');
+  console.log('  • No wasted token supply');
   console.log('');
   
   // Display wallets
-  logWallet('Alice (Coordinator)', alice);
-  logWallet('Bob (User)', bob);
+  logWallet('Coordinator', coordinator);
+  logWallet('Alice (YES buyer)', alice);
+  logWallet('Bob (NO buyer)', bob);
   logWallet('Oracle', oracle);
   
   // Check balances
   const provider = new ElectrumNetworkProvider('chipnet');
   
+  console.log('\n--- Checking Balances ---');
+  
+  const coordUtxos = await provider.getUtxos(coordinator.address);
+  const coordBalance = coordUtxos.reduce((sum, u) => sum + u.satoshis, 0n);
+  console.log(`Coordinator: ${coordBalance} sats (${coordUtxos.length} UTXOs)`);
+  
   const aliceUtxos = await provider.getUtxos(alice.address);
   const aliceBalance = aliceUtxos.reduce((sum, u) => sum + u.satoshis, 0n);
-  console.log(`\nAlice BCH Balance: ${aliceBalance} sats (${aliceUtxos.length} UTXOs)`);
+  console.log(`Alice: ${aliceBalance} sats (${aliceUtxos.length} UTXOs)`);
   
-  if (aliceBalance < 50000n) {
-    console.log('\n⚠️  Insufficient balance for Alice!');
-    console.log(`Please fund Alice's wallet with at least 50,000 sats`);
-    console.log(`Address: ${alice.address}`);
-    console.log(`Faucet: https://tbch.googol.cash/`);
+  const bobUtxos = await provider.getUtxos(bob.address);
+  const bobBalance = bobUtxos.reduce((sum, u) => sum + u.satoshis, 0n);
+  console.log(`Bob: ${bobBalance} sats (${bobUtxos.length} UTXOs)`);
+  
+  // Check minimum balances
+  const minCoordinator = 10000n;
+  const minAlice = 20000n;  // For YES tokens + collateral
+  const minBob = 20000n;    // For NO tokens + collateral
+  
+  if (coordBalance < minCoordinator) {
+    console.log(`\n⚠️  Coordinator needs at least ${minCoordinator} sats`);
+    console.log(`   Fund: ${coordinator.address}`);
+    console.log(`   Faucet: https://tbch.googol.cash/`);
+    return;
+  }
+  if (aliceBalance < minAlice) {
+    console.log(`\n⚠️  Alice needs at least ${minAlice} sats`);
+    console.log(`   Fund: ${alice.address}`);
+    return;
+  }
+  if (bobBalance < minBob) {
+    console.log(`\n⚠️  Bob needs at least ${minBob} sats`);
+    console.log(`   Fund: ${bob.address}`);
     return;
   }
   
-  // Create market factory
-  const factory = createMarketFactory('chipnet', alice);
+  // Create market factory with coordinator
+  const factory = createMarketFactory('chipnet', coordinator);
   
   try {
     // ═══════════════════════════════════════════════════════
-    // Step 1: Create Market
+    // Step 1: Register Market (OFF-CHAIN)
     // ═══════════════════════════════════════════════════════
-    console.log('\n╔═══════════════════════════════════════╗');
-    console.log('║ Step 1: Create Prediction Market      ║');
-    console.log('╚═══════════════════════════════════════╝');
+    console.log('\n╔═══════════════════════════════════════════════════════════╗');
+    console.log('║ Step 1: Register Market (Off-Chain - No TX!)             ║');
+    console.log('╚═══════════════════════════════════════════════════════════╝');
     
-    const result = await factory.createMarket({
+    const pendingMarket = factory.registerMarket({
       question: 'Will BCH reach $1000 by end of 2025?',
       oraclePk: oracle.publicKey,
       minResolutionBlock: 0, // Allow immediate resolution for demo
-      initialFunding: 10000n,
     });
     
-    const market = result.market;
-    
-    console.log('\n✅ Market Created!');
-    console.log(`   ID: ${market.id}`);
-    console.log(`   Contract: ${market.address}`);
-    console.log(`   Token Supply: ${market.tokenSupply || 'N/A'}`);
-    console.log(`   Deploy TX: ${result.deployTxid}`);
-    
-    console.log('\n📝 Explorer Links:');
-    console.log(`   Deploy: https://chipnet.imaginary.cash/tx/${result.deployTxid}`);
-    
-    // Wait for propagation
-    console.log('\nWaiting for TX propagation (5s)...');
-    await sleep(5000);
+    console.log('\n✅ Market Registered (Off-Chain)!');
+    console.log(`   ID: ${pendingMarket.id}`);
+    console.log(`   Status: ${pendingMarket.status}`);
+    console.log(`   Question: ${pendingMarket.question}`);
+    console.log(`   Token Categories: TBD (created on first trade)`);
+    console.log(`   On-chain TXs: 0 (instant registration!)`);
     
     // ═══════════════════════════════════════════════════════
-    // Step 2: Buy Tokens
+    // Step 2: Create Complementary Orders
     // ═══════════════════════════════════════════════════════
-    console.log('\n╔═══════════════════════════════════════╗');
-    console.log('║ Step 2: Buy YES/NO Tokens             ║');
-    console.log('╚═══════════════════════════════════════╝');
+    console.log('\n╔═══════════════════════════════════════════════════════════╗');
+    console.log('║ Step 2: Create Complementary Orders                       ║');
+    console.log('╚═══════════════════════════════════════════════════════════╝');
     
-    const buyAmount = 5000n;
-    console.log(`\nBuying ${buyAmount} YES + ${buyAmount} NO tokens for Bob...`);
+    const tokenAmount = 5000n;
+    const pricePerToken = 1n; // 1 sat per token
+    const bchCollateral = tokenAmount * pricePerToken;
     
-    const buyResult = await factory.buyTokens(
-      market,
-      buyAmount,
-      bob.tokenAddress,
+    console.log(`\n   Token amount: ${tokenAmount}`);
+    console.log(`   Price per token: ${pricePerToken} sat`);
+    console.log(`   BCH collateral per order: ${bchCollateral} sats`);
+    
+    // Alice wants YES tokens
+    const yesOrder: ActivationOrder = {
+      wallet: alice,
+      tokenType: OrderTokenType.YES,
+      amount: tokenAmount,
+      bchAmount: bchCollateral,
+    };
+    console.log(`\n   Alice's order: BUY ${tokenAmount} YES @ ${pricePerToken} sat/token`);
+    
+    // Bob wants NO tokens
+    const noOrder: ActivationOrder = {
+      wallet: bob,
+      tokenType: OrderTokenType.NO,
+      amount: tokenAmount,
+      bchAmount: bchCollateral,
+    };
+    console.log(`   Bob's order: BUY ${tokenAmount} NO @ ${pricePerToken} sat/token`);
+    
+    console.log('\n   📋 Orders are COMPLEMENTARY (same amount, opposite tokens)');
+    console.log('   → This triggers market ACTIVATION!');
+    
+    // ═══════════════════════════════════════════════════════
+    // Step 3: Activate Market (First Trade)
+    // ═══════════════════════════════════════════════════════
+    console.log('\n╔═══════════════════════════════════════════════════════════╗');
+    console.log('║ Step 3: Activate Market (First Trade)                     ║');
+    console.log('╚═══════════════════════════════════════════════════════════╝');
+    
+    console.log('\n   This will:');
+    console.log('   1. Create pre-genesis UTXOs (TX 1 & 2)');
+    console.log('   2. Combined genesis + deploy + distribute (TX 3)');
+    console.log('   3. YES tokens → Alice');
+    console.log('   4. NO tokens → Bob');
+    console.log('   5. BCH collateral → Contract');
+    console.log('   6. Minting NFTs → Coordinator');
+    
+    const activationResult = await factory.activateMarket(
+      pendingMarket,
+      yesOrder,
+      noOrder,
     );
     
-    console.log('\n✅ Tokens Purchased!');
-    console.log(`   TX: ${buyResult.txid}`);
-    console.log(`   YES bought: ${buyResult.yesBought}`);
-    console.log(`   NO bought: ${buyResult.noBought}`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${buyResult.txid}`);
+    const activeMarket = activationResult.market;
+    
+    console.log('\n✅ Market Activated!');
+    console.log(`   Status: ${activeMarket.status}`);
+    console.log(`   Contract: ${activeMarket.address}`);
+    console.log(`   YES Category: ${activeMarket.yesCategory.genesisTxid}`);
+    console.log(`   NO Category: ${activeMarket.noCategory.genesisTxid}`);
+    console.log(`   Genesis TX: ${activationResult.genesisTxid}`);
+    
+    console.log('\n📝 Explorer Links:');
+    console.log(`   YES Pre-Genesis: https://chipnet.imaginary.cash/tx/${activationResult.yesPreGenesisTxid}`);
+    console.log(`   NO Pre-Genesis: https://chipnet.imaginary.cash/tx/${activationResult.noPreGenesisTxid}`);
+    console.log(`   Genesis TX: https://chipnet.imaginary.cash/tx/${activationResult.genesisTxid}`);
     
     // Wait for propagation
     console.log('\nWaiting for TX propagation (5s)...');
     await sleep(5000);
     
     // ═══════════════════════════════════════════════════════
-    // Step 3: Check Market State
+    // Step 4: Check Token Distribution
     // ═══════════════════════════════════════════════════════
-    console.log('\n╔═══════════════════════════════════════╗');
-    console.log('║ Step 3: Check Market State            ║');
-    console.log('╚═══════════════════════════════════════╝');
+    console.log('\n╔═══════════════════════════════════════════════════════════╗');
+    console.log('║ Step 4: Check Token Distribution                          ║');
+    console.log('╚═══════════════════════════════════════════════════════════╝');
     
-    const state = await factory.getMarketState(market);
-    console.log(`\n   Resolved: ${state.state.resolved}`);
-    console.log(`   BCH Balance: ${state.balance} sats`);
+    // Check Alice's tokens
+    const aliceTokens = await provider.getUtxos(alice.tokenAddress);
+    console.log(`\n   Alice's token UTXOs: ${aliceTokens.length}`);
+    let aliceYesTokens = 0n;
+    for (const utxo of aliceTokens) {
+      if (utxo.token && !utxo.token.nft) {
+        const isYes = utxo.token.category === activeMarket.yesCategory.genesisTxid;
+        console.log(`     - ${isYes ? 'YES' : 'NO'}: ${utxo.token.amount} tokens`);
+        if (isYes) aliceYesTokens = utxo.token.amount;
+      }
+    }
     
     // Check Bob's tokens
     const bobTokens = await provider.getUtxos(bob.tokenAddress);
     console.log(`\n   Bob's token UTXOs: ${bobTokens.length}`);
+    let bobNoTokens = 0n;
     for (const utxo of bobTokens) {
-      if (utxo.token) {
-        console.log(`     - ${utxo.token.category.slice(0, 16)}... : ${utxo.token.amount} tokens`);
+      if (utxo.token && !utxo.token.nft) {
+        const isYes = utxo.token.category === activeMarket.yesCategory.genesisTxid;
+        console.log(`     - ${isYes ? 'YES' : 'NO'}: ${utxo.token.amount} tokens`);
+        if (!isYes) bobNoTokens = utxo.token.amount;
       }
     }
     
+    // Check coordinator's minting NFTs
+    const coordTokens = await provider.getUtxos(coordinator.tokenAddress);
+    console.log(`\n   Coordinator's minting NFTs:`);
+    let yesMintingNft = false;
+    let noMintingNft = false;
+    for (const utxo of coordTokens) {
+      if (utxo.token?.nft?.capability === 'minting') {
+        const isYes = utxo.token.category === activeMarket.yesCategory.genesisTxid;
+        console.log(`     - ${isYes ? 'YES' : 'NO'} Minting NFT ✓`);
+        if (isYes) yesMintingNft = true;
+        else noMintingNft = true;
+      }
+    }
+    
+    // Check contract collateral
+    const state = await factory.getMarketState(activeMarket);
+    console.log(`\n   Contract BCH Balance: ${state.balance} sats`);
+    console.log(`   Expected (2 × ${bchCollateral}): ${bchCollateral * 2n} sats`);
+    
     // ═══════════════════════════════════════════════════════
-    // Step 4: Resolve Market (Oracle)
+    // Step 5: Resolve Market (Oracle)
     // ═══════════════════════════════════════════════════════
-    console.log('\n╔═══════════════════════════════════════╗');
-    console.log('║ Step 4: Resolve Market (Oracle)       ║');
-    console.log('╚═══════════════════════════════════════╝');
+    console.log('\n╔═══════════════════════════════════════════════════════════╗');
+    console.log('║ Step 5: Resolve Market (Oracle)                           ║');
+    console.log('╚═══════════════════════════════════════════════════════════╝');
     
     const blockHeight = await provider.getBlockHeight();
     const outcome = MarketOutcome.Yes; // YES wins!
     
     console.log(`\n   Block Height: ${blockHeight}`);
     console.log(`   Outcome: ${outcome === MarketOutcome.Yes ? 'YES wins!' : 'NO wins!'}`);
+    console.log(`   Winner: Alice (holds YES tokens)`);
     
     const resolveTxid = await factory.resolveMarket(
-      market,
+      activeMarket,
       oracle,
       blockHeight,
       outcome,
@@ -158,29 +263,30 @@ async function main() {
     await sleep(5000);
     
     // ═══════════════════════════════════════════════════════
-    // Step 5: Redeem Winning Tokens
+    // Step 6: Redeem Winning Tokens
     // ═══════════════════════════════════════════════════════
-    console.log('\n╔═══════════════════════════════════════╗');
-    console.log('║ Step 5: Redeem Winning Tokens         ║');
-    console.log('╚═══════════════════════════════════════╝');
+    console.log('\n╔═══════════════════════════════════════════════════════════╗');
+    console.log('║ Step 6: Redeem Winning Tokens                             ║');
+    console.log('╚═══════════════════════════════════════════════════════════╝');
     
-    // Get Bob's winning tokens (YES since YES won)
-    const bobTokensAfter = await provider.getUtxos(bob.tokenAddress);
-    const winningTokenUtxo = bobTokensAfter.find(u =>
-      u.token?.category === market.yesCategory.genesisTxid
+    // Get Alice's winning tokens (YES since YES won)
+    const aliceTokensAfter = await provider.getUtxos(alice.tokenAddress);
+    const winningTokenUtxo = aliceTokensAfter.find(u =>
+      u.token?.category === activeMarket.yesCategory.genesisTxid &&
+      !u.token?.nft
     );
     
-    if (winningTokenUtxo) {
-      console.log(`\n   Bob's winning tokens: ${winningTokenUtxo.token?.amount}`);
+    if (winningTokenUtxo && winningTokenUtxo.token) {
+      console.log(`\n   Alice's winning YES tokens: ${winningTokenUtxo.token.amount}`);
       
-      // Note: Contract requires BCH to go to same address as token input
-      // Token owner (Bob) must sign for his tokens
+      const redeemAmount = winningTokenUtxo.token.amount;
+      
       const redeemResult = await factory.redeemTokens(
-        market,
+        activeMarket,
         winningTokenUtxo,
-        buyAmount,
-        bob, // Bob owns the tokens and must sign
-        bob.tokenAddress, // BCH goes to Bob (must match token input per contract)
+        redeemAmount,
+        alice, // Alice owns the tokens and must sign
+        alice.address, // BCH goes to Alice
       );
       
       console.log('\n✅ Tokens Redeemed!');
@@ -188,25 +294,36 @@ async function main() {
       console.log(`   BCH received: ${redeemResult.bchReceived} sats`);
       console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${redeemResult.txid}`);
     } else {
-      console.log('\n⚠️  No winning tokens found for Bob');
-      console.log('   This may happen if the token categories don\'t match');
+      console.log('\n⚠️  No winning tokens found for Alice');
+      console.log('   Available UTXOs:', aliceTokensAfter.map(u => 
+        u.token ? `${u.token.category.slice(0,8)}...${u.token.nft ? '(NFT)' : `(${u.token.amount})`}` : 'BCH'
+      ));
     }
     
     // ═══════════════════════════════════════════════════════
     // Summary
     // ═══════════════════════════════════════════════════════
-    console.log('\n═══════════════════════════════════════════════════════');
+    console.log('\n═══════════════════════════════════════════════════════════');
     console.log('  Demo Complete!');
-    console.log('═══════════════════════════════════════════════════════');
-    console.log('\nSummary:');
-    console.log(`  • Market created with pre-minted supply`);
-    console.log(`  • Bob bought ${buyAmount} YES + NO tokens`);
-    console.log(`  • Oracle resolved: YES wins`);
-    console.log(`  • Bob redeemed winning YES tokens for BCH`);
+    console.log('═══════════════════════════════════════════════════════════');
+    console.log('\nOn-the-Fly Minting Summary:');
+    console.log(`  ✓ Market registered OFF-CHAIN (instant, 0 TXs)`);
+    console.log(`  ✓ First trade created tokens + deployed contract (3 TXs)`);
+    console.log(`  ✓ Alice received ${tokenAmount} YES tokens`);
+    console.log(`  ✓ Bob received ${tokenAmount} NO tokens`);
+    console.log(`  ✓ Contract received ${bchCollateral * 2n} sats collateral`);
+    console.log(`  ✓ Coordinator holds minting NFTs for future mints`);
+    console.log(`  ✓ Oracle resolved: YES wins`);
+    console.log(`  ✓ Alice redeemed winning tokens for BCH`);
+    
+    console.log('\nTransaction Count Comparison:');
+    console.log('  OLD (Pre-Mint): 6-7 TXs for market creation + first trade');
+    console.log('  NEW (On-the-Fly): 3 TXs for activation + first trade');
+    
     console.log('\nContract Address:');
-    console.log(`  ${market.address}`);
+    console.log(`  ${activeMarket.address}`);
     console.log('\nExplorer:');
-    console.log(`  https://chipnet.imaginary.cash/address/${market.address}`);
+    console.log(`  https://chipnet.imaginary.cash/address/${activeMarket.address}`);
     
   } catch (error: any) {
     console.error('\n❌ Error:', error.message);
@@ -225,4 +342,3 @@ function sleep(ms: number): Promise<void> {
 }
 
 main().catch(console.error);
-

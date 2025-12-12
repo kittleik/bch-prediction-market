@@ -344,7 +344,15 @@ export async function signMessage(params: SignMessageParams): Promise<SignMessag
     },
   });
 
-  console.log('[WC] Message signed');
+  console.log('[WC] Message signed, raw result:', JSON.stringify(result));
+  
+  // Handle different wallet response formats:
+  // - Some wallets return { signature: string, publicKey: string }
+  // - Cashonize returns just the signature string directly
+  if (typeof result === 'string') {
+    return { signature: result, publicKey: '' };
+  }
+  
   return result as SignMessageResult;
 }
 

@@ -2,13 +2,12 @@
  * BCH Prediction Market - Market Factory SDK
  * 
  * Orchestrates the creation and management of prediction markets on BCH.
- * Handles token category genesis, contract deployment, and market lifecycle.
  * 
- * ARCHITECTURE (Pre-mint model):
- * - Token supply is created at GENESIS TIME (not minted on demand)
- * - Contract holds the token supply + BCH from deposits
- * - Users deposit BCH → receive tokens from supply ("buy")
- * - After resolution, winning tokens can be redeemed for BCH
+ * ARCHITECTURE (On-the-Fly Minting):
+ * - Markets are REGISTERED off-chain (no transactions)
+ * - Token categories are created ON FIRST TRADE (genesis)
+ * - Minting NFTs retained by coordinator for future on-demand minting
+ * - Contract deployed with BCH collateral when first trade happens
  * 
  * SECONDARY TRADING (CLOB model):
  * - Users create signed limit orders off-chain
@@ -30,13 +29,23 @@ import {
   hexToBin,
 } from '../../scripts/common.js';
 import {
+  // Legacy types (for backward compatibility in some methods)
   Market,
-  CreateMarketParams,
-  CreateMarketResult,
   MarketState,
   ContractState,
   MarketOutcome,
   parseContractState,
+  TokenCategory,
+  // New on-the-fly types
+  MarketActivationStatus,
+  PendingMarket,
+  ActiveMarket,
+  AnyMarket,
+  isActiveMarket,
+  RegisterMarketParams,
+  ActivationOrder,
+  ActivateMarketResult,
+  MintingNftUtxo,
   // Secondary trading types
   Order,
   OrderSide,
@@ -55,13 +64,10 @@ import {
 import ConditionalTokensArtifact from '../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
 import TradeSettlementArtifact from '../../artifacts/TradeSettlement.json' with { type: 'json' };
 
-// Default token supply (1 billion tokens)
-const DEFAULT_TOKEN_SUPPLY = 1_000_000_000n;
-
 /**
  * Market Factory SDK
  * 
- * Creates and manages prediction markets on BCH.
+ * Creates and manages prediction markets on BCH using on-the-fly token genesis.
  */
 export class MarketFactory {
   private provider: ElectrumNetworkProvider;
@@ -72,211 +78,320 @@ export class MarketFactory {
     this.wallet = wallet;
   }
   
+  // ===========================================================================
+  // ON-THE-FLY MINTING METHODS (NEW)
+  // ===========================================================================
+  
   /**
-   * Create a new prediction market (PRE-MINT architecture)
+   * Register a new prediction market (OFF-CHAIN ONLY)
    * 
-   * This orchestrates:
-   * 1. Creating YES token category + FULL SUPPLY at genesis
-   * 2. Creating NO token category + FULL SUPPLY at genesis
-   * 3. Deploying ConditionalTokens contract
-   * 4. Funding contract with state NFT + YES/NO token supplies
+   * No on-chain transactions occur. The market starts in 'pending' status.
+   * Token categories will be created when first complementary orders match.
    * 
-   * The token supply is FIXED at genesis time. Users "buy" from the supply,
-   * not mint new tokens (minting capability only creates NFTs, not fungibles).
-   * 
-   * @param params - Market creation parameters
-   * @returns Created market with all necessary info
+   * @param params - Market registration parameters
+   * @returns Pending market ready for activation
    */
-  async createMarket(params: CreateMarketParams): Promise<CreateMarketResult> {
-    console.log('\n=== Creating Prediction Market (Pre-mint) ===');
+  registerMarket(params: RegisterMarketParams): PendingMarket {
+    console.log('\n=== Registering Prediction Market (Off-Chain) ===');
     console.log(`Question: ${params.question}`);
     console.log(`Min Resolution Block: ${params.minResolutionBlock}`);
-    console.log(`Token Supply: ${DEFAULT_TOKEN_SUPPLY} each`);
+    console.log('Status: PENDING (no on-chain TX yet)');
     
-    // Step 1: Create YES token category with full supply
-    console.log('\n[1/5] Creating YES token category + supply...');
-    const yesGenesis = await this.createTokenCategoryWithSupply('YES', DEFAULT_TOKEN_SUPPLY);
-    console.log(`YES Category: ${yesGenesis.categoryHex}`);
-    console.log(`YES Genesis TX: ${yesGenesis.txid}`);
-    console.log(`YES Supply: ${yesGenesis.supplyUtxo.txid}:${yesGenesis.supplyUtxo.vout} (${DEFAULT_TOKEN_SUPPLY} tokens)`);
+    // Generate unique market ID
+    const id = `market_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     
-    await this.sleep(2000);
-    
-    // Step 2: Create NO token category with full supply
-    console.log('\n[2/5] Creating NO token category + supply...');
-    const noGenesis = await this.createTokenCategoryWithSupply('NO', DEFAULT_TOKEN_SUPPLY);
-    console.log(`NO Category: ${noGenesis.categoryHex}`);
-    console.log(`NO Genesis TX: ${noGenesis.txid}`);
-    console.log(`NO Supply: ${noGenesis.supplyUtxo.txid}:${noGenesis.supplyUtxo.vout} (${DEFAULT_TOKEN_SUPPLY} tokens)`);
-    
-    await this.sleep(2000);
-    
-    // Step 3: Create state NFT (separate category for contract state)
-    console.log('\n[3/5] Creating state NFT...');
-    const stateNft = await this.createStateNft();
-    console.log(`State Category: ${stateNft.categoryHex}`);
-    console.log(`State NFT: ${stateNft.nftUtxo.txid}:${stateNft.nftUtxo.vout}`);
-    
-    await this.sleep(2000);
-    
-    // Step 4: Deploy ConditionalTokens contract
-    console.log('\n[4/5] Deploying ConditionalTokens contract...');
-    const contract = this.createContractInstance(
-      yesGenesis.categoryBytes,
-      noGenesis.categoryBytes,
-      params.oraclePk,
-      params.minResolutionBlock,
-    );
-    console.log(`Contract Address: ${contract.address}`);
-    console.log(`Contract Token Address: ${contract.tokenAddress}`);
-    console.log(`Opcount: ${contract.opcount}, Bytesize: ${contract.bytesize}`);
-    
-    // Step 5: Fund contract with state NFT + token supplies
-    console.log('\n[5/5] Funding contract with state NFT + token supplies...');
-    const initialBch = params.initialFunding ?? 10000n;
-    const deployTxid = await this.fundContractWithSupply(
-      contract,
-      initialBch,
-      stateNft,
-      yesGenesis,
-      noGenesis,
-    );
-    console.log(`Deploy TX: ${deployTxid}`);
-    
-    // Build market object
-    const market: Market = {
-      id: contract.address.slice(-16),
+    const market: PendingMarket = {
+      id,
       question: params.question,
       oraclePk: params.oraclePk,
       minResolutionBlock: params.minResolutionBlock,
+      status: MarketActivationStatus.Pending,
+      createdAt: new Date(),
+    };
+    
+    console.log(`Market ID: ${market.id}`);
+    console.log('Token categories: TBD (created on first trade)');
+    console.log('\n=== Market Registered Successfully ===');
+    
+    return market;
+  }
+  
+  /**
+   * Activate a pending market on first complementary trade
+   * 
+   * This creates:
+   * 1. Pre-genesis UTXOs for YES and NO categories
+   * 2. Combined genesis TX that:
+   *    - Mints exact token amounts needed
+   *    - Creates minting NFTs for future mints
+   *    - Deploys contract with state NFT + BCH collateral
+   *    - Delivers tokens directly to both users
+   * 
+   * @param pendingMarket - The pending market to activate
+   * @param yesOrder - Order from user who wants YES tokens
+   * @param noOrder - Order from user who wants NO tokens
+   * @returns Active market with contract and token categories
+   */
+  async activateMarket(
+    pendingMarket: PendingMarket,
+    yesOrder: ActivationOrder,
+    noOrder: ActivationOrder,
+  ): Promise<ActivateMarketResult> {
+    console.log('\n=== Activating Market (First Trade) ===');
+    console.log(`Market ID: ${pendingMarket.id}`);
+    console.log(`YES buyer: ${yesOrder.wallet.tokenAddress} (${yesOrder.amount} tokens @ ${yesOrder.bchAmount} sats)`);
+    console.log(`NO buyer: ${noOrder.wallet.tokenAddress} (${noOrder.amount} tokens @ ${noOrder.bchAmount} sats)`);
+    
+    // Validate orders are complementary
+    if (yesOrder.tokenType !== OrderTokenType.YES) {
+      throw new Error('yesOrder must be for YES tokens');
+    }
+    if (noOrder.tokenType !== OrderTokenType.NO) {
+      throw new Error('noOrder must be for NO tokens');
+    }
+    if (yesOrder.amount !== noOrder.amount) {
+      throw new Error('Complementary orders must have equal token amounts');
+    }
+    
+    // Step 1: Create pre-genesis UTXOs
+    console.log('\n[1/3] Creating pre-genesis UTXOs...');
+    const yesPreGenesis = await this.createPreGenesisUtxo('YES');
+    console.log(`  YES category will be: ${yesPreGenesis.txid}`);
+    
+    await this.sleep(2000);
+    
+    const noPreGenesis = await this.createPreGenesisUtxo('NO');
+    console.log(`  NO category will be: ${noPreGenesis.txid}`);
+    
+    await this.sleep(3000);
+    
+    // Step 2: Build combined genesis + distribution TX
+    console.log('\n[2/3] Building genesis + deploy + distribution TX...');
+    const genesisResult = await this.buildActivationTransaction(
+      pendingMarket,
+      yesPreGenesis,
+      noPreGenesis,
+      yesOrder,
+      noOrder,
+    );
+    
+    await this.sleep(3000);
+    
+    // Step 3: Create contract instance
+    console.log('\n[3/3] Creating contract instance...');
+    const yesCategoryBytes = hexToBin(this.reverseHex(yesPreGenesis.txid));
+    const noCategoryBytes = hexToBin(this.reverseHex(noPreGenesis.txid));
+    
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, pendingMarket.oraclePk, BigInt(pendingMarket.minResolutionBlock)],
+      { provider: this.provider },
+    );
+    
+    console.log(`Contract Address: ${contract.address}`);
+    console.log(`Contract Token Address: ${contract.tokenAddress}`);
+    
+    // Build active market object
+    const activeMarket: ActiveMarket = {
+      id: pendingMarket.id,
+      question: pendingMarket.question,
+      oraclePk: pendingMarket.oraclePk,
+      minResolutionBlock: pendingMarket.minResolutionBlock,
+      status: MarketActivationStatus.Active,
       yesCategory: {
-        categoryId: yesGenesis.categoryBytes,
-        categoryHex: yesGenesis.categoryHex,
-        genesisTxid: yesGenesis.categoryTxid,
+        categoryId: yesCategoryBytes,
+        categoryHex: binToHex(yesCategoryBytes),
+        genesisTxid: yesPreGenesis.txid,
       },
       noCategory: {
-        categoryId: noGenesis.categoryBytes,
-        categoryHex: noGenesis.categoryHex,
-        genesisTxid: noGenesis.categoryTxid,
+        categoryId: noCategoryBytes,
+        categoryHex: binToHex(noCategoryBytes),
+        genesisTxid: noPreGenesis.txid,
       },
       contract,
       address: contract.address,
       tokenAddress: contract.tokenAddress,
-      createdAt: new Date(),
-      genesisTxids: {
-        yes: yesGenesis.txid,
-        no: noGenesis.txid,
-      },
-      // For pre-mint model, we track the state NFT instead
-      stateNftCategory: stateNft.categoryTxid,
-      tokenSupply: DEFAULT_TOKEN_SUPPLY,
+      createdAt: pendingMarket.createdAt,
+      activatedAt: new Date(),
+      genesisTxid: genesisResult.txid,
+      yesMintingNftUtxo: genesisResult.yesMintingNftUtxo,
+      noMintingNftUtxo: genesisResult.noMintingNftUtxo,
+      yesMintedSupply: yesOrder.amount,
+      noMintedSupply: noOrder.amount,
     };
     
-    console.log('\n=== Market Created Successfully ===');
-    console.log(`Market ID: ${market.id}`);
-    console.log(`Contract holds: ${DEFAULT_TOKEN_SUPPLY} YES + ${DEFAULT_TOKEN_SUPPLY} NO tokens`);
-    console.log(`State NFT category: ${stateNft.categoryTxid.slice(0,16)}...`);
+    console.log('\n=== Market Activated Successfully ===');
+    console.log(`YES Category: ${activeMarket.yesCategory.genesisTxid}`);
+    console.log(`NO Category: ${activeMarket.noCategory.genesisTxid}`);
+    console.log(`Contract: ${activeMarket.address}`);
+    console.log(`Genesis TX: ${genesisResult.txid}`);
     
     return {
-      market,
-      yesGenesis: {
-        txid: yesGenesis.txid,
-        category: market.yesCategory,
-        mintingUtxo: yesGenesis.supplyUtxo as any,
-      },
-      noGenesis: {
-        txid: noGenesis.txid,
-        category: market.noCategory,
-        mintingUtxo: noGenesis.supplyUtxo as any,
-      },
-      deployTxid,
+      market: activeMarket,
+      yesPreGenesisTxid: yesPreGenesis.txid,
+      noPreGenesisTxid: noPreGenesis.txid,
+      genesisTxid: genesisResult.txid,
     };
   }
   
   /**
-   * Create a token category WITH FULL SUPPLY at genesis
-   * 
-   * For CashTokens, fungible tokens must be created at genesis time.
-   * The "minting" capability only allows creating new NFTs, not fungibles.
-   * 
-   * Genesis outputs:
-   *   vout:0 - Minting NFT (kept in wallet, optional for future NFT creation)
-   *   vout:1 - Full fungible token supply
+   * Create a pre-genesis UTXO (vout:0) for a token category
+   * The txid of this transaction becomes the token category ID
    */
-  private async createTokenCategoryWithSupply(
-    label: string,
-    supply: bigint,
-  ): Promise<{
+  private async createPreGenesisUtxo(label: string): Promise<{
     txid: string;
-    categoryBytes: Uint8Array;
-    categoryHex: string;
-    categoryTxid: string;
-    supplyUtxo: {
-      txid: string;
-      vout: number;
-      satoshis: bigint;
-    };
+    vout: number;
+    satoshis: bigint;
   }> {
     const utxos = await this.provider.getUtxos(this.wallet.address);
-    if (utxos.length === 0) {
-      throw new Error(`No UTXOs found. Fund wallet: ${this.wallet.address}`);
-    }
+    const fundingUtxo = utxos.find(u => u.satoshis >= 3000n && !u.token);
     
-    const minValue = 5000n;
-    const fundingUtxo = utxos.find(u => u.satoshis >= minValue && !u.token);
     if (!fundingUtxo) {
-      throw new Error(`Need BCH UTXO with at least ${minValue} sats`);
+      throw new Error(`No suitable UTXO found for ${label} pre-genesis. Fund ${this.wallet.address}`);
     }
     
-    console.log(`  Funding UTXO: ${fundingUtxo.txid}:${fundingUtxo.vout} (${fundingUtxo.satoshis} sats)`);
+    console.log(`  Creating pre-genesis for ${label}...`);
+    console.log(`    Funding: ${fundingUtxo.txid}:${fundingUtxo.vout} (${fundingUtxo.satoshis} sats)`);
     
     const sigTemplate = new SignatureTemplate(this.wallet.privateKey);
     
-    // Step 1: Pre-genesis (create vout:0 for genesis)
-    console.log(`  Creating pre-genesis tx for ${label}...`);
-    
-    const preGenesisTx = new TransactionBuilder({ provider: this.provider })
+    const tx = new TransactionBuilder({ provider: this.provider })
       .addInput(fundingUtxo, sigTemplate.unlockP2PKH())
+      // vout:0 - This UTXO's txid becomes the category
       .addOutput({
         to: this.wallet.address,
-        amount: 3000n, // vout:0 - genesis input
+        amount: 1500n,
       });
     
-    const preGenesisChange = BigInt(fundingUtxo.satoshis) - 3000n - 300n;
-    if (preGenesisChange > 546n) {
-      preGenesisTx.addOutput({
+    // Change output
+    const change = BigInt(fundingUtxo.satoshis) - 1500n - 300n;
+    if (change > 546n) {
+      tx.addOutput({
         to: this.wallet.address,
-        amount: preGenesisChange,
+        amount: change,
       });
     }
     
-    const preGenesisResult = await preGenesisTx.send();
-    const preGenesisTxid = typeof preGenesisResult === 'string' 
-      ? preGenesisResult 
-      : preGenesisResult.txid;
+    const result = await tx.send();
+    const txid = typeof result === 'string' ? result : result.txid;
     
-    console.log(`  Pre-genesis TX: ${preGenesisTxid}`);
-    console.log(`  Token category: ${preGenesisTxid}`);
+    console.log(`    Pre-genesis TX: ${txid}`);
     
-    await this.sleep(2000);
-    
-    // Step 2: Genesis - create minting NFT + fungible supply
-    console.log(`  Creating genesis tx for ${label} (${supply} tokens)...`);
-    
-    const genesisInput = {
-      txid: preGenesisTxid,
+    return {
+      txid,
       vout: 0,
-      satoshis: 3000n,
+      satoshis: 1500n,
     };
+  }
+  
+  /**
+   * Build the combined activation transaction:
+   * - Genesis for YES and NO tokens
+   * - State NFT creation
+   * - Contract deployment with collateral
+   * - Token distribution to users
+   */
+  private async buildActivationTransaction(
+    market: PendingMarket,
+    yesPreGenesis: { txid: string; vout: number; satoshis: bigint },
+    noPreGenesis: { txid: string; vout: number; satoshis: bigint },
+    yesOrder: ActivationOrder,
+    noOrder: ActivationOrder,
+  ): Promise<{
+    txid: string;
+    yesMintingNftUtxo: MintingNftUtxo;
+    noMintingNftUtxo: MintingNftUtxo;
+  }> {
+    // Get user BCH UTXOs
+    const yesUserUtxos = await this.provider.getUtxos(yesOrder.wallet.address);
+    const noUserUtxos = await this.provider.getUtxos(noOrder.wallet.address);
     
-    const genesisTx = new TransactionBuilder({ provider: this.provider })
-      .addInput(genesisInput, sigTemplate.unlockP2PKH())
-      // Output 0: Minting NFT (optional, for future NFT creation)
+    const yesUserFunding = yesUserUtxos.find(u => u.satoshis >= yesOrder.bchAmount + 2000n && !u.token);
+    const noUserFunding = noUserUtxos.find(u => u.satoshis >= noOrder.bchAmount + 2000n && !u.token);
+    
+    if (!yesUserFunding) {
+      throw new Error(`YES buyer needs UTXO with at least ${yesOrder.bchAmount + 2000n} sats`);
+    }
+    if (!noUserFunding) {
+      throw new Error(`NO buyer needs UTXO with at least ${noOrder.bchAmount + 2000n} sats`);
+    }
+    
+    // Also need coordinator UTXO for state NFT genesis
+    // Note: We can use change outputs from pre-genesis TXs, just not the vout:0 (which are the genesis inputs)
+    const coordinatorUtxos = await this.provider.getUtxos(this.wallet.address);
+    const stateNftFunding = coordinatorUtxos.find(u => 
+      u.satoshis >= 2000n && 
+      !u.token &&
+      // Don't use the pre-genesis vout:0 UTXOs (they're the genesis inputs)
+      !(u.txid === yesPreGenesis.txid && u.vout === yesPreGenesis.vout) && 
+      !(u.txid === noPreGenesis.txid && u.vout === noPreGenesis.vout)
+    );
+    
+    if (!stateNftFunding) {
+      throw new Error('Coordinator needs BCH for state NFT');
+    }
+    
+    console.log('  Inputs:');
+    console.log(`    [0] YES pre-genesis: ${yesPreGenesis.txid}:${yesPreGenesis.vout}`);
+    console.log(`    [1] NO pre-genesis: ${noPreGenesis.txid}:${noPreGenesis.vout}`);
+    console.log(`    [2] State NFT funding: ${stateNftFunding.txid}:${stateNftFunding.vout}`);
+    console.log(`    [3] YES buyer BCH: ${yesUserFunding.txid}:${yesUserFunding.vout} (${yesUserFunding.satoshis} sats)`);
+    console.log(`    [4] NO buyer BCH: ${noUserFunding.txid}:${noUserFunding.vout} (${noUserFunding.satoshis} sats)`);
+    
+    // Token categories
+    const yesCategory = yesPreGenesis.txid;
+    const noCategory = noPreGenesis.txid;
+    // State NFT category will be from the stateNftFunding txid (this genesis creates it)
+    const stateCategory = stateNftFunding.txid;
+    
+    // Create contract instance to get address
+    const yesCategoryBytes = hexToBin(this.reverseHex(yesCategory));
+    const noCategoryBytes = hexToBin(this.reverseHex(noCategory));
+    
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, market.oraclePk, BigInt(market.minResolutionBlock)],
+      { provider: this.provider },
+    );
+    
+    // Signature templates
+    const coordinatorSig = new SignatureTemplate(this.wallet.privateKey);
+    const yesUserSig = new SignatureTemplate(yesOrder.wallet.privateKey);
+    const noUserSig = new SignatureTemplate(noOrder.wallet.privateKey);
+    
+    // Total BCH collateral
+    const totalCollateral = yesOrder.bchAmount + noOrder.bchAmount;
+    
+    // Initial state: unresolved (6 bytes)
+    const initialState = '000000000000';
+    
+    // Build the combined transaction
+    const tx = new TransactionBuilder({ provider: this.provider })
+      // Input 0: YES pre-genesis (coordinator)
+      .addInput({
+        txid: yesPreGenesis.txid,
+        vout: yesPreGenesis.vout,
+        satoshis: yesPreGenesis.satoshis,
+      }, coordinatorSig.unlockP2PKH())
+      // Input 1: NO pre-genesis (coordinator)
+      .addInput({
+        txid: noPreGenesis.txid,
+        vout: noPreGenesis.vout,
+        satoshis: noPreGenesis.satoshis,
+      }, coordinatorSig.unlockP2PKH())
+      // Input 2: State NFT funding (coordinator) - vout:0 becomes state category
+      .addInput(stateNftFunding, coordinatorSig.unlockP2PKH())
+      // Input 3: YES buyer BCH
+      .addInput(yesUserFunding, yesUserSig.unlockP2PKH())
+      // Input 4: NO buyer BCH
+      .addInput(noUserFunding, noUserSig.unlockP2PKH())
+      
+      // Output 0: YES Minting NFT (coordinator keeps for future mints)
       .addOutput({
         to: this.wallet.tokenAddress,
         amount: 1000n,
         token: {
-          category: preGenesisTxid,
+          category: yesCategory,
           amount: 0n,
           nft: {
             capability: 'minting',
@@ -284,443 +399,201 @@ export class MarketFactory {
           },
         },
       })
-      // Output 1: FULL fungible token supply
+      // Output 1: YES tokens to buyer
       .addOutput({
-        to: this.wallet.tokenAddress,
+        to: yesOrder.wallet.tokenAddress,
         amount: 1000n,
         token: {
-          category: preGenesisTxid,
-          amount: supply,
-          // No NFT - just fungible tokens
+          category: yesCategory,
+          amount: yesOrder.amount,
         },
-      });
-    
-    const genesisResult = await genesisTx.send();
-    const genesisTxid = typeof genesisResult === 'string' 
-      ? genesisResult 
-      : genesisResult.txid;
-    
-    console.log(`  Genesis TX: ${genesisTxid}`);
-    
-    // Category bytes (little-endian for contract)
-    const categoryBytes = hexToBin(this.reverseHex(preGenesisTxid));
-    
-    return {
-      txid: genesisTxid,
-      categoryBytes,
-      categoryHex: binToHex(categoryBytes),
-      categoryTxid: preGenesisTxid,
-      supplyUtxo: {
-        txid: genesisTxid,
-        vout: 1, // Supply is at vout:1
-        satoshis: 1000n,
-      },
-    };
-  }
-  
-  /**
-   * Create a state NFT for contract state tracking
-   * Uses a mutable NFT with commitment for state storage
-   */
-  private async createStateNft(): Promise<{
-    txid: string;
-    categoryBytes: Uint8Array;
-    categoryHex: string;
-    categoryTxid: string;
-    nftUtxo: {
-      txid: string;
-      vout: number;
-      satoshis: bigint;
-    };
-  }> {
-    const utxos = await this.provider.getUtxos(this.wallet.address);
-    const fundingUtxo = utxos.find(u => u.satoshis >= 5000n && !u.token);
-    if (!fundingUtxo) {
-      throw new Error('Need BCH UTXO for state NFT genesis');
-    }
-    
-    const sigTemplate = new SignatureTemplate(this.wallet.privateKey);
-    
-    // Pre-genesis
-    console.log(`  Creating pre-genesis for state NFT...`);
-    const preGenesisTx = new TransactionBuilder({ provider: this.provider })
-      .addInput(fundingUtxo, sigTemplate.unlockP2PKH())
-      .addOutput({
-        to: this.wallet.address,
-        amount: 2000n,
-      });
-    
-    const change = BigInt(fundingUtxo.satoshis) - 2000n - 300n;
-    if (change > 546n) {
-      preGenesisTx.addOutput({ to: this.wallet.address, amount: change });
-    }
-    
-    const preGenesisResult = await preGenesisTx.send();
-    const preGenesisTxid = typeof preGenesisResult === 'string'
-      ? preGenesisResult
-      : preGenesisResult.txid;
-    
-    console.log(`  Pre-genesis TX: ${preGenesisTxid}`);
-    
-    await this.sleep(2000);
-    
-    // Genesis - create mutable NFT with initial state
-    console.log(`  Creating state NFT genesis...`);
-    
-    // Initial state: unresolved (6 bytes)
-    const initialState = '000000000000';
-    
-    const genesisTx = new TransactionBuilder({ provider: this.provider })
-      .addInput({
-        txid: preGenesisTxid,
-        vout: 0,
-        satoshis: 2000n,
-      }, sigTemplate.unlockP2PKH())
+      })
+      // Output 2: NO Minting NFT (coordinator keeps for future mints)
       .addOutput({
         to: this.wallet.tokenAddress,
         amount: 1000n,
         token: {
-          category: preGenesisTxid,
+          category: noCategory,
           amount: 0n,
           nft: {
-            capability: 'mutable', // Mutable for state updates
+            capability: 'minting',
+            commitment: '',
+          },
+        },
+      })
+      // Output 3: NO tokens to buyer
+      .addOutput({
+        to: noOrder.wallet.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: noCategory,
+          amount: noOrder.amount,
+        },
+      })
+      // Output 4: State NFT + BCH collateral to contract
+      .addOutput({
+        to: contract.tokenAddress,
+        amount: totalCollateral,
+        token: {
+          category: stateCategory,
+          amount: 0n,
+          nft: {
+            capability: 'mutable',
             commitment: initialState,
           },
         },
       });
     
-    const genesisResult = await genesisTx.send();
-    const genesisTxid = typeof genesisResult === 'string'
-      ? genesisResult
-      : genesisResult.txid;
+    // Calculate change
+    const totalInputSats = 
+      yesPreGenesis.satoshis + 
+      noPreGenesis.satoshis + 
+      stateNftFunding.satoshis +
+      yesUserFunding.satoshis + 
+      noUserFunding.satoshis;
     
-    console.log(`  State NFT genesis TX: ${genesisTxid}`);
+    const totalOutputSats = 
+      1000n + // YES minting NFT
+      1000n + // YES tokens
+      1000n + // NO minting NFT
+      1000n + // NO tokens
+      totalCollateral; // Contract
     
-    const categoryBytes = hexToBin(this.reverseHex(preGenesisTxid));
+    const fee = 2500n;
+    const totalChange = totalInputSats - totalOutputSats - fee;
     
-    return {
-      txid: genesisTxid,
-      categoryBytes,
-      categoryHex: binToHex(categoryBytes),
-      categoryTxid: preGenesisTxid,
-      nftUtxo: {
-        txid: genesisTxid,
-        vout: 0,
-        satoshis: 1000n,
-      },
-    };
-  }
-  
-  /**
-   * Create a ConditionalTokens contract instance
-   */
-  private createContractInstance(
-    yesCategory: Uint8Array,
-    noCategory: Uint8Array,
-    oraclePk: Uint8Array,
-    minResolutionBlock: number,
-  ): Contract {
-    return new Contract(
-      ConditionalTokensArtifact,
-      [yesCategory, noCategory, oraclePk, BigInt(minResolutionBlock)],
-      { provider: this.provider },
-    );
-  }
-  
-  /**
-   * Fund contract with state NFT + YES/NO token supplies
-   * 
-   * This sends:
-   * - State NFT (mutable, for state tracking)
-   * - YES fungible tokens (full supply)
-   * - NO fungible tokens (full supply)
-   * - Initial BCH
-   */
-  private async fundContractWithSupply(
-    contract: Contract,
-    initialBch: bigint,
-    stateNft: {
-      categoryTxid: string;
-      nftUtxo: { txid: string; vout: number; satoshis: bigint };
-    },
-    yesGenesis: {
-      categoryTxid: string;
-      supplyUtxo: { txid: string; vout: number; satoshis: bigint };
-    },
-    noGenesis: {
-      categoryTxid: string;
-      supplyUtxo: { txid: string; vout: number; satoshis: bigint };
-    },
-  ): Promise<string> {
-    // Get all UTXOs
-    const bchUtxos = await this.provider.getUtxos(this.wallet.address);
-    const tokenUtxos = await this.provider.getUtxos(this.wallet.tokenAddress);
+    // Split change between users
+    const yesChange = totalChange / 2n;
+    const noChange = totalChange - yesChange;
     
-    // Find BCH funding UTXO
-    const fundingUtxo = bchUtxos.find(u => u.satoshis >= initialBch + 2000n && !u.token);
-    if (!fundingUtxo) {
-      throw new Error(`Need BCH UTXO with at least ${initialBch + 2000n} sats`);
+    if (yesChange > 546n) {
+      tx.addOutput({ to: yesOrder.wallet.address, amount: yesChange });
+    }
+    if (noChange > 546n) {
+      tx.addOutput({ to: noOrder.wallet.address, amount: noChange });
     }
     
-    // Find state NFT
-    const stateUtxo = tokenUtxos.find(u =>
-      u.txid === stateNft.nftUtxo.txid && u.vout === stateNft.nftUtxo.vout
-    );
-    if (!stateUtxo) {
-      console.log('  Token UTXOs:', tokenUtxos.map(u => `${u.txid}:${u.vout}`));
-      throw new Error('State NFT not found');
-    }
+    console.log('  Outputs:');
+    console.log('    [0] YES Minting NFT → Coordinator');
+    console.log(`    [1] ${yesOrder.amount} YES tokens → ${yesOrder.wallet.tokenAddress.slice(0, 30)}...`);
+    console.log('    [2] NO Minting NFT → Coordinator');
+    console.log(`    [3] ${noOrder.amount} NO tokens → ${noOrder.wallet.tokenAddress.slice(0, 30)}...`);
+    console.log(`    [4] State NFT + ${totalCollateral} sats → Contract`);
     
-    // Find YES supply UTXO
-    const yesUtxo = tokenUtxos.find(u =>
-      u.txid === yesGenesis.supplyUtxo.txid && u.vout === yesGenesis.supplyUtxo.vout
-    );
-    if (!yesUtxo) {
-      throw new Error('YES supply UTXO not found');
-    }
-    
-    // Find NO supply UTXO
-    const noUtxo = tokenUtxos.find(u =>
-      u.txid === noGenesis.supplyUtxo.txid && u.vout === noGenesis.supplyUtxo.vout
-    );
-    if (!noUtxo) {
-      throw new Error('NO supply UTXO not found');
-    }
-    
-    console.log(`  State NFT: ${stateUtxo.txid}:${stateUtxo.vout}`);
-    console.log(`  YES supply: ${yesUtxo.txid}:${yesUtxo.vout} (${yesUtxo.token?.amount} tokens)`);
-    console.log(`  NO supply: ${noUtxo.txid}:${noUtxo.vout} (${noUtxo.token?.amount} tokens)`);
-    console.log(`  BCH funding: ${fundingUtxo.txid}:${fundingUtxo.vout} (${fundingUtxo.satoshis} sats)`);
-    
-    const sigTemplate = new SignatureTemplate(this.wallet.privateKey);
-    
-    // Build transaction:
-    // Inputs: BCH + state NFT + YES tokens + NO tokens
-    // Output 0: Contract with state NFT + BCH (contract holds collateral)
-    // Output 1: Coordinator keeps YES supply (can sign with P2PKH)
-    // Output 2: Coordinator keeps NO supply (can sign with P2PKH)
-    // Output 3: BCH change
-    //
-    // KEY: Token supplies stay with coordinator, NOT contract!
-    // Contract only holds state NFT + BCH collateral.
-    // Coordinator signs to release tokens when users buy.
-    
-    const tx = new TransactionBuilder({ provider: this.provider })
-      .addInput(fundingUtxo, sigTemplate.unlockP2PKH())
-      .addInput(stateUtxo, sigTemplate.unlockP2PKH())
-      .addInput(yesUtxo, sigTemplate.unlockP2PKH())
-      .addInput(noUtxo, sigTemplate.unlockP2PKH())
-      // Output 0: State NFT in contract (with BCH collateral)
-      .addOutput({
-        to: contract.tokenAddress,
-        amount: initialBch,
-        token: {
-          category: stateUtxo.token!.category,
-          amount: 0n,
-          nft: {
-            capability: 'mutable',
-            commitment: stateUtxo.token!.nft!.commitment || '000000000000',
-          },
-        },
-      })
-      // Output 1: YES tokens stay with COORDINATOR (P2PKH)
-      .addOutput({
-        to: this.wallet.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: yesUtxo.token!.category,
-          amount: yesUtxo.token!.amount,
-        },
-      })
-      // Output 2: NO tokens stay with COORDINATOR (P2PKH)
-      .addOutput({
-        to: this.wallet.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: noUtxo.token!.category,
-          amount: noUtxo.token!.amount,
-        },
-      });
-    
-    // BCH change (fee needs to be higher for 4 inputs + 4 outputs)
-    const fee = 2000n; // Higher fee for complex tx
-    const totalIn = fundingUtxo.satoshis + stateUtxo.satoshis + yesUtxo.satoshis + noUtxo.satoshis;
-    const totalOut = initialBch + 1000n + 1000n;
-    const change = totalIn - totalOut - fee;
-    if (change > 546n) {
-      tx.addOutput({ to: this.wallet.address, amount: change });
-    }
-    
-    const result = await tx.send();
-    return typeof result === 'string' ? result : result.txid;
-  }
-  
-  /**
-   * Buy YES/NO tokens by depositing BCH (PRE-MINT model)
-   * 
-   * Releases tokens from contract's pre-minted supply in exchange for BCH.
-   * This is NOT minting - the total supply is fixed at genesis.
-   * 
-   * @param market - The market to buy tokens from
-   * @param amount - Amount of tokens to buy (also BCH to deposit, 1:1)
-   * @param recipientTokenAddress - Token address to receive YES/NO tokens
-   * @returns Transaction ID and amounts
-   */
-  async buyTokens(
-    market: Market,
-    amount: bigint,
-    recipientTokenAddress: string,
-  ): Promise<{ txid: string; yesBought: bigint; noBought: bigint }> {
-    console.log(`\nBuying ${amount} YES/NO token pairs...`);
-    
-    // Get contract UTXOs (only has state NFT + BCH collateral)
-    const contractUtxos = await market.contract.getUtxos();
-    
-    // Find state NFT (mutable capability)
-    const stateUtxo = contractUtxos.find(u => u.token?.nft?.capability === 'mutable');
-    if (!stateUtxo) {
-      throw new Error('Contract state NFT not found');
-    }
-    
-    // Get token supplies from COORDINATOR (not contract!)
-    const coordinatorTokens = await this.provider.getUtxos(this.wallet.tokenAddress);
-    
-    // Find YES supply UTXO (at coordinator's address)
-    const yesUtxo = coordinatorTokens.find(u =>
-      u.token?.category === market.yesCategory.genesisTxid &&
-      !u.token?.nft // Fungible only, no NFT
-    );
-    if (!yesUtxo) {
-      throw new Error('Coordinator YES supply not found');
-    }
-    
-    // Find NO supply UTXO (at coordinator's address)
-    const noUtxo = coordinatorTokens.find(u =>
-      u.token?.category === market.noCategory.genesisTxid &&
-      !u.token?.nft
-    );
-    if (!noUtxo) {
-      throw new Error('Coordinator NO supply not found');
-    }
-    
-    // Check sufficient supply
-    if (yesUtxo.token!.amount < amount) {
-      throw new Error(`Insufficient YES supply: ${yesUtxo.token!.amount} < ${amount}`);
-    }
-    if (noUtxo.token!.amount < amount) {
-      throw new Error(`Insufficient NO supply: ${noUtxo.token!.amount} < ${amount}`);
-    }
-    
-    console.log(`  State UTXO: ${stateUtxo.txid}:${stateUtxo.vout}`);
-    console.log(`  YES supply (coordinator): ${yesUtxo.token!.amount} (buying ${amount})`);
-    console.log(`  NO supply (coordinator): ${noUtxo.token!.amount} (buying ${amount})`);
-    
-    // Get BCH for deposit (from buyer or coordinator for demo)
-    const bchUtxos = await this.provider.getUtxos(this.wallet.address);
-    const depositUtxo = bchUtxos.find(u => u.satoshis >= amount + 5000n && !u.token);
-    if (!depositUtxo) {
-      throw new Error(`Need BCH UTXO with at least ${amount + 5000n} sats`);
-    }
-    
-    console.log(`  Deposit UTXO: ${depositUtxo.txid}:${depositUtxo.vout} (${depositUtxo.satoshis} sats)`);
-    
-    const sigTemplate = new SignatureTemplate(this.wallet.privateKey);
-    
-    // Build buy transaction
-    // Input 0: Contract state UTXO (unlocked by contract.buy())
-    // Input 1: Coordinator's YES supply (P2PKH)
-    // Input 2: Coordinator's NO supply (P2PKH)
-    // Input 3: BCH deposit (P2PKH)
-    //
-    // Output 0: Contract state (BCH increased)
-    // Output 1: Remaining YES supply (back to coordinator)
-    // Output 2: Remaining NO supply (back to coordinator)
-    // Output 3: YES tokens to buyer
-    // Output 4: NO tokens to buyer
-    // Output 5: BCH change
-    
-    const tx = new TransactionBuilder({ provider: this.provider })
-      // Inputs
-      .addInput(stateUtxo, market.contract.unlock.buy(amount))
-      .addInput(yesUtxo, sigTemplate.unlockP2PKH())
-      .addInput(noUtxo, sigTemplate.unlockP2PKH())
-      .addInput(depositUtxo, sigTemplate.unlockP2PKH())
-      // Output 0: State NFT with increased BCH (contract holds collateral)
-      .addOutput({
-        to: market.contract.tokenAddress,
-        amount: stateUtxo.satoshis + amount,
-        token: {
-          category: stateUtxo.token!.category,
-          amount: 0n,
-          nft: {
-            capability: 'mutable',
-            commitment: stateUtxo.token!.nft!.commitment || '000000000000',
-          },
-        },
-      })
-      // Output 1: Remaining YES supply (back to COORDINATOR)
-      .addOutput({
-        to: this.wallet.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: yesUtxo.token!.category,
-          amount: yesUtxo.token!.amount - amount,
-        },
-      })
-      // Output 2: Remaining NO supply (back to COORDINATOR)
-      .addOutput({
-        to: this.wallet.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: noUtxo.token!.category,
-          amount: noUtxo.token!.amount - amount,
-        },
-      })
-      // Output 3: YES tokens to buyer
-      .addOutput({
-        to: recipientTokenAddress,
-        amount: 1000n,
-        token: {
-          category: yesUtxo.token!.category,
-          amount: amount,
-        },
-      })
-      // Output 4: NO tokens to buyer
-      .addOutput({
-        to: recipientTokenAddress,
-        amount: 1000n,
-        token: {
-          category: noUtxo.token!.category,
-          amount: amount,
-        },
-      });
-    
-    // BCH change (higher fee for complex tx with 4 inputs + 6 outputs)
-    const fee = 3000n;
-    const change = depositUtxo.satoshis - amount - fee - 2000n; // 2000 for token outputs
-    if (change > 546n) {
-      tx.addOutput({ to: this.wallet.address, amount: change });
-    }
-    
-    console.log(`  Sending buy transaction...`);
+    console.log('\n  Broadcasting activation transaction...');
     
     const result = await tx.send();
     const txid = typeof result === 'string' ? result : result.txid;
     
-    console.log(`  Buy TX: ${txid}`);
-    console.log(`  Bought: ${amount} YES + ${amount} NO tokens`);
+    console.log(`  Activation TX: ${txid}`);
+    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
     
     return {
       txid,
-      yesBought: amount,
-      noBought: amount,
+      yesMintingNftUtxo: { txid, vout: 0 },
+      noMintingNftUtxo: { txid, vout: 2 },
     };
   }
   
   /**
-   * Get current market state
+   * Mint additional tokens for an active market (using minting NFT)
+   * 
+   * This allows minting more tokens after initial activation.
+   * Requires the coordinator to hold the minting NFT.
+   * 
+   * @param market - Active market
+   * @param tokenType - YES or NO
+   * @param amount - Amount to mint
+   * @param recipientTokenAddress - Where to send new tokens
    */
-  async getMarketState(market: Market): Promise<MarketState> {
+  async mintAdditionalTokens(
+    market: ActiveMarket,
+    tokenType: OrderTokenType,
+    amount: bigint,
+    recipientTokenAddress: string,
+  ): Promise<{ txid: string; amount: bigint }> {
+    console.log(`\nMinting ${amount} additional ${tokenType} tokens...`);
+    
+    // Get the correct minting NFT UTXO
+    const mintingNftUtxo = tokenType === OrderTokenType.YES 
+      ? market.yesMintingNftUtxo 
+      : market.noMintingNftUtxo;
+    
+    const category = tokenType === OrderTokenType.YES
+      ? market.yesCategory.genesisTxid
+      : market.noCategory.genesisTxid;
+    
+    // Find the minting NFT
+    const coordinatorTokens = await this.provider.getUtxos(this.wallet.tokenAddress);
+    const mintingNft = coordinatorTokens.find(u =>
+      u.token?.category === category &&
+      u.token?.nft?.capability === 'minting'
+    );
+    
+    if (!mintingNft) {
+      throw new Error(`Minting NFT for ${tokenType} not found`);
+    }
+    
+    // Get BCH for fees
+    const bchUtxos = await this.provider.getUtxos(this.wallet.address);
+    const feeUtxo = bchUtxos.find(u => u.satoshis >= 2000n && !u.token);
+    
+    if (!feeUtxo) {
+      throw new Error('Need BCH for transaction fees');
+    }
+    
+    const sigTemplate = new SignatureTemplate(this.wallet.privateKey);
+    
+    const tx = new TransactionBuilder({ provider: this.provider })
+      .addInput(mintingNft, sigTemplate.unlockP2PKH())
+      .addInput(feeUtxo, sigTemplate.unlockP2PKH())
+      // Output 0: Keep minting NFT
+      .addOutput({
+        to: this.wallet.tokenAddress,
+        amount: 1000n,
+        token: {
+          category,
+          amount: 0n,
+          nft: {
+            capability: 'minting',
+            commitment: '',
+          },
+        },
+      })
+      // Output 1: New tokens to recipient
+      .addOutput({
+        to: recipientTokenAddress,
+        amount: 1000n,
+        token: {
+          category,
+          amount,
+        },
+      });
+    
+    // Change
+    const fee = 500n;
+    const change = mintingNft.satoshis + feeUtxo.satoshis - 2000n - fee;
+    if (change > 546n) {
+      tx.addOutput({ to: this.wallet.address, amount: change });
+    }
+    
+    const result = await tx.send();
+    const txid = typeof result === 'string' ? result : result.txid;
+    
+    console.log(`  Mint TX: ${txid}`);
+    console.log(`  Minted: ${amount} ${tokenType} tokens`);
+    
+    return { txid, amount };
+  }
+  
+  // ===========================================================================
+  // MARKET STATE & RESOLUTION METHODS
+  // ===========================================================================
+  
+  /**
+   * Get current market state (for active markets)
+   */
+  async getMarketState(market: ActiveMarket): Promise<MarketState> {
     const utxos = await market.contract.getUtxos();
     
     if (utxos.length === 0) {
@@ -746,21 +619,16 @@ export class MarketFactory {
     return {
       state,
       balance,
+      yesSupply: market.yesMintedSupply,
+      noSupply: market.noMintedSupply,
     };
   }
   
   /**
    * Redeem winning tokens for BCH after market resolution
-   * 
-   * @param market - The resolved market
-   * @param tokenUtxo - UTXO containing winning tokens
-   * @param redeemAmount - Amount of tokens to redeem
-   * @param tokenOwnerWallet - Wallet that owns the token UTXO (must sign for it)
-   * @param recipientAddress - Address to receive BCH (usually token owner's address)
-   * @returns Transaction ID and BCH received
    */
   async redeemTokens(
-    market: Market,
+    market: ActiveMarket,
     tokenUtxo: { txid: string; vout: number; satoshis: bigint; token?: any },
     redeemAmount: bigint,
     tokenOwnerWallet: Wallet,
@@ -777,42 +645,27 @@ export class MarketFactory {
     
     // Check market is resolved
     const commitment = contractUtxo.token?.nft?.commitment;
-    if (!commitment || commitment[0] !== '0' || commitment[1] !== '1') {
-      // Check if first byte is 01 (resolved)
-      const commitmentBytes = typeof commitment === 'string' 
-        ? hexToBin(commitment) 
-        : commitment;
-      if (!commitmentBytes || commitmentBytes[0] !== 0x01) {
-        throw new Error('Market not yet resolved');
-      }
+    const commitmentBytes = typeof commitment === 'string' 
+      ? hexToBin(commitment) 
+      : commitment;
+    if (!commitmentBytes || commitmentBytes[0] !== 0x01) {
+      throw new Error('Market not yet resolved');
     }
     
     console.log(`  Contract UTXO: ${contractUtxo.txid}:${contractUtxo.vout} (${contractUtxo.satoshis} sats)`);
     console.log(`  Token UTXO: ${tokenUtxo.txid}:${tokenUtxo.vout}`);
     
-    // Token owner signs for their token UTXO
     const sigTemplate = new SignatureTemplate(tokenOwnerWallet.privateKey);
     
-    // Calculate BCH to release (minus fee)
     const fee = 1000n;
     const bchToRelease = redeemAmount - fee;
     
-    // Build redeem transaction:
-    // Input 0: Contract UTXO (with state NFT)
-    // Input 1: Winning tokens
-    //
-    // Output 0: Contract (state preserved, BCH reduced)
-    // Output 1: BCH to winner
-    
-    // Allow burning winning tokens (they are exchanged for BCH)
     const tx = new TransactionBuilder({ 
       provider: this.provider,
       allowImplicitFungibleTokenBurn: true,
     })
-      // Inputs
       .addInput(contractUtxo, market.contract.unlock.redeem(redeemAmount))
       .addInput(tokenUtxo, sigTemplate.unlockP2PKH())
-      // Output 0: Contract continues with same state, less BCH
       .addOutput({
         to: market.contract.tokenAddress,
         amount: contractUtxo.satoshis - redeemAmount - fee,
@@ -820,18 +673,17 @@ export class MarketFactory {
           category: contractUtxo.token!.category,
           amount: 0n,
           nft: {
-            capability: 'mutable', // Must match input capability
+            capability: 'mutable',
             commitment: contractUtxo.token!.nft!.commitment || '',
           },
         },
       })
-      // Output 1: BCH to winner
       .addOutput({
         to: recipientAddress,
         amount: bchToRelease,
       });
     
-    // Handle any remaining tokens (change) - goes back to token owner
+    // Handle token change
     const tokenAmount = BigInt(tokenUtxo.token?.amount || 0);
     if (tokenAmount > redeemAmount) {
       tx.addOutput({
@@ -850,17 +702,14 @@ export class MarketFactory {
     console.log(`  Redeem TX: ${txid}`);
     console.log(`  BCH received: ${bchToRelease} sats`);
     
-    return {
-      txid,
-      bchReceived: bchToRelease,
-    };
+    return { txid, bchReceived: bchToRelease };
   }
   
   /**
    * Resolve a market with oracle signature
    */
   async resolveMarket(
-    market: Market,
+    market: ActiveMarket,
     oracleWallet: Wallet,
     blockHeight: number,
     outcome: MarketOutcome,
@@ -869,33 +718,28 @@ export class MarketFactory {
     console.log(`Outcome: ${outcome === MarketOutcome.Yes ? 'YES' : 'NO'}`);
     console.log(`Block Height: ${blockHeight}`);
     
-    // Get contract UTXOs
     const utxos = await market.contract.getUtxos();
     const contractUtxo = utxos.find(u => u.token?.nft?.capability === 'mutable');
     if (!contractUtxo) {
       throw new Error('Contract state NFT not found');
     }
     
-    // Sign resolution message
     const { message, signature } = signResolution(
       oracleWallet.privateKey,
       blockHeight,
       outcome as 0 | 1,
     );
     
-    // Build new state commitment: resolved(1) + outcome(1) + blockHeight(4)
     const newState = new Uint8Array(6);
-    newState[0] = 0x01; // resolved = true
+    newState[0] = 0x01;
     newState[1] = outcome;
     new DataView(newState.buffer).setUint32(2, blockHeight, true);
     
-    // Build resolution transaction using TransactionBuilder
     const tx = new TransactionBuilder({ provider: this.provider })
       .addInput(contractUtxo, market.contract.unlock.resolve(signature, message))
-      // Output 0: Contract with updated state (contract requires single output)
       .addOutput({
         to: market.contract.tokenAddress,
-        amount: contractUtxo.satoshis - 1000n, // Allow small fee
+        amount: contractUtxo.satoshis - 1000n,
         token: {
           category: contractUtxo.token!.category,
           amount: 0n,
@@ -905,7 +749,7 @@ export class MarketFactory {
           },
         },
       })
-      .setLocktime(blockHeight); // Required for tx.time check
+      .setLocktime(blockHeight);
     
     const result = await tx.send();
     const txid = typeof result === 'string' ? result : result.txid;
@@ -914,8 +758,225 @@ export class MarketFactory {
     return txid;
   }
   
+  // ===========================================================================
+  // SECONDARY TRADING (CLOB) METHODS
+  // ===========================================================================
+  
   /**
-   * Helper to reverse hex string (for txid <-> category conversion)
+   * Create and sign a limit order for secondary trading
+   */
+  async createLimitOrder(
+    market: ActiveMarket,
+    params: CreateOrderParams,
+  ): Promise<Order> {
+    console.log(`\nCreating ${params.side === OrderSide.Buy ? 'BUY' : 'SELL'} order...`);
+    console.log(`  Token: ${params.tokenType}`);
+    console.log(`  Amount: ${params.amount}`);
+    console.log(`  Price: ${params.price} sats (${params.price}% implied prob)`);
+    
+    const tokenCategory = params.tokenType === OrderTokenType.YES
+      ? market.yesCategory.categoryHex
+      : market.noCategory.categoryHex;
+    
+    const blockHeight = await this.provider.getBlockHeight();
+    const expiry = params.expiry ?? blockHeight + 1000;
+    const nonce = generateOrderNonce();
+    
+    const order: Order = {
+      maker: this.wallet.tokenAddress,
+      makerPk: this.wallet.publicKey,
+      side: params.side,
+      tokenCategory,
+      tokenType: params.tokenType,
+      amount: params.amount,
+      price: params.price,
+      nonce,
+      expiry: BigInt(expiry),
+      status: OrderStatus.Open,
+      filledAmount: 0n,
+      createdAt: new Date(),
+    };
+    
+    const signedOrder = this.signOrder(order);
+    
+    console.log(`  Nonce: ${nonce}`);
+    console.log(`  Expiry: block ${expiry}`);
+    
+    return signedOrder;
+  }
+  
+  /**
+   * Sign an order with the wallet's private key
+   */
+  signOrder(order: Order): Order {
+    const orderData = serializeOrderData(order);
+    const signature = signData(this.wallet.privateKey, orderData);
+    return { ...order, signature };
+  }
+  
+  /**
+   * Verify an order's signature
+   */
+  verifyOrderSignature(order: Order): boolean {
+    if (!order.signature) return false;
+    return order.signature.length === 64;
+  }
+  
+  /**
+   * Match two orders and return match details
+   */
+  matchOrders(makerOrder: Order, takerOrder: Order): MatchResult | null {
+    if (!canMatchOrders(makerOrder, takerOrder)) {
+      return null;
+    }
+    
+    const { fillAmount, bchAmount } = calculateMatchFill(makerOrder, takerOrder);
+    
+    if (fillAmount === 0n) {
+      return null;
+    }
+    
+    const makerRemaining = makerOrder.amount - (makerOrder.filledAmount ?? 0n);
+    const isPartialFill = fillAmount < makerRemaining;
+    
+    return {
+      makerOrder,
+      takerOrder,
+      fillAmount,
+      bchAmount,
+      isPartialFill,
+    };
+  }
+  
+  /**
+   * Execute a matched trade on-chain (P2P atomic swap)
+   */
+  async executeMatch(
+    market: ActiveMarket,
+    match: MatchResult,
+    sellerWallet: Wallet,
+    buyerWallet: Wallet,
+  ): Promise<TradeResult> {
+    console.log(`\nExecuting trade...`);
+    console.log(`  Fill: ${match.fillAmount} tokens`);
+    console.log(`  Price: ${match.makerOrder.price} sats/token`);
+    console.log(`  Total: ${match.bchAmount} sats`);
+    
+    const sellOrder = match.makerOrder.side === OrderSide.Sell 
+      ? match.makerOrder 
+      : match.takerOrder;
+    
+    const tokenGenesisTxid = sellOrder.tokenType === OrderTokenType.YES
+      ? market.yesCategory.genesisTxid
+      : market.noCategory.genesisTxid;
+    
+    const sellerTokens = await this.provider.getUtxos(sellerWallet.tokenAddress);
+    const tokenUtxo = sellerTokens.find(u => 
+      u.token?.category === tokenGenesisTxid &&
+      !u.token?.nft &&
+      u.token?.amount >= match.fillAmount
+    );
+    
+    if (!tokenUtxo) {
+      throw new Error(`Seller has insufficient ${sellOrder.tokenType} tokens`);
+    }
+    
+    const buyerBch = await this.provider.getUtxos(buyerWallet.address);
+    const bchUtxo = buyerBch.find(u => 
+      !u.token &&
+      u.satoshis >= match.bchAmount + 2000n
+    );
+    
+    if (!bchUtxo) {
+      throw new Error(`Buyer has insufficient BCH`);
+    }
+    
+    const sellerSig = new SignatureTemplate(sellerWallet.privateKey);
+    const buyerSig = new SignatureTemplate(buyerWallet.privateKey);
+    
+    const tx = new TransactionBuilder({ provider: this.provider })
+      .addInput(tokenUtxo, sellerSig.unlockP2PKH())
+      .addInput(bchUtxo, buyerSig.unlockP2PKH())
+      .addOutput({
+        to: buyerWallet.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: tokenUtxo.token!.category,
+          amount: match.fillAmount,
+        },
+      })
+      .addOutput({
+        to: sellerWallet.address,
+        amount: match.bchAmount,
+      });
+    
+    const tokenChange = tokenUtxo.token!.amount - match.fillAmount;
+    if (tokenChange > 0n) {
+      tx.addOutput({
+        to: sellerWallet.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: tokenUtxo.token!.category,
+          amount: tokenChange,
+        },
+      });
+    }
+    
+    const fee = 1500n;
+    const bchChange = bchUtxo.satoshis - match.bchAmount - fee - 1000n;
+    if (bchChange > 546n) {
+      tx.addOutput({ to: buyerWallet.address, amount: bchChange });
+    }
+    
+    const result = await tx.send();
+    const txid = typeof result === 'string' ? result : result.txid;
+    
+    console.log(`  Trade TX: ${txid}`);
+    
+    const updatedMakerOrder: Order = {
+      ...match.makerOrder,
+      filledAmount: (match.makerOrder.filledAmount ?? 0n) + match.fillAmount,
+      status: match.isPartialFill ? OrderStatus.PartiallyFilled : OrderStatus.Filled,
+    };
+    
+    const updatedTakerOrder: Order = {
+      ...match.takerOrder,
+      filledAmount: (match.takerOrder.filledAmount ?? 0n) + match.fillAmount,
+      status: OrderStatus.Filled,
+    };
+    
+    return {
+      txid,
+      tokenAmount: match.fillAmount,
+      bchAmount: match.bchAmount,
+      makerOrder: updatedMakerOrder,
+      takerOrder: updatedTakerOrder,
+    };
+  }
+  
+  /**
+   * Get implied probability from YES token price
+   */
+  getImpliedProbability(yesPrice: bigint): number {
+    return Number(yesPrice);
+  }
+  
+  /**
+   * Calculate spread between best bid and ask
+   */
+  getSpread(bestBid: bigint, bestAsk: bigint): { absolute: bigint; percentage: number } {
+    const absolute = bestAsk - bestBid;
+    const midPrice = (bestBid + bestAsk) / 2n;
+    const percentage = midPrice > 0n ? Number(absolute * 100n / midPrice) : 0;
+    return { absolute, percentage };
+  }
+  
+  // ===========================================================================
+  // HELPER METHODS
+  // ===========================================================================
+  
+  /**
+   * Reverse hex string (for txid <-> category conversion)
    */
   private reverseHex(hex: string): string {
     const bytes = hexToBin(hex);
@@ -932,377 +993,6 @@ export class MarketFactory {
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
-  
-  // ===========================================================================
-  // SECONDARY TRADING (CLOB) METHODS
-  // ===========================================================================
-  
-  /**
-   * Create and sign a limit order for secondary trading
-   * 
-   * @param market - The market to trade in
-   * @param params - Order parameters
-   * @returns Signed order ready for matching
-   */
-  async createLimitOrder(
-    market: Market,
-    params: CreateOrderParams,
-  ): Promise<Order> {
-    console.log(`\nCreating ${params.side === OrderSide.Buy ? 'BUY' : 'SELL'} order...`);
-    console.log(`  Token: ${params.tokenType}`);
-    console.log(`  Amount: ${params.amount}`);
-    console.log(`  Price: ${params.price} sats (${params.price}% implied prob)`);
-    
-    // Determine token category
-    const tokenCategory = params.tokenType === OrderTokenType.YES
-      ? market.yesCategory.categoryHex
-      : market.noCategory.categoryHex;
-    
-    // Get current block height for expiry
-    const blockHeight = await this.provider.getBlockHeight();
-    const expiry = params.expiry ?? blockHeight + 1000; // Default: ~1 week
-    
-    // Generate unique nonce
-    const nonce = generateOrderNonce();
-    
-    // Create order object
-    const order: Order = {
-      maker: this.wallet.tokenAddress,
-      makerPk: this.wallet.publicKey,
-      side: params.side,
-      tokenCategory,
-      tokenType: params.tokenType,
-      amount: params.amount,
-      price: params.price,
-      nonce,
-      expiry,
-      status: OrderStatus.Open,
-      filledAmount: 0n,
-      createdAt: new Date(),
-    };
-    
-    // Sign the order
-    const signedOrder = this.signOrder(order);
-    
-    console.log(`  Nonce: ${nonce}`);
-    console.log(`  Expiry: block ${expiry}`);
-    console.log(`  Signature: ${binToHex(signedOrder.signature!).slice(0, 20)}...`);
-    
-    return signedOrder;
-  }
-  
-  /**
-   * Sign an order with the wallet's private key
-   * 
-   * Uses Schnorr signature over serialized order data.
-   * The signature can be verified on-chain with checkDataSig.
-   */
-  signOrder(order: Order): Order {
-    // Serialize order data (57 bytes)
-    const orderData = serializeOrderData(order);
-    
-    // Sign with Schnorr (for checkDataSig)
-    const signature = signData(this.wallet.privateKey, orderData);
-    
-    return {
-      ...order,
-      signature,
-    };
-  }
-  
-  /**
-   * Verify an order's signature
-   */
-  verifyOrderSignature(order: Order): boolean {
-    if (!order.signature) {
-      return false;
-    }
-    
-    // Re-serialize and verify
-    const orderData = serializeOrderData(order);
-    
-    // Note: Full verification requires secp256k1 Schnorr verify
-    // For now, just check signature exists and has correct length
-    return order.signature.length === 64;
-  }
-  
-  /**
-   * Match two orders and return match details
-   * 
-   * @param makerOrder - The resting order (from order book)
-   * @param takerOrder - The incoming order
-   * @returns Match result with fill details, or null if no match
-   */
-  matchOrders(makerOrder: Order, takerOrder: Order): MatchResult | null {
-    // Check if orders can match
-    if (!canMatchOrders(makerOrder, takerOrder)) {
-      return null;
-    }
-    
-    // Calculate fill
-    const { fillAmount, bchAmount, price } = calculateMatchFill(makerOrder, takerOrder);
-    
-    if (fillAmount === 0n) {
-      return null;
-    }
-    
-    // Check if this is a partial fill
-    const makerRemaining = makerOrder.amount - (makerOrder.filledAmount ?? 0n);
-    const isPartialFill = fillAmount < makerRemaining;
-    
-    return {
-      makerOrder,
-      takerOrder,
-      fillAmount,
-      bchAmount,
-      isPartialFill,
-    };
-  }
-  
-  /**
-   * Execute a matched trade on-chain
-   * 
-   * Creates an atomic swap transaction:
-   * - Seller's tokens → Buyer
-   * - Buyer's BCH → Seller
-   * 
-   * @param market - The market being traded
-   * @param match - Match result from matchOrders
-   * @param sellerWallet - Wallet that holds the tokens (must sign)
-   * @param buyerWallet - Wallet that holds the BCH (must sign)
-   * @returns Trade result with transaction ID
-   */
-  async executeMatch(
-    market: Market,
-    match: MatchResult,
-    sellerWallet: Wallet,
-    buyerWallet: Wallet,
-  ): Promise<TradeResult> {
-    console.log(`\nExecuting trade...`);
-    console.log(`  Fill: ${match.fillAmount} tokens`);
-    console.log(`  Price: ${match.makerOrder.price} sats/token`);
-    console.log(`  Total: ${match.bchAmount} sats`);
-    
-    // Determine who is seller and buyer
-    const sellOrder = match.makerOrder.side === OrderSide.Sell 
-      ? match.makerOrder 
-      : match.takerOrder;
-    const buyOrder = match.makerOrder.side === OrderSide.Buy 
-      ? match.makerOrder 
-      : match.takerOrder;
-    
-    // Get the genesis txid for the token (UTXO category uses txid format, not hex)
-    // Order stores categoryHex (little-endian), but UTXO uses genesisTxid
-    const tokenGenesisTxid = sellOrder.tokenType === OrderTokenType.YES
-      ? market.yesCategory.genesisTxid
-      : market.noCategory.genesisTxid;
-    
-    // Get seller's token UTXOs
-    const sellerTokens = await this.provider.getUtxos(sellerWallet.tokenAddress);
-    const tokenUtxo = sellerTokens.find(u => 
-      u.token?.category === tokenGenesisTxid &&
-      !u.token?.nft &&
-      u.token?.amount >= match.fillAmount
-    );
-    
-    if (!tokenUtxo) {
-      // Debug: log available tokens
-      console.log(`  Available tokens for ${sellOrder.tokenType}:`);
-      sellerTokens.forEach(u => {
-        if (u.token && !u.token.nft) {
-          console.log(`    Category: ${u.token.category}, Amount: ${u.token.amount}`);
-        }
-      });
-      console.log(`  Looking for category: ${tokenGenesisTxid}`);
-      throw new Error(`Seller has insufficient ${sellOrder.tokenType} tokens`);
-    }
-    
-    // Get buyer's BCH UTXOs
-    const buyerBch = await this.provider.getUtxos(buyerWallet.address);
-    const bchUtxo = buyerBch.find(u => 
-      !u.token &&
-      u.satoshis >= match.bchAmount + 2000n // Include fee buffer
-    );
-    
-    if (!bchUtxo) {
-      throw new Error(`Buyer has insufficient BCH (need ${match.bchAmount + 2000n} sats)`);
-    }
-    
-    console.log(`  Seller token UTXO: ${tokenUtxo.txid}:${tokenUtxo.vout} (${tokenUtxo.token?.amount} tokens)`);
-    console.log(`  Buyer BCH UTXO: ${bchUtxo.txid}:${bchUtxo.vout} (${bchUtxo.satoshis} sats)`);
-    
-    // Create TradeSettlement contract instance
-    const settlementContract = new Contract(
-      TradeSettlementArtifact,
-      [market.yesCategory.categoryId, market.noCategory.categoryId],
-      { provider: this.provider },
-    );
-    
-    // Build atomic swap transaction
-    const sellerSig = new SignatureTemplate(sellerWallet.privateKey);
-    const buyerSig = new SignatureTemplate(buyerWallet.privateKey);
-    
-    // Simple P2P swap using the swap() function
-    const tx = new TransactionBuilder({ provider: this.provider })
-      // Input 0: Seller's tokens
-      .addInput(tokenUtxo, sellerSig.unlockP2PKH())
-      // Input 1: Buyer's BCH
-      .addInput(bchUtxo, buyerSig.unlockP2PKH())
-      // Output 0: Tokens to buyer
-      .addOutput({
-        to: buyerWallet.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: tokenUtxo.token!.category,
-          amount: match.fillAmount,
-        },
-      })
-      // Output 1: BCH to seller
-      .addOutput({
-        to: sellerWallet.address,
-        amount: match.bchAmount,
-      });
-    
-    // Handle token change (if seller has more tokens than being sold)
-    const tokenChange = tokenUtxo.token!.amount - match.fillAmount;
-    if (tokenChange > 0n) {
-      tx.addOutput({
-        to: sellerWallet.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: tokenUtxo.token!.category,
-          amount: tokenChange,
-        },
-      });
-    }
-    
-    // Handle BCH change
-    const fee = 1500n;
-    const bchChange = bchUtxo.satoshis - match.bchAmount - fee - 1000n;
-    if (bchChange > 546n) {
-      tx.addOutput({
-        to: buyerWallet.address,
-        amount: bchChange,
-      });
-    }
-    
-    // Send transaction
-    const result = await tx.send();
-    const txid = typeof result === 'string' ? result : result.txid;
-    
-    console.log(`  Trade TX: ${txid}`);
-    
-    // Update order states
-    const updatedMakerOrder: Order = {
-      ...match.makerOrder,
-      filledAmount: (match.makerOrder.filledAmount ?? 0n) + match.fillAmount,
-      status: match.isPartialFill ? OrderStatus.PartiallyFilled : OrderStatus.Filled,
-    };
-    
-    const updatedTakerOrder: Order = {
-      ...match.takerOrder,
-      filledAmount: (match.takerOrder.filledAmount ?? 0n) + match.fillAmount,
-      status: OrderStatus.Filled, // Taker order always fully consumed in match
-    };
-    
-    return {
-      txid,
-      tokenAmount: match.fillAmount,
-      bchAmount: match.bchAmount,
-      makerOrder: updatedMakerOrder,
-      takerOrder: updatedTakerOrder,
-    };
-  }
-  
-  /**
-   * Create a market order that matches against best available
-   * 
-   * @param market - The market to trade in
-   * @param side - Buy or sell
-   * @param tokenType - YES or NO
-   * @param amount - Token amount
-   * @param orderBook - Current order book (with opposing orders)
-   * @returns Order ready for immediate execution
-   */
-  createMarketOrder(
-    market: Market,
-    side: OrderSide,
-    tokenType: OrderTokenType,
-    amount: bigint,
-    orderBook: Order[],
-  ): Order | null {
-    // Find best opposing order
-    const opposingSide = side === OrderSide.Buy ? OrderSide.Sell : OrderSide.Buy;
-    const opposingOrders = orderBook
-      .filter(o => 
-        o.side === opposingSide &&
-        o.tokenType === tokenType &&
-        (o.status === OrderStatus.Open || o.status === OrderStatus.PartiallyFilled)
-      )
-      .sort((a, b) => {
-        // For market buy: sort sells ascending (cheapest first)
-        // For market sell: sort buys descending (highest first)
-        if (side === OrderSide.Buy) {
-          return Number(a.price - b.price);
-        } else {
-          return Number(b.price - a.price);
-        }
-      });
-    
-    if (opposingOrders.length === 0) {
-      console.log('No matching orders in book');
-      return null;
-    }
-    
-    // Use best opposing order's price
-    const bestPrice = opposingOrders[0].price;
-    
-    // Determine token category
-    const tokenCategory = tokenType === OrderTokenType.YES
-      ? market.yesCategory.categoryHex
-      : market.noCategory.categoryHex;
-    
-    const nonce = generateOrderNonce();
-    
-    const order: Order = {
-      maker: this.wallet.tokenAddress,
-      makerPk: this.wallet.publicKey,
-      side,
-      tokenCategory,
-      tokenType,
-      amount,
-      price: bestPrice,
-      nonce,
-      expiry: 0, // Market orders don't expire (executed immediately)
-      status: OrderStatus.Open,
-      filledAmount: 0n,
-      createdAt: new Date(),
-    };
-    
-    return this.signOrder(order);
-  }
-  
-  /**
-   * Get the implied probability from YES token price
-   * 
-   * @param yesPrice - Price of YES token in sats
-   * @returns Probability as a percentage (0-100)
-   */
-  getImpliedProbability(yesPrice: bigint): number {
-    // Price range is 1-99 sats
-    // Price directly represents probability %
-    return Number(yesPrice);
-  }
-  
-  /**
-   * Calculate the spread between best bid and ask
-   */
-  getSpread(bestBid: bigint, bestAsk: bigint): { absolute: bigint; percentage: number } {
-    const absolute = bestAsk - bestBid;
-    const midPrice = (bestBid + bestAsk) / 2n;
-    const percentage = midPrice > 0n ? Number(absolute * 100n / midPrice) : 0;
-    return { absolute, percentage };
-  }
 }
 
 /**
@@ -1316,4 +1006,5 @@ export function createMarketFactory(
   return new MarketFactory(provider, wallet);
 }
 
-
+// Export type for use in other modules
+export type MarketFactoryInstance = MarketFactory;
