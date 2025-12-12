@@ -53,7 +53,9 @@ src/sdk/       - TypeScript SDK wrappers for contracts
 
 ## Git Commit Guidelines
 
-When committing changes:
+**IMPORTANT: Do NOT commit or push to git unless explicitly instructed by the user.**
+
+When the user requests a commit:
 - Reference relevant documentation updates
 - Include test results if applicable
 - Note any breaking changes

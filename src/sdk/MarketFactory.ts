@@ -144,6 +144,39 @@ export class MarketFactory {
     console.log(`YES buyer: ${yesOrder.wallet.tokenAddress} (${yesOrder.amount / TOKEN_SCALE} shares @ $${Number(yesOrder.bchAmount) * BCH_PRICE_USD / 100000000} USD = ${yesOrder.bchAmount} sats)`);
     console.log(`NO buyer: ${noOrder.wallet.tokenAddress} (${noOrder.amount / TOKEN_SCALE} shares @ $${Number(noOrder.bchAmount) * BCH_PRICE_USD / 100000000} USD = ${noOrder.bchAmount} sats)`);
     
+    // DEBUG: Log all wallet balances
+    console.log('\n--- WALLET BALANCES DEBUG ---');
+    const coordinatorUtxos = await this.provider.getUtxos(this.wallet.address);
+    const coordinatorBalance = coordinatorUtxos.reduce((sum, u) => sum + (u.token ? 0n : u.satoshis), 0n);
+    console.log(`Coordinator (${this.wallet.address}):`);
+    console.log(`  Total BCH: ${coordinatorBalance} sats (${Number(coordinatorBalance) / 100000000} BCH)`);
+    console.log(`  UTXOs: ${coordinatorUtxos.length} (${coordinatorUtxos.filter(u => !u.token).length} BCH-only)`);
+    
+    const yesUserUtxos = await this.provider.getUtxos(yesOrder.wallet.address);
+    const yesUserBalance = yesUserUtxos.reduce((sum, u) => sum + (u.token ? 0n : u.satoshis), 0n);
+    console.log(`YES buyer (${yesOrder.wallet.address}):`);
+    console.log(`  Total BCH: ${yesUserBalance} sats (${Number(yesUserBalance) / 100000000} BCH)`);
+    console.log(`  UTXOs: ${yesUserUtxos.length} (${yesUserUtxos.filter(u => !u.token).length} BCH-only)`);
+    console.log(`  Needs: ${yesOrder.bchAmount} sats for order`);
+    
+    const noUserUtxos = await this.provider.getUtxos(noOrder.wallet.address);
+    const noUserBalance = noUserUtxos.reduce((sum, u) => sum + (u.token ? 0n : u.satoshis), 0n);
+    console.log(`NO buyer (${noOrder.wallet.address}):`);
+    console.log(`  Total BCH: ${noUserBalance} sats (${Number(noUserBalance) / 100000000} BCH)`);
+    console.log(`  UTXOs: ${noUserUtxos.length} (${noUserUtxos.filter(u => !u.token).length} BCH-only)`);
+    console.log(`  Needs: ${noOrder.bchAmount} sats for order`);
+    console.log('--- END DEBUG ---\n');
+    
+    // Sanity check: bchAmount should be reasonable (< 10 BCH for small test orders)
+    const maxReasonableSats = 1000000000n; // 10 BCH
+    if (yesOrder.bchAmount > maxReasonableSats || noOrder.bchAmount > maxReasonableSats) {
+      console.warn(`⚠️  WARNING: bchAmount seems too high!`);
+      console.warn(`   YES bchAmount: ${yesOrder.bchAmount} sats (${Number(yesOrder.bchAmount) / 100000000} BCH)`);
+      console.warn(`   NO bchAmount: ${noOrder.bchAmount} sats (${Number(noOrder.bchAmount) / 100000000} BCH)`);
+      console.warn(`   Expected for 1 share @ $0.90/$0.10: ~180000/20000 sats`);
+      console.warn(`   This usually means the orderbook server needs to be restarted!`);
+    }
+    
     // Validate orders are complementary
     if (yesOrder.tokenType !== OrderTokenType.YES) {
       throw new Error('yesOrder must be for YES tokens');
