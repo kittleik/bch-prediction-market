@@ -1,12 +1,17 @@
 
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { OrderBookEntry, Market, OutcomeType } from '../types';
+import { getOrderBook as fetchOrderBook } from '../src/services/orderBookApi';
 
 interface OrderBookProps {
-  bids: OrderBookEntry[];
-  asks: OrderBookEntry[];
+  bids?: OrderBookEntry[];
+  asks?: OrderBookEntry[];
   market: Market;
   selectedSide?: OutcomeType;
+  /** Market ID for live data fetching */
+  marketId?: string;
+  /** Enable live data fetching from API */
+  useLiveData?: boolean;
 }
 
 const OrderRow: React.FC<{ entry: OrderBookEntry; type: 'bid' | 'ask'; label?: string }> = ({ entry, type, label }) => {
@@ -48,16 +53,66 @@ const OrderRow: React.FC<{ entry: OrderBookEntry; type: 'bid' | 'ask'; label?: s
   );
 };
 
-const OrderBook: React.FC<OrderBookProps> = ({ bids = [], asks = [], market, selectedSide = OutcomeType.YES }) => {
+const OrderBook: React.FC<OrderBookProps> = ({ 
+  bids: propBids = [], 
+  asks: propAsks = [], 
+  market, 
+  selectedSide = OutcomeType.YES,
+  marketId,
+  useLiveData = false,
+}) => {
+  // Live data state
+  const [liveBids, setLiveBids] = useState<OrderBookEntry[]>([]);
+  const [liveAsks, setLiveAsks] = useState<OrderBookEntry[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  
+  // Fetch live order book data
+  useEffect(() => {
+    if (!useLiveData || !marketId) return;
+    
+    const fetchData = async () => {
+      try {
+        setIsLoading(true);
+        const tokenType = selectedSide === OutcomeType.YES ? 'YES' : 'NO';
+        const data = await fetchOrderBook(marketId, tokenType);
+        
+        // Convert API response to OrderBookEntry format
+        const convertedBids: OrderBookEntry[] = (data.bids || []).map((level: any) => ({
+          price: parseFloat(level.price) / 100000000, // Convert from sats to decimal
+          amount: parseFloat(level.quantity),
+          total: parseFloat(level.quantity),
+        }));
+        
+        const convertedAsks: OrderBookEntry[] = (data.asks || []).map((level: any) => ({
+          price: parseFloat(level.price) / 100000000,
+          amount: parseFloat(level.quantity),
+          total: parseFloat(level.quantity),
+        }));
+        
+        setLiveBids(convertedBids);
+        setLiveAsks(convertedAsks);
+      } catch (error) {
+        console.error('[OrderBook] Failed to fetch live data:', error);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+    
+    fetchData();
+    // Refresh every 5 seconds
+    const interval = setInterval(fetchData, 5000);
+    return () => clearInterval(interval);
+  }, [useLiveData, marketId, selectedSide]);
+  
   const outcomeName = market.outcomeLabel || market.question;
   const isDraw = outcomeName === 'Draw' || outcomeName.includes('Draw');
   // Only add "Win" suffix for multi-outcome markets with an outcomeLabel (e.g., "Lakers Win")
   // Skip for single-market bets that use the question directly (e.g., "Will LeBron score 30+?")
   const suffix = (market.outcomeLabel && !isDraw) ? ' Win' : '';
   
-  // Ensure arrays are defined (handle undefined props)
-  const safeBids = bids || [];
-  const safeAsks = asks || [];
+  // Use live data if enabled, otherwise use props
+  const safeBids = useLiveData ? liveBids : (propBids || []);
+  const safeAsks = useLiveData ? liveAsks : (propAsks || []);
   
   // Calculate spread: best ask (lowest) - best bid (highest)
   // asks are sorted high to low, so best ask is last; bids are sorted high to low, so best bid is first

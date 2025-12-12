@@ -72,29 +72,32 @@ interface StoredMarket {
 
 /**
  * Register a market with the order book server
+ * Supports both pending and active markets
  */
 async function registerWithOrderBook(market: StoredMarket): Promise<boolean> {
-  if (market.status !== 'active') {
-    console.log(`[Coordinator] Skipping order book registration for pending market ${market.id}`);
-    return false;
-  }
-  
   try {
+    const payload: Record<string, any> = {
+      marketId: market.id,
+      status: market.status, // 'pending' or 'active'
+    };
+    
+    // Add active market fields if available
+    if (market.status === 'active') {
+      payload.contractAddress = market.contractAddress;
+      payload.yesCategory = market.yesCategory;
+      payload.noCategory = market.noCategory;
+      payload.yesCategoryTxid = market.yesCategoryTxid;
+      payload.noCategoryTxid = market.noCategoryTxid;
+    }
+    
     const response = await fetch(`${ORDERBOOK_URL}/markets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        marketId: market.id,
-        contractAddress: market.contractAddress,
-        yesCategory: market.yesCategory,
-        noCategory: market.noCategory,
-        yesCategoryTxid: market.yesCategoryTxid,
-        noCategoryTxid: market.noCategoryTxid,
-      }),
+      body: JSON.stringify(payload),
     });
     
     if (response.ok) {
-      console.log(`[Coordinator] Market registered with order book: ${market.id}`);
+      console.log(`[Coordinator] Market registered with order book (${market.status}): ${market.id}`);
       return true;
     } else {
       console.warn(`[Coordinator] Failed to register with order book:`, await response.text());
@@ -205,9 +208,13 @@ app.post('/markets', async (c) => {
     console.log(`[Coordinator] Status: PENDING (no on-chain TX yet)`);
     console.log(`[Coordinator] Token categories: Will be created on first trade`);
     
+    // Register with order book server (for pending order collection)
+    const orderBookRegistered = await registerWithOrderBook(storedMarket);
+    
     return c.json({
       success: true,
       market: storedMarket,
+      orderBookRegistered,
       message: 'Market registered off-chain. Activate with first complementary orders.',
     });
     
@@ -733,6 +740,16 @@ serve({
 });
 
 console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
+
+// Register existing markets with order book on startup (with delay to let orderbook start)
+setTimeout(async () => {
+  if (marketRegistry.size > 0) {
+    console.log(`\n[Coordinator] Registering ${marketRegistry.size} existing markets with order book...`);
+    for (const market of marketRegistry.values()) {
+      await registerWithOrderBook(market);
+    }
+  }
+}, 3000);
 console.log('\nEndpoints:');
 console.log('  GET  /                    - Health check');
 console.log('  GET  /markets             - List all markets');
