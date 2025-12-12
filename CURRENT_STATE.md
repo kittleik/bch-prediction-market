@@ -1,0 +1,296 @@
+# BCH Prediction Market - Current State Report
+
+**Last Updated:** December 12, 2025  
+**Status:** 🚧 In Development - Core functionality working on Chipnet  
+**Network:** Chipnet (testnet)
+
+---
+
+## Executive Summary
+
+The BCH Prediction Market is a decentralized prediction market platform using Bitcoin Cash CashTokens. The architecture has evolved from a "pre-mint" model to an **"on-the-fly minting"** approach where tokens are created at the time of the first complementary trade.
+
+**Key Achievement:** Successfully activated a market with matching YES/NO orders, creating tokens on-chain and distributing them to buyers.
+
+---
+
+## Architecture Overview
+
+### On-the-Fly Minting Model
+
+Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are now minted dynamically when the first complementary trade occurs:
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                    MARKET REGISTRATION (Off-chain)                   │
+│  • Market registered with coordinator (pending status)               │
+│  • Order book collects YES buy orders and NO buy orders              │
+│  • No on-chain transaction yet                                       │
+└─────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  ▼ (First complementary match)
+┌─────────────────────────────────────────────────────────────────────┐
+│                    MARKET ACTIVATION (On-chain)                      │
+│  Single atomic transaction:                                          │
+│  1. Create YES token category (genesis)                              │
+│  2. Create NO token category (genesis)                               │
+│  3. Deploy contract with state NFT                                   │
+│  4. Mint exact token amounts for matched orders                      │
+│  5. Distribute tokens to YES/NO buyers                               │
+│  6. Lock BCH collateral in contract                                  │
+└─────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                    TRADING (Order Book)                              │
+│  • Central Limit Order Book (CLOB) for YES/NO tokens                 │
+│  • Users place limit/market orders                                   │
+│  • Trades execute when orders match                                  │
+└─────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                    RESOLUTION & REDEMPTION                           │
+│  • Oracle resolves market (YES or NO wins)                           │
+│  • Winners redeem tokens for BCH from contract                       │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## System Components
+
+### Backend Services
+
+| Service | Port | Purpose | Status |
+|---------|------|---------|--------|
+| **Coordinator** | 3002 | Market registration, activation, wallet management | ✅ Working |
+| **Order Book** | 3003 | Order matching, price discovery, trade execution | ✅ Working |
+| **SQLite DB** | - | Market/trade persistence, price history | ✅ Working |
+
+### Frontend
+
+| Component | Purpose | Status |
+|-----------|---------|--------|
+| `Playground.tsx` | Main market browser and testing UI | ✅ Working |
+| `MarketDetailPage.tsx` | Individual market view | ✅ Working |
+| `TradeForm.tsx` | Order placement (buy/sell YES/NO) | ✅ Working |
+| `OrderBook.tsx` | Live order book display | ✅ Working |
+| `WalletConnect` | Wallet connection via WC v2 | ✅ Working |
+
+### Smart Contracts
+
+| Contract | Opcodes | Status |
+|----------|---------|--------|
+| `ConditionalTokensMVP.cash` | 141 | ✅ Deployed on Chipnet |
+
+### SDK
+
+| Module | Purpose | Status |
+|--------|---------|--------|
+| `MarketFactory.ts` | Market creation, activation, token distribution | ✅ Working |
+| `types.ts` | TypeScript interfaces for orders, markets, tokens | ✅ Complete |
+| `useOrderSigning.ts` | React hook for signing orders | ✅ Working |
+| `walletconnect.ts` | WalletConnect v2 integration | ✅ Working |
+
+---
+
+## Economic Model (Chipnet Testing)
+
+**Hardcoded for testing:**
+- 1 BCH = $500 USD
+- 1 share/token = $1 max payout
+- Token scale: 100,000 smallest units = 1 token
+- Price scale: 100,000,000 = $1.00
+
+**Example trade:**
+- Buy 1 YES share @ $0.90 → costs 180,000 sats (0.0018 BCH)
+- Buy 1 NO share @ $0.10 → costs 20,000 sats (0.0002 BCH)
+- Total collateral locked: 200,000 sats ($1.00)
+
+---
+
+## Database Schema
+
+**Location:** `data/prediction-market.db`
+
+### Markets Table
+```sql
+CREATE TABLE markets (
+  id TEXT PRIMARY KEY,
+  question TEXT NOT NULL,
+  status TEXT DEFAULT 'pending',  -- 'pending', 'active', 'resolved'
+  yes_category TEXT,
+  no_category TEXT,
+  contract_address TEXT,
+  last_yes_price REAL,
+  last_no_price REAL,
+  created_at INTEGER,
+  activated_at INTEGER
+);
+```
+
+### Trades Table
+```sql
+CREATE TABLE trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  market_id TEXT NOT NULL,
+  side TEXT NOT NULL,        -- 'yes' or 'no'
+  price REAL NOT NULL,       -- 0.00-1.00
+  amount INTEGER NOT NULL,
+  maker TEXT NOT NULL,
+  taker TEXT,
+  tx_hash TEXT,
+  created_at INTEGER
+);
+```
+
+---
+
+## API Endpoints
+
+### Coordinator (port 3002)
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| GET | `/` | Health check |
+| POST | `/markets/register` | Register new pending market |
+| POST | `/markets/:id/activate` | Activate market (first trade) |
+| GET | `/markets/:id` | Get market details |
+
+### Order Book (port 3003)
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| GET | `/markets` | List all markets |
+| POST | `/markets` | Register market with order book |
+| GET | `/markets/:id` | Get market details |
+| GET | `/markets/:id/price` | Get last traded prices |
+| GET | `/markets/:id/trades` | Get trade history |
+| GET | `/markets/:id/orderbook/:token` | Get YES/NO order book |
+| POST | `/orders` | Submit signed order |
+
+---
+
+## File Structure
+
+```
+bch-prediction-market/
+├── contracts/
+│   └── ConditionalTokensMVP.cash    # Main smart contract
+├── src/
+│   ├── sdk/
+│   │   ├── MarketFactory.ts         # Market creation/activation
+│   │   └── types.ts                 # TypeScript interfaces
+│   ├── coordinator/
+│   │   └── server.ts                # Coordinator API server
+│   ├── orderbook/
+│   │   ├── server.ts                # Order book API server
+│   │   └── OrderBook.ts             # Order book logic
+│   ├── db/
+│   │   └── index.ts                 # SQLite database module
+│   ├── wallet/
+│   │   ├── walletconnect.ts         # WalletConnect integration
+│   │   └── useOrderSigning.ts       # Order signing hook
+│   └── services/
+│       ├── orderBookApi.ts          # Frontend API client
+│       └── coordinatorApi.ts        # Coordinator API client
+├── components/
+│   ├── TradeForm.tsx                # Order placement UI
+│   ├── OrderBook.tsx                # Order book display
+│   └── MarketDetail.tsx             # Market detail view
+├── pages/
+│   ├── Playground.tsx               # Main testing UI
+│   └── MarketDetailPage.tsx         # Market detail page
+├── scripts/
+│   ├── start-orderbook.ts           # Start order book server
+│   └── common.ts                    # Wallet utilities
+├── data/
+│   └── prediction-market.db         # SQLite database
+└── CURRENT_STATE.md                 # This file
+```
+
+---
+
+## Running the System
+
+### Start Backend Services
+
+```bash
+# Terminal 1: Order Book Server
+npm run orderbook
+
+# Terminal 2: Coordinator Server
+npm run coordinator
+```
+
+### Start Frontend
+
+```bash
+# Terminal 3: Next.js Dev Server
+npm run dev
+```
+
+### Access
+- Frontend: http://localhost:3000
+- Coordinator API: http://localhost:3002
+- Order Book API: http://localhost:3003
+
+---
+
+## Test Wallets (Chipnet)
+
+| Wallet | Purpose | Address |
+|--------|---------|---------|
+| Coordinator | Market creation, token distribution | `bchtest:qr22waedklejd424gha7m9p7r8gth7e9dqmv53v2dg` |
+| Alice | Testing user | Various |
+| Bob | Testing user | Various |
+
+**Faucet:** https://tbch.googol.cash/
+
+---
+
+## Known Issues / TODO
+
+### In Progress
+- [ ] Order matching after market activation (secondary trading)
+- [ ] Market resolution flow
+- [ ] Token redemption flow
+
+### Future
+- [ ] Multiple markets support in UI
+- [ ] Trade history display
+- [ ] Price charts with real data
+- [ ] Production deployment
+
+---
+
+## Recent Changes (December 11-12, 2025)
+
+1. **On-the-fly minting architecture** - Replaced pre-minting with dynamic token creation
+2. **SQLite database integration** - Persistent storage for markets and trades
+3. **Last traded price display** - Shows prices after order book is empty
+4. **Fixed BCH amount calculations** - Proper USD/BCH conversion for orders
+5. **Order book UI improvements** - Correct token/price display formatting
+
+---
+
+## Successful Market Activation Example
+
+```
+Market ID: market_mj3f8rwh_k03vt0
+Question: "Is Tobias gay?"
+
+Matching Orders:
+- YES: 1 share @ $0.90 = 180,000 sats
+- NO:  1 share @ $0.10 = 20,000 sats
+
+Activation TX: 75e03f5c0cbfde10c2ef5a877e4491c4850a63bd703afbe6dcf0753b01e6e6b2
+Contract: bchtest:p0dxt35kc239z2ak83vxc60682udnya7lr9q0dhvg009rnc95dzz5lgfrs0dx
+YES Category: d5c12a11434f0a08baf2fd7c5e12abde1a31b44bd9e0516dabe7fb166c6e7e8b
+NO Category: c8b04cbbaa39998db8089195b0cee97deedc8fb53c6525c5e2e5bc212f9b67c5
+```
+
+---
+
+*Report generated: December 12, 2025*
