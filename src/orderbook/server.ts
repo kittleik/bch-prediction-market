@@ -50,6 +50,7 @@ import {
 } from './types.js';
 import { createMarketFactory } from '../sdk/MarketFactory.js';
 import { binToHex, hexToBin } from '@bitauth/libauth';
+import * as db from '../db/index.js';
 
 // Coordinator API URL
 const COORDINATOR_URL = 'http://localhost:3002';
@@ -199,6 +200,7 @@ app.post('/markets', async (c) => {
   try {
     const body = await c.req.json<{
       marketId: string;
+      question?: string;
       contractAddress?: string;
       yesCategory?: string;
       noCategory?: string;
@@ -217,6 +219,12 @@ app.post('/markets', async (c) => {
         yesOrders: [],
         noOrders: [],
       });
+      
+      // Create market in database if it doesn't exist
+      const existingMarket = db.getMarket(body.marketId);
+      if (!existingMarket) {
+        db.createMarket(body.marketId, body.question || 'Unknown question');
+      }
       
       return c.json({
         success: true,
@@ -331,6 +339,70 @@ app.get('/markets/:id', (c) => {
     impliedProbability: summary.impliedProbability,
     volume24h: bigIntToString(summary.volume24h),
     trades24h: summary.trades24h,
+  });
+});
+
+/**
+ * GET /markets/:id/price - Get last traded prices for a market
+ */
+app.get('/markets/:id/price', (c) => {
+  const marketId = c.req.param('id');
+  
+  // Get market from database
+  const market = db.getMarket(marketId);
+  
+  if (!market) {
+    // Check if market is pending in memory
+    const status = marketStatus.get(marketId);
+    if (status === 'pending') {
+      return c.json({
+        marketId,
+        status: 'pending',
+        yesPrice: null,
+        noPrice: null,
+        message: 'Market pending - no trades yet',
+      });
+    }
+    
+    return c.json({
+      code: 'MARKET_NOT_FOUND',
+      message: `Market not found: ${marketId}`,
+    }, 404);
+  }
+  
+  return c.json({
+    marketId,
+    status: market.status,
+    yesPrice: market.last_yes_price,
+    noPrice: market.last_no_price,
+    yesCategory: market.yes_category,
+    noCategory: market.no_category,
+    contractAddress: market.contract_address,
+    activatedAt: market.activated_at,
+  });
+});
+
+/**
+ * GET /markets/:id/trades - Get recent trades for a market
+ */
+app.get('/markets/:id/trades', (c) => {
+  const marketId = c.req.param('id');
+  const limit = parseInt(c.req.query('limit') ?? '50');
+  
+  const trades = db.getRecentTrades(marketId, limit);
+  
+  return c.json({
+    marketId,
+    trades: trades.map(t => ({
+      id: t.id,
+      side: t.side,
+      price: t.price,
+      amount: t.amount,
+      maker: t.maker,
+      taker: t.taker,
+      txHash: t.tx_hash,
+      createdAt: t.created_at,
+    })),
   });
 });
 
@@ -688,6 +760,36 @@ async function triggerMarketActivation(
         result.market.contractAddress,
         result.market.yesCategory,
         result.market.noCategory,
+      );
+      
+      // Update database: activate market and record initial trades
+      db.activateMarket(
+        marketId,
+        result.market.yesCategory,
+        result.market.noCategory,
+        result.market.contractAddress,
+        yesPriceUsd,  // Last YES price
+        noPriceUsd,   // Last NO price
+      );
+      
+      // Record the initial trades
+      db.recordTrade(
+        marketId,
+        'yes',
+        yesPriceUsd,
+        Number(yesTokens),
+        yesOrder.maker,
+        undefined,  // No taker for activation trade
+        result.transactions?.genesis,
+      );
+      db.recordTrade(
+        marketId,
+        'no',
+        noPriceUsd,
+        Number(noTokens),
+        noOrder.maker,
+        undefined,
+        result.transactions?.genesis,
       );
     }
     

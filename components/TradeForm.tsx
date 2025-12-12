@@ -4,7 +4,7 @@ import { Market, OutcomeType } from '../types';
 import { Info, Wallet, ChevronDown, Check, Loader2, AlertCircle } from 'lucide-react';
 import { useWallet, useOrderSigning } from '../src/wallet';
 import { OrderSide, OrderTokenType, OrderType } from '../src/sdk/types';
-import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook } from '../src/services/orderBookApi';
+import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook, getMarketPrice } from '../src/services/orderBookApi';
 
 interface TradeFormProps {
   market: Market;
@@ -43,16 +43,33 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const [noBestAsk, setNoBestAsk] = useState<number | null>(null);
   const [noBestBid, setNoBestBid] = useState<number | null>(null);
   
+  // Last traded prices from database (fallback when order book is empty)
+  const [lastYesPrice, setLastYesPrice] = useState<number | null>(null);
+  const [lastNoPrice, setLastNoPrice] = useState<number | null>(null);
+  
   // Check order book health on mount
   useEffect(() => {
     checkOrderBookHealth().then(setOrderBookOnline);
   }, []);
 
-  // Fetch order book prices
+  // Fetch order book prices and last traded prices
   const effectiveMarketId = marketId || market.id;
   useEffect(() => {
     const fetchPrices = async () => {
       try {
+        // Fetch last traded prices from database
+        try {
+          const marketPrice = await getMarketPrice(effectiveMarketId);
+          if (marketPrice.yesPrice !== null) {
+            setLastYesPrice(marketPrice.yesPrice);
+          }
+          if (marketPrice.noPrice !== null) {
+            setLastNoPrice(marketPrice.noPrice);
+          }
+        } catch (err) {
+          // Market price endpoint may not be available for all markets
+        }
+        
         // Fetch YES order book
         const yesBook = await getOrderBook(effectiveMarketId, 'YES');
         if (yesBook) {
@@ -117,11 +134,11 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Use live order book price if available, fallback to market.prob
+  // Use live order book price if available, fallback to last traded price, then market.prob
   // Buy: use ask price (what you pay), Sell: use bid price (what you get)
   const currentPrice = outcome === OutcomeType.YES 
-    ? (mode === 'buy' ? (yesBestAsk ?? market.probYes) : (yesBestBid ?? market.probYes))
-    : (mode === 'buy' ? (noBestAsk ?? market.probNo) : (noBestBid ?? market.probNo));
+    ? (mode === 'buy' ? (yesBestAsk ?? lastYesPrice ?? market.probYes) : (yesBestBid ?? lastYesPrice ?? market.probYes))
+    : (mode === 'buy' ? (noBestAsk ?? lastNoPrice ?? market.probNo) : (noBestBid ?? lastNoPrice ?? market.probNo));
   
   // Helper to get user's share holdings for the selected outcome
   const getUserSharesForOutcome = (): number => {
@@ -603,10 +620,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
           >
             <span className="text-lg font-bold">YES</span>
             <span className={`text-sm ${outcome === OutcomeType.YES ? 'text-market-yes' : ''}`}>
-              {/* Buy: show ask price (what you pay), Sell: show bid price (what you get) */}
+              {/* Buy: show ask price, Sell: show bid price. Fallback to last traded price */}
               {mode === 'buy' 
-                ? (yesBestAsk !== null ? `$${yesBestAsk.toFixed(2)}` : '—')
-                : (yesBestBid !== null ? `$${yesBestBid.toFixed(2)}` : '—')}
+                ? (yesBestAsk !== null ? `$${yesBestAsk.toFixed(2)}` : (lastYesPrice !== null ? `$${lastYesPrice.toFixed(2)}` : '—'))
+                : (yesBestBid !== null ? `$${yesBestBid.toFixed(2)}` : (lastYesPrice !== null ? `$${lastYesPrice.toFixed(2)}` : '—'))}
             </span>
           </button>
 
@@ -621,8 +638,8 @@ const TradeForm: React.FC<TradeFormProps> = ({
             <span className="text-lg font-bold">NO</span>
             <span className={`text-sm ${outcome === OutcomeType.NO ? 'text-market-no' : ''}`}>
               {mode === 'buy'
-                ? (noBestAsk !== null ? `$${noBestAsk.toFixed(2)}` : '—')
-                : (noBestBid !== null ? `$${noBestBid.toFixed(2)}` : '—')}
+                ? (noBestAsk !== null ? `$${noBestAsk.toFixed(2)}` : (lastNoPrice !== null ? `$${lastNoPrice.toFixed(2)}` : '—'))
+                : (noBestBid !== null ? `$${noBestBid.toFixed(2)}` : (lastNoPrice !== null ? `$${lastNoPrice.toFixed(2)}` : '—'))}
             </span>
           </button>
         </div>

@@ -78,6 +78,7 @@ async function registerWithOrderBook(market: StoredMarket): Promise<boolean> {
   try {
     const payload: Record<string, any> = {
       marketId: market.id,
+      question: market.question, // Include question for database storage
       status: market.status, // 'pending' or 'active'
     };
     

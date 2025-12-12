@@ -189,6 +189,36 @@ export async function isMarketRegistered(marketId: string): Promise<boolean> {
 }
 
 // =============================================================================
+// Market Prices
+// =============================================================================
+
+export interface MarketPrice {
+  marketId: string;
+  status: 'pending' | 'active' | 'resolved';
+  yesPrice: number | null;
+  noPrice: number | null;
+  yesCategory?: string;
+  noCategory?: string;
+  contractAddress?: string;
+  activatedAt?: number;
+  message?: string;
+}
+
+/**
+ * Get last traded prices for a market
+ */
+export async function getMarketPrice(marketId: string): Promise<MarketPrice> {
+  const response = await fetch(`${ORDERBOOK_URL}/markets/${marketId}/price`);
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to get market price');
+  }
+
+  return response.json();
+}
+
+// =============================================================================
 // Order Book Queries
 // =============================================================================
 
