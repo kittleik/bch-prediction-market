@@ -623,23 +623,33 @@ async function triggerMarketActivation(
   try {
     console.log(`[OrderBook] Calling coordinator to activate market ${marketId}`);
     
-    // Calculate BCH amounts correctly:
+    // Calculate BCH amounts with proper USD conversion:
+    // - 1 BCH = $500 USD (hardcoded for chipnet)
+    // - 1 token/share = $1 max payout
     // - amount is in smallest token units (100,000 = 1 token)
-    // - price is in "MUSD cents" where 100,000,000 = $1.00
-    // - BCH cost = amount × price / PRICE_SCALE
-    // - This means 1000 tokens at $0.95 costs 0.95 BCH (not 950 BCH)
+    // - price is in "USD cents" where 100,000,000 = $1.00
+    // 
+    // Formula: BCH = (tokens × price_usd) / BCH_price_usd
+    //        = (amount/TOKEN_SCALE × price/PRICE_SCALE) / 500
+    //        = amount × price / (TOKEN_SCALE × 500) [in BCH]
+    //        = amount × price / 50,000,000 [in sats]
     const TOKEN_SCALE = 100000n;
-    const PRICE_SCALE = 100000000n; // 100 million - same as sats per BCH
-    const yesBchAmount = (yesOrder.amount * yesOrder.price) / PRICE_SCALE;
-    const noBchAmount = (noOrder.amount * noOrder.price) / PRICE_SCALE;
+    const PRICE_SCALE = 100000000n;
+    const BCH_PRICE_USD = 500n;
+    const DIVISOR = TOKEN_SCALE * BCH_PRICE_USD; // 50,000,000
+    
+    const yesBchAmount = (yesOrder.amount * yesOrder.price) / DIVISOR;
+    const noBchAmount = (noOrder.amount * noOrder.price) / DIVISOR;
     
     const yesTokens = yesOrder.amount / TOKEN_SCALE;
     const noTokens = noOrder.amount / TOKEN_SCALE;
-    const yesPriceDecimal = Number(yesOrder.price) / Number(PRICE_SCALE);
-    const noPriceDecimal = Number(noOrder.price) / Number(PRICE_SCALE);
+    const yesPriceUsd = Number(yesOrder.price) / Number(PRICE_SCALE);
+    const noPriceUsd = Number(noOrder.price) / Number(PRICE_SCALE);
+    const yesUsdTotal = Number(yesTokens) * yesPriceUsd;
+    const noUsdTotal = Number(noTokens) * noPriceUsd;
     
-    console.log(`[OrderBook] YES order: ${yesTokens} tokens @ $${yesPriceDecimal.toFixed(2)} = ${yesBchAmount} sats (${Number(yesBchAmount) / 100000000} BCH)`);
-    console.log(`[OrderBook] NO order: ${noTokens} tokens @ $${noPriceDecimal.toFixed(2)} = ${noBchAmount} sats (${Number(noBchAmount) / 100000000} BCH)`);
+    console.log(`[OrderBook] YES order: ${yesTokens} tokens @ $${yesPriceUsd.toFixed(2)} = $${yesUsdTotal.toFixed(2)} USD = ${yesBchAmount} sats (${Number(yesBchAmount) / 100000000} BCH)`);
+    console.log(`[OrderBook] NO order: ${noTokens} tokens @ $${noPriceUsd.toFixed(2)} = $${noUsdTotal.toFixed(2)} USD = ${noBchAmount} sats (${Number(noBchAmount) / 100000000} BCH)`);
     
     const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/activate`, {
       method: 'POST',
