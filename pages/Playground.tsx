@@ -288,7 +288,8 @@ export default function Playground() {
     await navigator.clipboard.writeText(text);
   };
 
-  const formatSupply = (supply: string) => {
+  const formatSupply = (supply: string | undefined) => {
+    if (!supply) return 'TBD';
     const num = BigInt(supply);
     if (num >= 1000000000n) return `${(Number(num) / 1e9).toFixed(2)}B`;
     if (num >= 1000000n) return `${(Number(num) / 1e6).toFixed(2)}M`;
@@ -678,16 +679,22 @@ export default function Playground() {
                   <div className="grid grid-cols-2 gap-2 text-xs mb-3">
                     <div>
                       <span className="text-slate-500">Contract</span>
-                      <div className="flex items-center gap-1 mt-0.5">
-                        <code className="text-slate-400">{market.contractAddress.slice(0, 20)}...</code>
-                        <button onClick={() => copyToClipboard(market.contractAddress)} className="text-slate-500 hover:text-white">
-                          <Copy size={10} />
-                        </button>
-                      </div>
+                      {market.contractAddress ? (
+                        <div className="flex items-center gap-1 mt-0.5">
+                          <code className="text-slate-400">{market.contractAddress.slice(0, 20)}...</code>
+                          <button onClick={() => copyToClipboard(market.contractAddress)} className="text-slate-500 hover:text-white">
+                            <Copy size={10} />
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-slate-500 mt-0.5 italic">Pending activation</p>
+                      )}
                     </div>
                     <div>
                       <span className="text-slate-500">Total Supply</span>
-                      <p className="text-slate-300 mt-0.5">{Number(market.tokenSupply).toLocaleString()} each</p>
+                      <p className="text-slate-300 mt-0.5">
+                        {market.tokenSupply ? `${Number(market.tokenSupply).toLocaleString()} each` : 'TBD'}
+                      </p>
                     </div>
                   </div>
 
@@ -696,14 +703,18 @@ export default function Playground() {
                       <Clock size={12} />
                       {new Date(market.createdAt).toLocaleDateString()}
                     </div>
-                    <a 
-                      href={`https://chipnet.imaginary.cash/address/${market.contractAddress}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
-                    >
-                      View on Explorer <ExternalLink size={10} />
-                    </a>
+                    {market.contractAddress ? (
+                      <a 
+                        href={`https://chipnet.imaginary.cash/address/${market.contractAddress}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
+                      >
+                        View on Explorer <ExternalLink size={10} />
+                      </a>
+                    ) : (
+                      <span className="text-xs text-slate-500">Awaiting first trade</span>
+                    )}
                   </div>
 
                   {/* Connect wallet hint */}
