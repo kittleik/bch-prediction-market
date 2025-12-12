@@ -17,8 +17,11 @@ interface OrderBookProps {
 const OrderRow: React.FC<{ entry: OrderBookEntry; type: 'bid' | 'ask'; label?: string }> = ({ entry, type, label }) => {
   const textColor = type === 'bid' ? 'text-emerald-400' : 'text-rose-400';
   
-  // Calculate relative width for the depth bar (mock calculation relative to 12000 max size)
-  const widthPercent = Math.min((entry.total / 12000) * 100, 100);
+  // Calculate total value (price × shares) in MUSD
+  const totalValue = entry.price * entry.amount;
+  
+  // Calculate relative width for the depth bar (based on total value, max ~1000 MUSD)
+  const widthPercent = Math.min((totalValue / 1000) * 100, 100);
 
   // Label styling logic
   // User request: reduce font size a tad (text-[9px])
@@ -40,7 +43,7 @@ const OrderRow: React.FC<{ entry: OrderBookEntry; type: 'bid' | 'ask'; label?: s
       />
       
       <div className="relative z-10 flex items-center gap-2 text-left">
-        <span className={textColor}>{entry.price.toFixed(2)}</span>
+        <span className={textColor}>${entry.price.toFixed(2)}</span>
         {label && (
           <span className={labelClass}>
             {label}
@@ -48,7 +51,7 @@ const OrderRow: React.FC<{ entry: OrderBookEntry; type: 'bid' | 'ask'; label?: s
         )}
       </div>
       <span className="relative z-10 text-slate-300 text-center">{entry.amount.toLocaleString()}</span>
-      <span className="relative z-10 text-slate-500 text-right">{entry.total.toLocaleString()}</span>
+      <span className="relative z-10 text-slate-500 text-right">${totalValue.toFixed(2)}</span>
     </div>
   );
 };
@@ -77,17 +80,26 @@ const OrderBook: React.FC<OrderBookProps> = ({
         const data = await fetchOrderBook(marketId, tokenType);
         
         // Convert API response to OrderBookEntry format
-        const convertedBids: OrderBookEntry[] = (data.bids || []).map((level: any) => ({
-          price: parseFloat(level.price) / 100000000, // Convert from sats to decimal
-          amount: parseFloat(level.quantity),
-          total: parseFloat(level.quantity),
-        }));
+        // Price is in sats (100000000 = $1.00), quantity is in token units (100000000 = 1 token)
+        const convertedBids: OrderBookEntry[] = (data.bids || []).map((level: any) => {
+          const price = parseFloat(level.price) / 100000000; // Convert from sats to MUSD
+          const amount = parseFloat(level.quantity) / 100000000; // Convert from smallest unit to tokens
+          return {
+            price,
+            amount,
+            total: price * amount, // Total value in MUSD
+          };
+        });
         
-        const convertedAsks: OrderBookEntry[] = (data.asks || []).map((level: any) => ({
-          price: parseFloat(level.price) / 100000000,
-          amount: parseFloat(level.quantity),
-          total: parseFloat(level.quantity),
-        }));
+        const convertedAsks: OrderBookEntry[] = (data.asks || []).map((level: any) => {
+          const price = parseFloat(level.price) / 100000000;
+          const amount = parseFloat(level.quantity) / 100000000;
+          return {
+            price,
+            amount,
+            total: price * amount,
+          };
+        });
         
         setLiveBids(convertedBids);
         setLiveAsks(convertedAsks);
@@ -175,7 +187,7 @@ const OrderBook: React.FC<OrderBookProps> = ({
         
         {/* Middle Spread */}
         <div className="w-full py-1 text-center text-[10px] text-slate-500 bg-slate-800/50 border-y border-slate-700/50 font-mono my-0.5">
-           Spread: {spread}
+           Spread: {spread === '—' ? spread : `$${spread}`}
         </div>
 
         {/* Bids (Buys) - Render standard top-down (High -> Low) so highest is at top */}
