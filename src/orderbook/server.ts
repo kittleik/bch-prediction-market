@@ -623,6 +623,17 @@ async function triggerMarketActivation(
   try {
     console.log(`[OrderBook] Calling coordinator to activate market ${marketId}`);
     
+    // Calculate BCH amounts correctly:
+    // - amount is in smallest token units (100,000 = 1 token)
+    // - price is in sats per token (100,000,000 sats = $1)
+    // - BCH cost = (tokens × price) = (amount / TOKEN_SCALE) × price
+    const TOKEN_SCALE = 100000n;
+    const yesBchAmount = (yesOrder.amount * yesOrder.price) / TOKEN_SCALE;
+    const noBchAmount = (noOrder.amount * noOrder.price) / TOKEN_SCALE;
+    
+    console.log(`[OrderBook] YES order: ${yesOrder.amount / TOKEN_SCALE} tokens @ ${yesOrder.price} sats = ${yesBchAmount} sats`);
+    console.log(`[OrderBook] NO order: ${noOrder.amount / TOKEN_SCALE} tokens @ ${noOrder.price} sats = ${noBchAmount} sats`);
+    
     const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/activate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -631,13 +642,13 @@ async function triggerMarketActivation(
           walletAddress: yesOrder.maker,
           tokenAddress: yesOrder.maker, // For demo, same address
           amount: yesOrder.amount.toString(),
-          bchAmount: (yesOrder.amount * yesOrder.price).toString(),
+          bchAmount: yesBchAmount.toString(),
         },
         noOrder: {
           walletAddress: noOrder.maker,
           tokenAddress: noOrder.maker,
           amount: noOrder.amount.toString(),
-          bchAmount: (noOrder.amount * noOrder.price).toString(),
+          bchAmount: noBchAmount.toString(),
         },
       }),
     });
