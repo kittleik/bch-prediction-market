@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useWallet, toTokenAddress } from '../src/wallet';
 import { 
   checkCoordinatorHealth, 
@@ -43,6 +44,7 @@ type TestResult = {
 };
 
 export default function Playground() {
+  const navigate = useNavigate();
   const { isConnected, address, balance, isLoadingBalance, refreshBalance } = useWallet();
   const [testResults, setTestResults] = useState<TestResult[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -614,15 +616,18 @@ export default function Playground() {
                   key={market.id} 
                   className="p-4 bg-slate-900/50 rounded-xl border border-slate-700 hover:border-slate-600 transition-colors"
                 >
-                  {/* Market Header */}
-                  <div className="flex items-start justify-between mb-3">
-                    <h3 className="text-white font-medium flex-1 pr-4">{market.question}</h3>
+                  {/* Market Header - Clickable to navigate to detail page */}
+                  <div 
+                    className="flex items-start justify-between mb-3 cursor-pointer group"
+                    onClick={() => navigate(`/market/${market.id}`)}
+                  >
+                    <h3 className="text-white font-medium flex-1 pr-4 group-hover:text-blue-400 transition-colors">{market.question}</h3>
                     <span className={`px-2 py-0.5 rounded text-xs ${
                       market.status === 'active' 
                         ? 'bg-green-500/20 text-green-400' 
-                        : 'bg-slate-700 text-slate-400'
+                        : 'bg-yellow-500/20 text-yellow-400'
                     }`}>
-                      {market.status}
+                      {market.status === 'pending' ? '⏳ pending' : market.status}
                     </span>
                   </div>
 
@@ -642,12 +647,12 @@ export default function Playground() {
                         )}
                       </div>
                       <button
-                        onClick={() => openBuyModal(market, 'yes')}
-                        disabled={!isConnected || market.status !== 'active'}
+                        onClick={() => market.status === 'active' ? openBuyModal(market, 'yes') : navigate(`/market/${market.id}`)}
+                        disabled={!isConnected}
                         className="w-full py-2 bg-green-500/20 hover:bg-green-500/30 border border-green-500/50 rounded-lg text-green-400 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                       >
                         <ShoppingCart size={14} />
-                        Buy YES
+                        {market.status === 'active' ? 'Buy YES' : 'Place YES Order'}
                       </button>
                     </div>
 
@@ -665,12 +670,12 @@ export default function Playground() {
                         )}
                       </div>
                       <button
-                        onClick={() => openBuyModal(market, 'no')}
-                        disabled={!isConnected || market.status !== 'active'}
+                        onClick={() => market.status === 'active' ? openBuyModal(market, 'no') : navigate(`/market/${market.id}`)}
+                        disabled={!isConnected}
                         className="w-full py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 rounded-lg text-red-400 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                       >
                         <ShoppingCart size={14} />
-                        Buy NO
+                        {market.status === 'active' ? 'Buy NO' : 'Place NO Order'}
                       </button>
                     </div>
                   </div>

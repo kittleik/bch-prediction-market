@@ -48,17 +48,21 @@ const OrderRow: React.FC<{ entry: OrderBookEntry; type: 'bid' | 'ask'; label?: s
   );
 };
 
-const OrderBook: React.FC<OrderBookProps> = ({ bids, asks, market, selectedSide = OutcomeType.YES }) => {
+const OrderBook: React.FC<OrderBookProps> = ({ bids = [], asks = [], market, selectedSide = OutcomeType.YES }) => {
   const outcomeName = market.outcomeLabel || market.question;
   const isDraw = outcomeName === 'Draw' || outcomeName.includes('Draw');
   // Only add "Win" suffix for multi-outcome markets with an outcomeLabel (e.g., "Lakers Win")
   // Skip for single-market bets that use the question directly (e.g., "Will LeBron score 30+?")
   const suffix = (market.outcomeLabel && !isDraw) ? ' Win' : '';
   
+  // Ensure arrays are defined (handle undefined props)
+  const safeBids = bids || [];
+  const safeAsks = asks || [];
+  
   // Calculate spread: best ask (lowest) - best bid (highest)
   // asks are sorted high to low, so best ask is last; bids are sorted high to low, so best bid is first
-  const bestAsk = asks.length > 0 ? asks[asks.length - 1].price : 0;
-  const bestBid = bids.length > 0 ? bids[0].price : 0;
+  const bestAsk = safeAsks.length > 0 ? safeAsks[safeAsks.length - 1].price : 0;
+  const bestBid = safeBids.length > 0 ? safeBids[0].price : 0;
   const spread = bestAsk > 0 && bestBid > 0 ? (bestAsk - bestBid).toFixed(2) : '—';
   
   // Determine color (use market color or fallback to slate-200 if not defined)
@@ -104,12 +108,12 @@ const OrderBook: React.FC<OrderBookProps> = ({ bids, asks, market, selectedSide 
         
         {/* Asks (Sells) - Render standard top-down (High -> Low) so lowest is at bottom */}
         <div className="flex flex-col justify-end pb-0.5">
-          {asks.map((ask, i) => (
+          {safeAsks.map((ask, i) => (
             <OrderRow 
               key={`ask-${i}`} 
               entry={ask} 
               type="ask" 
-              label={i === asks.length - 1 ? 'ASK' : undefined}
+              label={i === safeAsks.length - 1 ? 'ASK' : undefined}
             />
           ))}
         </div>
@@ -121,7 +125,7 @@ const OrderBook: React.FC<OrderBookProps> = ({ bids, asks, market, selectedSide 
 
         {/* Bids (Buys) - Render standard top-down (High -> Low) so highest is at top */}
         <div className="pt-0.5">
-          {bids.map((bid, i) => (
+          {safeBids.map((bid, i) => (
             <OrderRow 
               key={`bid-${i}`} 
               entry={bid} 
