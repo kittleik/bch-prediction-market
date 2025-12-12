@@ -80,10 +80,10 @@ const OrderBook: React.FC<OrderBookProps> = ({
         const data = await fetchOrderBook(marketId, tokenType);
         
         // Convert API response to OrderBookEntry format
-        // Price is in sats (100000000 = $1.00), quantity is in token units (100000000 = 1 token)
+        // Price is in sats (100000000 = $1.00), quantity is in smallest token units (1000000 = 1 token)
         const convertedBids: OrderBookEntry[] = (data.bids || []).map((level: any) => {
           const price = parseFloat(level.price) / 100000000; // Convert from sats to MUSD
-          const amount = parseFloat(level.quantity) / 100000000; // Convert from smallest unit to tokens
+          const amount = parseFloat(level.quantity) / 1000000; // Convert from smallest unit to tokens
           return {
             price,
             amount,
@@ -93,7 +93,7 @@ const OrderBook: React.FC<OrderBookProps> = ({
         
         const convertedAsks: OrderBookEntry[] = (data.asks || []).map((level: any) => {
           const price = parseFloat(level.price) / 100000000;
-          const amount = parseFloat(level.quantity) / 100000000;
+          const amount = parseFloat(level.quantity) / 1000000;
           return {
             price,
             amount,
