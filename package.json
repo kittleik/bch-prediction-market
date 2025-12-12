@@ -17,7 +17,8 @@
     "demo:orderbook": "npx tsx scripts/demo-orderbook.ts",
     "demo:market": "npx tsx scripts/demo-premint-lifecycle.ts",
     "demo:market-old": "npx tsx scripts/demo-market-lifecycle.ts",
-    "consolidate": "npx tsx scripts/consolidate-utxos.ts"
+    "consolidate": "npx tsx scripts/consolidate-utxos.ts",
+    "recover-bch": "npx tsx scripts/recover-locked-bch.ts"
   },
   "dependencies": {
     "@bitauth/libauth": "^3.1.0-next.8",

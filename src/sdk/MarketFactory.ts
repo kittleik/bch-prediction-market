@@ -237,6 +237,8 @@ export class MarketFactory {
   /**
    * Create a pre-genesis UTXO (vout:0) for a token category
    * The txid of this transaction becomes the token category ID
+   * 
+   * OPTIMIZATION: Uses the SMALLEST suitable UTXO to avoid fragmenting large UTXOs
    */
   private async createPreGenesisUtxo(label: string): Promise<{
     txid: string;
@@ -244,7 +246,10 @@ export class MarketFactory {
     satoshis: bigint;
   }> {
     const utxos = await this.provider.getUtxos(this.wallet.address);
-    const fundingUtxo = utxos.find(u => u.satoshis >= 3000n && !u.token);
+    
+    // Find the SMALLEST UTXO that meets minimum requirements (avoid fragmenting large UTXOs)
+    const MIN_REQUIRED = 3000n;
+    const fundingUtxo = this.findSmallestSuitableUtxo(utxos, MIN_REQUIRED);
     
     if (!fundingUtxo) {
       throw new Error(`No suitable UTXO found for ${label} pre-genesis. Fund ${this.wallet.address}`);
@@ -263,7 +268,7 @@ export class MarketFactory {
         amount: 1500n,
       });
     
-    // Change output
+    // Change output - ALWAYS goes back to coordinator
     const change = BigInt(fundingUtxo.satoshis) - 1500n - 300n;
     if (change > 546n) {
       tx.addOutput({
@@ -317,15 +322,20 @@ export class MarketFactory {
     }
     
     // Also need coordinator UTXO for state NFT genesis
-    // Note: We can use change outputs from pre-genesis TXs, just not the vout:0 (which are the genesis inputs)
+    // OPTIMIZATION: Use the SMALLEST suitable UTXO to preserve large UTXOs
     const coordinatorUtxos = await this.provider.getUtxos(this.wallet.address);
-    const stateNftFunding = coordinatorUtxos.find(u => 
+    const eligibleUtxos = coordinatorUtxos.filter(u => 
       u.satoshis >= 2000n && 
       !u.token &&
       // Don't use the pre-genesis vout:0 UTXOs (they're the genesis inputs)
       !(u.txid === yesPreGenesis.txid && u.vout === yesPreGenesis.vout) && 
       !(u.txid === noPreGenesis.txid && u.vout === noPreGenesis.vout)
     );
+    
+    // Sort by satoshis ascending and pick smallest
+    const stateNftFunding = eligibleUtxos.sort((a, b) => 
+      Number(a.satoshis - b.satoshis)
+    )[0];
     
     if (!stateNftFunding) {
       throw new Error('Coordinator needs BCH for state NFT');
@@ -444,33 +454,36 @@ export class MarketFactory {
         },
       });
     
-    // Calculate change
-    const totalInputSats = 
-      yesPreGenesis.satoshis + 
-      noPreGenesis.satoshis + 
-      stateNftFunding.satoshis +
-      yesUserFunding.satoshis + 
-      noUserFunding.satoshis;
-    
-    const totalOutputSats = 
-      1000n + // YES minting NFT
-      1000n + // YES tokens
-      1000n + // NO minting NFT
-      1000n + // NO tokens
-      totalCollateral; // Contract
-    
+    // Calculate change - IMPORTANT: Route change back to original owners
     const fee = 2500n;
-    const totalChange = totalInputSats - totalOutputSats - fee;
     
-    // Split change between users
-    const yesChange = totalChange / 2n;
-    const noChange = totalChange - yesChange;
+    // Coordinator contributed: pre-genesis UTXOs + stateNftFunding
+    const coordinatorInput = yesPreGenesis.satoshis + noPreGenesis.satoshis + stateNftFunding.satoshis;
+    // Coordinator outputs: minting NFTs only (2x 1000 sats)
+    const coordinatorOutput = 2000n;
+    const coordinatorChange = coordinatorInput - coordinatorOutput - fee;
     
-    if (yesChange > 546n) {
-      tx.addOutput({ to: yesOrder.wallet.address, amount: yesChange });
+    // User contributions and outputs
+    const yesUserInput = yesUserFunding.satoshis;
+    const noUserInput = noUserFunding.satoshis;
+    // Each user gets 1000 sats token output, their collateral goes to contract
+    const yesUserOutput = 1000n + yesOrder.bchAmount; // token output + collateral
+    const noUserOutput = 1000n + noOrder.bchAmount;   // token output + collateral
+    const yesUserChange = yesUserInput - yesUserOutput;
+    const noUserChange = noUserInput - noUserOutput;
+    
+    // Coordinator change goes back to COORDINATOR (not users!)
+    if (coordinatorChange > 546n) {
+      tx.addOutput({ to: this.wallet.address, amount: coordinatorChange });
+      console.log(`    Coordinator change: ${coordinatorChange} sats → back to coordinator`);
     }
-    if (noChange > 546n) {
-      tx.addOutput({ to: noOrder.wallet.address, amount: noChange });
+    
+    // User change goes back to respective users
+    if (yesUserChange > 546n) {
+      tx.addOutput({ to: yesOrder.wallet.address, amount: yesUserChange });
+    }
+    if (noUserChange > 546n) {
+      tx.addOutput({ to: noOrder.wallet.address, amount: noUserChange });
     }
     
     console.log('  Outputs:');
@@ -534,9 +547,9 @@ export class MarketFactory {
       throw new Error(`Minting NFT for ${tokenType} not found`);
     }
     
-    // Get BCH for fees
+    // Get BCH for fees - use SMALLEST suitable UTXO
     const bchUtxos = await this.provider.getUtxos(this.wallet.address);
-    const feeUtxo = bchUtxos.find(u => u.satoshis >= 2000n && !u.token);
+    const feeUtxo = this.findSmallestSuitableUtxo(bchUtxos, 2000n);
     
     if (!feeUtxo) {
       throw new Error('Need BCH for transaction fees');
@@ -974,6 +987,34 @@ export class MarketFactory {
   // ===========================================================================
   // HELPER METHODS
   // ===========================================================================
+  
+  /**
+   * Find the SMALLEST BCH-only UTXO that meets minimum requirements
+   * This prevents fragmenting large UTXOs unnecessarily
+   */
+  private findSmallestSuitableUtxo(
+    utxos: Array<{ txid: string; vout: number; satoshis: bigint; token?: any }>,
+    minSatoshis: bigint,
+    excludeOutpoints?: Array<{ txid: string; vout: number }>,
+  ): { txid: string; vout: number; satoshis: bigint; token?: any } | undefined {
+    // Filter eligible UTXOs
+    let eligible = utxos.filter(u => 
+      u.satoshis >= minSatoshis && 
+      !u.token
+    );
+    
+    // Apply exclusions if any
+    if (excludeOutpoints && excludeOutpoints.length > 0) {
+      eligible = eligible.filter(u => 
+        !excludeOutpoints.some(ex => ex.txid === u.txid && ex.vout === u.vout)
+      );
+    }
+    
+    if (eligible.length === 0) return undefined;
+    
+    // Sort by satoshis ascending and return smallest
+    return eligible.sort((a, b) => Number(a.satoshis - b.satoshis))[0];
+  }
   
   /**
    * Reverse hex string (for txid <-> category conversion)
