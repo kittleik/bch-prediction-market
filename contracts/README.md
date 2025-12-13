@@ -2,213 +2,209 @@
 
 This directory contains CashScript smart contracts for the Bitcoin Cash prediction market platform.
 
-**Status:** ✅ Production-ready on Chipnet (December 10, 2025)
+**Status:** ✅ Working on Chipnet (December 2025)  
+**Architecture:** On-the-fly minting (tokens created at first trade)
 
 ## Overview
 
-| Contract | Opcodes | Bytes | Purpose |
-|----------|---------|-------|---------|
-| `OracleDemo.cash` | 42 | 60 | Oracle signature verification pattern |
-| `SimpleToken.cash` | 130 | 194 | CashTokens minting/redemption |
-| `ConditionalTokens.cash` | 207 | 319 | Core prediction market (full version) |
-| `ConditionalTokensMVP.cash` | 141 | 217 | Core prediction market (MVP, optimized) |
-| `TradeSettlement.cash` | ~180 | ~280 | Secondary trading (CLOB order settlement) |
-
-## Contracts
-
-### 1. OracleDemo
-
-**Purpose:** Demonstrates the oracle signature verification pattern using `datasig` and `checkDataSig()`. This is the foundation for trustless market resolution.
-
-**Constructor Parameters:**
-```solidity
-contract OracleDemo(
-    pubkey ownerPk,      // Owner who can spend with oracle approval
-    pubkey oraclePk,     // Oracle's public key for data signatures
-    int minBlock,        // Minimum block height (anti-replay)
-    int targetOutcome    // Required outcome (0 or 1) to unlock
-)
-```
-
-**Functions:**
-- `spend(sig ownerSig, datasig oracleSig, bytes oracleMessage)` - Spend funds when oracle confirms target outcome
-- `refund(sig ownerSig)` - Emergency refund after 1000 blocks (~1 week)
-
-**Oracle Message Format (9 bytes):**
-```
-┌─────────────────┬─────────────────┬─────────┐
-│  Block Height   │     Price       │ Outcome │
-│   (4 bytes)     │   (4 bytes)     │(1 byte) │
-│  little-endian  │  little-endian  │  0 or 1 │
-└─────────────────┴─────────────────┴─────────┘
-```
-
-**Security Features:**
-- `blockHeight >= minBlock` - Prevents replay of stale oracle data
-- `tx.time >= blockHeight` - Prevents using future-dated oracle data
-- `checkDataSig()` - Cryptographically verifies oracle signed the message
-- `checkSig()` - Verifies owner authorized the transaction
+| Contract | Opcodes | Bytes | Purpose | Status |
+|----------|---------|-------|---------|--------|
+| `ConditionalTokensMVP.cash` | 141 | 217 | Core prediction market | ✅ In Use |
+| `OracleDemo.cash` | 42 | 60 | Oracle signature pattern | ✅ Reference |
+| `SimpleToken.cash` | 130 | 194 | CashTokens demo | ✅ Reference |
+| `ConditionalTokens.cash` | 207 | 319 | Full version (over limit) | ⚠️ Reference |
+| `TradeSettlement.cash` | ~180 | ~280 | Secondary trading | 📋 Planned |
 
 ---
 
-### 2. SimpleToken
+## Production Contract: ConditionalTokensMVP
 
-**Purpose:** Demonstrates CashTokens patterns for minting and redeeming fungible tokens. Tokens are backed 1:1 by BCH collateral.
+### Purpose
 
-**Constructor Parameters:**
-```solidity
-contract SimpleToken(
-    bytes32 tokenCategory,  // Token category ID (from genesis txid)
-    pubkey adminPk          // Admin public key for management
-)
+The main smart contract for prediction markets. Manages:
+- Market state via mutable NFT commitment
+- BCH collateral locking
+- Token redemption after resolution
+
+### On-the-Fly Minting Architecture
+
+Unlike traditional pre-minting, our architecture creates tokens at the time of first trade:
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  1. MARKET REGISTRATION (Off-chain)                              │
+│     - Market registered with coordinator (pending status)        │
+│     - Order book collects YES/NO buy orders                      │
+│     - NO tokens exist yet                                        │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼ First complementary match
+┌─────────────────────────────────────────────────────────────────┐
+│  2. MARKET ACTIVATION (Single atomic transaction)                │
+│     a) Create YES token category (genesis)                       │
+│     b) Create NO token category (genesis)                        │
+│     c) Deploy contract with state NFT                            │
+│     d) Mint exact amount of YES/NO tokens needed                 │
+│     e) Distribute tokens to matched buyers                       │
+│     f) Lock combined BCH collateral in contract                  │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  3. TRADING & RESOLUTION                                         │
+│     - Additional trades via order book                           │
+│     - Oracle resolves market with signed outcome                 │
+│     - Winners redeem tokens for BCH                              │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-**Functions:**
-- `mint(int depositAmount)` - Deposit BCH, receive tokens (1:1 ratio)
-- `redeem(int redeemAmount)` - Burn tokens, receive BCH back
-- `adminWithdraw(sig adminSig, int amount)` - Admin can withdraw excess BCH
+### Constructor Parameters
 
-**Key Patterns:**
-- Uses **minting NFT** (capability `0x02`) for token creation authority
-- Checks `tx.inputs[0].tokenCategory == tokenCategory + 0x02` for minting NFT
-- Enforces covenant continuity with `tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode`
-
----
-
-### 3. ConditionalTokens (Full Version)
-
-**Purpose:** Full prediction market primitive with all features. Users deposit BCH to receive YES/NO token pairs. After resolution, winning tokens can be redeemed for BCH.
-
-**Constructor Parameters:**
-```solidity
-contract ConditionalTokens(
-    bytes32 yesCategory,    // Token category for YES outcome
-    bytes32 noCategory,     // Token category for NO outcome
-    pubkey oraclePk,        // Oracle for market resolution
-    int minResolutionBlock  // Earliest block for resolution
-)
-```
-
-**Functions:**
-- `mint(int depositAmount)` - Deposit BCH, receive equal YES + NO tokens
-- `merge(int mergeAmount)` - Return equal YES + NO tokens, receive BCH back
-- `redeem(int redeemAmount)` - After resolution, redeem winning tokens for BCH
-- `resolve(datasig oracleSig, bytes oracleMessage)` - Oracle resolves the market
-
-**Note:** Contract has 207 opcodes (slightly over 201 standard limit). Use MVP version for production.
-
----
-
-### 4. ConditionalTokensMVP (Optimized) ✅ PRODUCTION READY
-
-**Purpose:** Simplified, production-ready prediction market contract using the **pre-mint architecture**. All YES/NO tokens are created at genesis time with a fixed supply.
-
-**Status:** ✅ Complete and working on Chipnet
-
-**Constructor Parameters:**
 ```solidity
 contract ConditionalTokensMVP(
-    bytes32 yesCategory,    // Token category for YES outcome (little-endian)
-    bytes32 noCategory,     // Token category for NO outcome (little-endian)
-    pubkey oraclePk,        // Oracle for market resolution
-    int minResolutionBlock  // Earliest block for resolution
+    bytes32 yesCategory,       // YES token category (little-endian)
+    bytes32 noCategory,        // NO token category (little-endian)
+    pubkey oraclePk,           // Oracle's public key for resolution
+    int minResolutionBlock     // Earliest block for resolution (0 = any)
 )
 ```
 
-**Functions:**
-- `buy(int buyAmount)` - Deposit BCH, receive equal YES + NO tokens from pre-minted supply
-- `redeem(int redeemAmount)` - After resolution, redeem winning tokens for BCH
-- `resolve(datasig oracleSig, bytes oracleMessage)` - Oracle resolves the market
+### Functions
 
-**Contract State (NFT Commitment - 6 bytes):**
-```
-┌──────────┬─────────┬──────────────────┐
-│ Resolved │ Outcome │  Resolution Block │
-│ (1 byte) │(1 byte) │    (4 bytes)      │
-│ 0x00/01  │ 0x00/01 │   little-endian   │
-└──────────┴─────────┴──────────────────┘
-```
+#### `buy(int amount)`
+Deposit BCH to receive YES/NO token pairs.
 
-**Pre-mint Architecture:**
-Unlike typical "minting" approaches, this contract uses pre-minted tokens:
-1. All YES/NO tokens are created at genesis time (fixed supply, e.g., 1 billion each)
-2. Contract holds the entire supply at creation
-3. Users "buy" tokens from the supply, not "mint" new ones
-4. This is simpler and more secure (no minting NFT needed during trading)
+**Inputs:**
+- Input 0: Contract state UTXO
+- Inputs 1+: Supply UTXOs + BCH deposit
 
-**Key Insight:** CashToken's "minting" NFT capability only creates new NFTs, not fungible tokens. Fungible tokens must be created at genesis time.
+**Outputs:**
+- Output 0: Contract state (BCH increased)
+- Output 3: YES tokens to buyer
+- Output 4: NO tokens to buyer
 
-**Lifecycle:**
-1. **Market Creation:** Create YES/NO token categories with full supply, deploy contract
-2. **Trading Period:** Users call `buy()` to deposit BCH and receive tokens
-3. **Resolution:** Oracle calls `resolve()` with signed outcome
-4. **Redemption:** Winners call `redeem()` to exchange tokens for BCH
+#### `redeem(int redeemAmount)`
+Exchange winning tokens for BCH after resolution.
+
+**Inputs:**
+- Input 0: Contract state UTXO
+- Input 1: Winning tokens
+
+**Outputs:**
+- Output 0: Contract state (BCH reduced)
+- Output 1: BCH payout to winner
+
+#### `resolve(datasig oracleSig, bytes oracleMessage)`
+Oracle resolves the market with signed outcome.
 
 **Oracle Message Format (5 bytes):**
 ```
 ┌─────────────────┬─────────┐
 │  Block Height   │ Outcome │
 │   (4 bytes)     │(1 byte) │
-│  little-endian  │  0 or 1 │
+│  little-endian  │ 0 or 1  │
 └─────────────────┴─────────┘
 ```
 
-**Optimizations:**
-- Pre-mint eliminates minting NFT complexity during trading
-- Removed `merge()` function (reduces complexity)
-- Simplified require messages
-- 141 opcodes (well under 201 limit)
+- `blockHeight` ≥ `minResolutionBlock`
+- `outcome`: 0 = NO wins, 1 = YES wins
+
+### Contract State (NFT Commitment - 6 bytes)
+
+```
+┌──────────┬─────────┬──────────────────┐
+│ Resolved │ Outcome │ Resolution Block │
+│ (1 byte) │ (1 byte)│    (4 bytes)     │
+│ 0x00/01  │ 0x00/01 │  little-endian   │
+└──────────┴─────────┴──────────────────┘
+```
+
+- `resolved`: 0x00 = active, 0x01 = resolved
+- `outcome`: 0x00 = NO won, 0x01 = YES won
+- `resolutionBlock`: Block height when resolved
 
 ---
 
-### 5. TradeSettlement (CLOB Secondary Trading) 🆕
+## Reference Contracts
 
-**Purpose:** Enables peer-to-peer trading of YES/NO tokens using a Central Limit Order Book (CLOB) architecture. Orders are signed off-chain and settled atomically on-chain.
+### OracleDemo.cash
 
-**Status:** ✅ New - December 2025
+Demonstrates the oracle signature pattern using `datasig` and `checkDataSig()`.
 
-**Constructor Parameters:**
 ```solidity
-contract TradeSettlement(
-    bytes32 yesCategory,    // YES token category (little-endian)
-    bytes32 noCategory      // NO token category (little-endian)
+contract OracleDemo(
+    pubkey ownerPk,       // Owner who can spend
+    pubkey oraclePk,      // Oracle's public key
+    int minBlock,         // Anti-replay protection
+    int targetOutcome     // Required outcome (0 or 1)
 )
 ```
 
 **Functions:**
-- `settle(...)` - Execute a matched order with maker/taker signatures
-- `swap(int tokenAmount, int bchAmount)` - Direct P2P atomic swap
+- `spend(sig, datasig, bytes)` - Spend when oracle confirms outcome
+- `refund(sig)` - Emergency refund after timeout
 
-**Order Message Format (57 bytes):**
-```
-┌──────┬────────────────┬─────────┬─────────┬─────────┐
-│ Side │ Token Category │ Amount  │  Price  │  Nonce  │
-│(1 B) │   (32 bytes)   │(8 bytes)│(8 bytes)│(8 bytes)│
-│0=SELL│  little-endian │   LE    │   LE    │   LE    │
-│1=BUY │                │  int64  │  int64  │  int64  │
-└──────┴────────────────┴─────────┴─────────┴─────────┘
-```
+### SimpleToken.cash
 
-**Price Model:**
-- Price is in satoshis per token (1-99)
-- Directly represents implied probability (60 sats = 60% chance)
-- YES price + NO price should approximately equal 100
+Demonstrates CashTokens minting/redemption patterns.
 
-**Settlement Flow:**
-```
-1. Alice creates SELL order: "Sell 1000 YES @ 60 sats"
-2. Bob creates BUY order: "Buy 1000 YES @ 60 sats"
-3. Orders are matched (same token, opposite sides, price overlap)
-4. Atomic swap executed:
-   - Alice's 1000 YES tokens → Bob
-   - Bob's 60,000 sats → Alice
+```solidity
+contract SimpleToken(
+    bytes32 tokenCategory,  // Token category ID
+    pubkey adminPk          // Admin public key
+)
 ```
 
-**Security Features:**
-- Schnorr signatures (datasig) for order authentication
-- Nonce-based replay protection
-- Atomic execution (all-or-nothing)
-- On-chain validation of token amounts and BCH
+**Functions:**
+- `mint(int)` - Deposit BCH, receive tokens
+- `redeem(int)` - Burn tokens, receive BCH
+- `adminWithdraw(sig, int)` - Admin withdrawal
+
+### TradeSettlement.cash (Planned)
+
+For secondary market trading (peer-to-peer token swaps). Not yet integrated.
+
+---
+
+## Key Concepts
+
+### `datasig` vs `sig`
+
+| Type | Purpose | Use Case |
+|------|---------|----------|
+| `sig` | Transaction authorization | User signing a spend |
+| `datasig` | Data attestation | Oracle signing outcomes |
+
+```solidity
+// Transaction signature
+require(checkSig(userSig, userPk));
+
+// Data signature (oracle)
+require(checkDataSig(oracleSig, oracleMessage, oraclePk));
+```
+
+### CashTokens
+
+| Capability | Meaning |
+|------------|---------|
+| (none) | Immutable NFT |
+| mutable (`0x01`) | NFT commitment can change |
+| minting (`0x02`) | Can create new fungible tokens |
+
+**Important:** Fungible token amounts are set at genesis. The "minting" capability creates new NFTs of the same category, not more fungible tokens.
+
+### Introspection
+
+```solidity
+tx.inputs[i].tokenCategory     // Token category + capability
+tx.inputs[i].nftCommitment     // NFT data (up to 40 bytes)
+tx.inputs[i].tokenAmount       // Fungible token amount
+tx.inputs[i].value             // BCH satoshis
+tx.inputs[i].lockingBytecode   // Script hash
+tx.outputs[i].*                // Same for outputs
+tx.time                        // Block height (locktime)
+this.activeInputIndex          // Current input being evaluated
+```
 
 ---
 
@@ -217,85 +213,61 @@ contract TradeSettlement(
 ### Compile Contracts
 
 ```bash
-# Compile all contracts to JSON artifacts
+# Compile all to JSON
 npm run compile
 
-# Compile to TypeScript artifacts
-npm run compile:ts
-
-# Check specific contract stats
-cashc contracts/OracleDemo.cash -c -s
+# Compile specific contract with stats
+cashc contracts/ConditionalTokensMVP.cash -c -s
 ```
 
 ### Run Tests
 
 ```bash
-# Run all contract tests
+# All contract tests
 npm run test:contracts
 
-# Run specific test file
-npm test -- --testPathPatterns=OracleDemo
-```
-
-### Deploy to Chipnet
-
-```bash
-# Check wallet balances
-npx tsx scripts/check-balance.ts
-
-# Deploy and test OracleDemo
-npx tsx scripts/deploy-oracle-demo.ts
+# Specific test
+npm test -- --testPathPatterns=ConditionalTokens
 ```
 
 ---
 
-## Key Concepts
+## Economic Model
 
-### `datasig` vs `sig`
+**Constants (Chipnet testing):**
+- 1 BCH = $500 USD
+- TOKEN_SCALE = 100,000 (raw units per share)
+- PRICE_SCALE = 100,000,000 ($1.00)
 
-| Type | Purpose | Signed Data |
-|------|---------|-------------|
-| `sig` | Transaction authorization | The transaction itself |
-| `datasig` | Data attestation | Arbitrary message bytes |
+**Example:**
+- Buy 10 YES @ $0.65 = $6.50 = 1,300,000 sats
+- Buy 10 NO @ $0.35 = $3.50 = 700,000 sats
+- Total collateral: 2,000,000 sats
 
-`checkDataSig(datasig, message, pubkey)` enables **trustless oracles** - the oracle signs data without seeing the transaction.
-
-### CashTokens Capabilities
-
-| Capability | Byte | Meaning |
-|------------|------|---------|
-| none | (nothing) | Immutable NFT |
-| mutable | `0x01` | NFT commitment can change |
-| minting | `0x02` | Can create new tokens |
-
-### Introspection Variables
-
-```solidity
-tx.inputs[i].tokenCategory    // Category + capability byte
-tx.inputs[i].nftCommitment    // NFT data (up to 40 bytes)
-tx.inputs[i].tokenAmount      // Fungible token amount
-tx.inputs[i].value            // BCH satoshis
-tx.inputs[i].lockingBytecode  // Script hash
-tx.time                       // Transaction locktime (block height)
-this.age                      // Blocks since UTXO creation
-this.activeInputIndex         // Which input is being evaluated
-```
+**Resolution:**
+- YES wins → YES holders redeem $1.00/share
+- NO wins → NO holders redeem $1.00/share
 
 ---
 
-## SDK Documentation
+## File Structure
 
-For creating and managing markets programmatically, see the [SDK README](../src/sdk/README.md).
+```
+contracts/
+├── README.md                  # This file
+├── ConditionalTokensMVP.cash  # ✅ Production contract (141 opcodes)
+├── OracleDemo.cash            # Reference: oracle pattern
+├── SimpleToken.cash           # Reference: CashTokens pattern
+├── ConditionalTokens.cash     # Reference: full version (207 opcodes)
+└── TradeSettlement.cash       # 📋 Planned: secondary trading
 
-```typescript
-import { createMarketFactory } from './sdk/MarketFactory.js';
+artifacts/
+├── ConditionalTokensMVP.json  # Compiled artifact
+└── ...
 
-const factory = createMarketFactory('chipnet', wallet);
-const { market } = await factory.createMarket({
-  question: 'Will BCH reach $1000?',
-  oraclePk: oracle.publicKey,
-  minResolutionBlock: 0,
-});
+src/sdk/
+├── MarketFactory.ts           # SDK for market operations
+└── types.ts                   # TypeScript interfaces
 ```
 
 ---
@@ -308,42 +280,4 @@ const { market } = await factory.createMarket({
 
 ---
 
-## File Structure
-
-```
-contracts/
-├── README.md                  # This file
-├── OracleDemo.cash            # Oracle pattern demo
-├── SimpleToken.cash           # CashTokens demo
-├── ConditionalTokens.cash     # Prediction market (full version)
-├── ConditionalTokensMVP.cash  # Prediction market (MVP, optimized)
-└── TradeSettlement.cash       # Secondary trading (CLOB) 🆕
-
-artifacts/
-├── OracleDemo.json            # Compiled artifact
-├── SimpleToken.json
-├── ConditionalTokens.json
-├── ConditionalTokensMVP.json  # MVP version (141 opcodes)
-└── TradeSettlement.json       # CLOB settlement artifact 🆕
-
-src/sdk/
-├── README.md                  # SDK documentation
-├── types.ts                   # Market types + Order types 🆕
-├── MarketFactory.ts           # SDK for market creation + trading 🆕
-└── OracleDemo.ts              # OracleDemo SDK wrapper
-
-tests/contracts/
-├── OracleDemo.test.ts         # 9 tests
-├── SimpleToken.test.ts        # 7 tests
-└── ConditionalTokens.test.ts  # 13 tests
-
-scripts/
-├── common.ts                  # Key generation, oracle utilities
-├── deploy.ts                  # Deployment helpers
-├── deploy-oracle-demo.ts      # OracleDemo deployment script
-├── check-balance.ts           # Balance checking utility
-├── demo-market-lifecycle.ts   # Market lifecycle demo (old)
-├── demo-premint-lifecycle.ts  # Full lifecycle demo (pre-mint) ✅
-└── demo-secondary-trade.ts    # Secondary trading demo (CLOB) 🆕
-```
-
+*Last Updated: December 13, 2025*
