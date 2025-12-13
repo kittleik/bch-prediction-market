@@ -1,19 +1,28 @@
 pragma cashscript ^0.12.0;
 
 /**
- * ConditionalTokens MVP Contract (PRE-MINT model)
+ * ConditionalTokens MVP Contract
  * 
- * Prediction market where token supply is fixed at genesis.
- * Users "buy" tokens from the supply, not mint new ones.
+ * Prediction market using CashTokens for YES/NO outcome shares.
+ * Works with "on-the-fly minting" architecture where tokens are
+ * created at the time of first trade (market activation).
  * 
  * Architecture:
  *   - State NFT (mutable): tracks resolution state
- *   - YES supply: fungible tokens held by contract
- *   - NO supply: fungible tokens held by contract
- *   - BCH: deposited by buyers, redeemed by winners
+ *   - YES tokens: fungible CashTokens for YES outcome
+ *   - NO tokens: fungible CashTokens for NO outcome  
+ *   - BCH collateral: locked in contract, released to winners
+ * 
+ * Lifecycle:
+ *   1. Market registered off-chain (pending status)
+ *   2. First complementary trade triggers activation
+ *   3. Contract deployed with tokens minted atomically
+ *   4. Trading continues via order book
+ *   5. Oracle resolves market
+ *   6. Winners redeem tokens for BCH
  * 
  * Contract State (NFT commitment - 6 bytes):
- *   - bytes1 resolved: 0x00 = unresolved, 0x01 = resolved
+ *   - bytes1 resolved: 0x00 = active, 0x01 = resolved
  *   - bytes1 outcome: 0x00 = NO won, 0x01 = YES won  
  *   - bytes4 resolutionBlock: block height when resolved
  */
@@ -25,14 +34,15 @@ contract ConditionalTokensMVP(
 ) {
     /**
      * Buy YES/NO token pairs by depositing BCH
-     * Releases tokens from pre-minted supply.
      * 
-     * Input 0: State UTXO (this contract)
-     * Inputs 1-3: Supply UTXOs + BCH deposit (signed by coordinator)
+     * Used during market activation to distribute tokens to
+     * the first matched buyers (YES buyer + NO buyer).
      * 
-     * Output 0: State UTXO (BCH increased)
-     * Output 1: YES supply (reduced)
-     * Output 2: NO supply (reduced)
+     * Input 0: State UTXO (this contract with state NFT)
+     * Inputs 1+: Coordinator UTXOs with tokens + buyer BCH
+     * 
+     * Output 0: State UTXO (BCH collateral increased)
+     * Output 1-2: Token supply UTXOs (coordinator keeps remainder)
      * Output 3: YES tokens to buyer
      * Output 4: NO tokens to buyer
      */
