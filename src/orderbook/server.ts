@@ -577,6 +577,26 @@ app.post('/orders', async (c) => {
     
     const result = orderBookManager.submitOrder(body.marketId, bookOrder);
     
+    // Persist order to MongoDB (for active markets too)
+    await db.createOrder({
+      id: result.orderId,
+      marketId: body.marketId,
+      side: body.side === OrderSide.Buy ? 'buy' : 'sell',
+      tokenType: body.tokenType === OrderTokenType.YES ? 'yes' : 'no',
+      amount: body.amount,
+      price: body.price,
+      maker: body.maker,
+      makerPk: body.makerPk,
+      signature: body.signature,
+      nonce: body.nonce,
+      expiry: body.expiry,
+      // Covenant fields
+      lockTxid: body.lockTxid,
+      lockVout: body.lockVout,
+      covenantAddress: body.covenantAddress,
+      covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
+    });
+    
     // Store pending matches
     for (const match of result.matches) {
       pendingMatches.set(match.id, match);
@@ -1131,6 +1151,224 @@ app.post('/matches/:id/settle', async (c) => {
     code: 'MARKET_NOT_FOUND',
     message: 'Market not found for match',
   }, 404);
+});
+
+// =============================================================================
+// Secondary Trading - Covenant Fill Routes
+// =============================================================================
+
+/**
+ * GET /markets/:id/fillable - Get fillable covenant-locked orders for a market
+ * 
+ * Returns orders that have covenant locks and can be filled by anyone.
+ * These are trustless orders where funds are locked in smart contracts.
+ */
+app.get('/markets/:id/fillable', async (c) => {
+  const marketId = c.req.param('id');
+  const tokenType = c.req.query('tokenType')?.toUpperCase() as 'YES' | 'NO' | undefined;
+  
+  const status = marketStatus.get(marketId);
+  if (status === 'pending') {
+    return c.json({
+      marketId,
+      message: 'Market is pending activation - no fillable orders yet',
+      orders: [],
+    });
+  }
+  
+  try {
+    // Get covenant-locked orders from database
+    const orders = await db.getLockedOrders(marketId);
+    
+    // Filter by token type if specified
+    const filteredOrders = tokenType 
+      ? orders.filter(o => o.token_type === tokenType.toLowerCase())
+      : orders;
+    
+    // Format for response
+    const fillableOrders = filteredOrders.map(order => ({
+      orderId: order.id,
+      marketId: order.market_id,
+      tokenType: order.token_type.toUpperCase(),
+      side: order.side,
+      amount: order.amount,
+      filledAmount: order.filled_amount,
+      remainingAmount: (BigInt(order.amount) - BigInt(order.filled_amount)).toString(),
+      price: order.price,
+      maker: order.maker,
+      covenantAddress: order.covenant_address,
+      covenantType: order.covenant_type,
+      lockTxid: order.lock_txid,
+      lockVout: order.lock_vout,
+      createdAt: order.created_at,
+    }));
+    
+    return c.json({
+      marketId,
+      fillableOrders,
+      count: fillableOrders.length,
+    });
+  } catch (err: any) {
+    return c.json<ApiError>({
+      code: 'QUERY_FAILED',
+      message: err.message,
+    }, 500);
+  }
+});
+
+/**
+ * POST /orders/:id/fill - Record a covenant fill execution
+ * 
+ * Called after a taker has executed the fill transaction on-chain.
+ * This updates the order status and records the trade.
+ */
+app.post('/orders/:id/fill', async (c) => {
+  try {
+    const orderId = c.req.param('id');
+    const body = await c.req.json<{
+      fillAmount: string;     // Amount filled (in token units)
+      bchAmount: string;      // BCH exchanged (in sats)
+      taker: string;          // Taker's address
+      txid: string;           // On-chain transaction ID
+    }>();
+    
+    // Validate required fields
+    if (!body.fillAmount || !body.bchAmount || !body.taker || !body.txid) {
+      return c.json<ApiError>({
+        code: 'MISSING_FIELDS',
+        message: 'Required fields: fillAmount, bchAmount, taker, txid',
+      }, 400);
+    }
+    
+    // Get order from database
+    const order = await db.getOrder(orderId);
+    if (!order) {
+      return c.json<ApiError>({
+        code: 'ORDER_NOT_FOUND',
+        message: `Order not found: ${orderId}`,
+      }, 404);
+    }
+    
+    // Validate order has covenant lock
+    if (!order.lock_txid) {
+      return c.json<ApiError>({
+        code: 'NOT_COVENANT_ORDER',
+        message: 'Order does not have a covenant lock',
+      }, 400);
+    }
+    
+    // Calculate new filled amount
+    const fillAmount = BigInt(body.fillAmount);
+    const previousFilled = BigInt(order.filled_amount);
+    const orderAmount = BigInt(order.amount);
+    const newFilledAmount = previousFilled + fillAmount;
+    
+    // Determine new status
+    const isFullyFilled = newFilledAmount >= orderAmount;
+    const newStatus = isFullyFilled ? 'filled' : 'partial';
+    
+    // Update order in database
+    await db.updateOrderStatus(orderId, newStatus, newFilledAmount.toString());
+    
+    // Record trade
+    const price = Number(order.price) / 100000000; // Convert from raw to USD
+    const amount = Number(fillAmount) / 100000;    // Convert from raw to tokens
+    
+    await db.recordTrade(
+      order.market_id,
+      order.token_type,
+      price,
+      amount,
+      order.maker,
+      body.taker,
+      body.txid,
+    );
+    
+    // Update market price if active
+    const market = await db.getMarket(order.market_id);
+    if (market && market.status === 'active') {
+      if (order.token_type === 'yes') {
+        await db.updatePrices(order.market_id, price, market.last_no_price || 1 - price);
+      } else {
+        await db.updatePrices(order.market_id, market.last_yes_price || 1 - price, price);
+      }
+    }
+    
+    console.log(`[OrderBook] 🔄 Covenant fill recorded: ${orderId} - ${fillAmount} tokens @ ${price} (tx: ${body.txid})`);
+    
+    return c.json({
+      success: true,
+      orderId,
+      fillAmount: body.fillAmount,
+      bchAmount: body.bchAmount,
+      txid: body.txid,
+      newStatus,
+      remainingAmount: (orderAmount - newFilledAmount).toString(),
+      fullyFilled: isFullyFilled,
+    });
+  } catch (err: any) {
+    console.error('Fill order error:', err);
+    return c.json<ApiError>({
+      code: 'FILL_FAILED',
+      message: err.message,
+    }, 500);
+  }
+});
+
+/**
+ * POST /orders/:id/cancel-covenant - Record a covenant cancellation
+ * 
+ * Called after a maker has cancelled their covenant order on-chain.
+ */
+app.post('/orders/:id/cancel-covenant', async (c) => {
+  try {
+    const orderId = c.req.param('id');
+    const body = await c.req.json<{
+      txid: string;   // Cancellation transaction ID
+    }>();
+    
+    // Get order from database
+    const order = await db.getOrder(orderId);
+    if (!order) {
+      return c.json<ApiError>({
+        code: 'ORDER_NOT_FOUND',
+        message: `Order not found: ${orderId}`,
+      }, 404);
+    }
+    
+    // Validate order has covenant lock
+    if (!order.lock_txid) {
+      return c.json<ApiError>({
+        code: 'NOT_COVENANT_ORDER',
+        message: 'Order does not have a covenant lock',
+      }, 400);
+    }
+    
+    // Update order status
+    await db.updateOrderStatus(orderId, 'cancelled');
+    
+    // Also remove from in-memory order book if active market
+    const marketStatus_ = marketStatus.get(order.market_id);
+    if (marketStatus_ === 'active') {
+      const tokenType = order.token_type === 'yes' ? OrderTokenType.YES : OrderTokenType.NO;
+      orderBookManager.cancelOrder(order.market_id, orderId);
+      broadcastOrderBookUpdate(order.market_id, tokenType);
+    }
+    
+    console.log(`[OrderBook] ❌ Covenant order cancelled: ${orderId} (tx: ${body.txid})`);
+    
+    return c.json({
+      success: true,
+      orderId,
+      txid: body.txid,
+    });
+  } catch (err: any) {
+    console.error('Cancel covenant error:', err);
+    return c.json<ApiError>({
+      code: 'CANCEL_FAILED',
+      message: err.message,
+    }, 500);
+  }
 });
 
 // =============================================================================

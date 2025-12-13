@@ -18,6 +18,7 @@
     "demo:market": "npx tsx scripts/demo-premint-lifecycle.ts",
     "demo:market-old": "npx tsx scripts/demo-market-lifecycle.ts",
     "demo:covenant": "npx tsx scripts/demo-covenant-orders.ts",
+    "test:secondary": "npx tsx scripts/test-secondary-trading.ts",
     "consolidate": "npx tsx scripts/consolidate-utxos.ts",
     "recover-bch": "npx tsx scripts/recover-locked-bch.ts"
   },

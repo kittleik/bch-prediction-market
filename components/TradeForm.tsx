@@ -1,10 +1,17 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Button from './Button';
 import { Market, OutcomeType } from '../types';
-import { Info, Wallet, ChevronDown, Check, Loader2, AlertCircle } from 'lucide-react';
+import { Info, Wallet, ChevronDown, Check, Loader2, AlertCircle, Lock, Unlock } from 'lucide-react';
 import { useWallet, useOrderSigning } from '../src/wallet';
 import { OrderSide, OrderTokenType, OrderType } from '../src/sdk/types';
 import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook, getMarketPrice } from '../src/services/orderBookApi';
+import { 
+  buildBuyOrderLockTx, 
+  buildSellOrderLockTx, 
+  usdPriceToSatsPerToken,
+  type CovenantOrderParams,
+  type CovenantInfo,
+} from '../src/services/covenantService';
 
 interface TradeFormProps {
   market: Market;
@@ -133,6 +140,16 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  
+  // Covenant state for secondary trading
+  const [covenantInfo, setCovenantInfo] = useState<CovenantInfo | null>(null);
+  const [isCreatingCovenant, setIsCreatingCovenant] = useState(false);
+  
+  // Check if market is activated (has token categories)
+  const isActivatedMarket = !!(yesTokenCategory && noTokenCategory);
+  
+  // For activated markets, limit orders require covenant locking
+  const requiresCovenant = isActivatedMarket && orderType === 'limit';
 
   // Use live order book price if available, fallback to last traded price, then market.prob
   // Buy: use ask price (what you pay), Sell: use bid price (what you get)
@@ -861,15 +878,28 @@ const TradeForm: React.FC<TradeFormProps> = ({
           </div>
         )}
 
-        {/* Limit Order Info - Covenant Locking Coming Soon */}
+        {/* Limit Order Info - Different for pending vs activated markets */}
         {orderType === 'limit' && (
-          <div className="mb-3 p-3 bg-blue-500/10 border border-blue-500/30 rounded-lg">
+          <div className={`mb-3 p-3 rounded-lg ${
+            isActivatedMarket 
+              ? 'bg-emerald-500/10 border border-emerald-500/30' 
+              : 'bg-blue-500/10 border border-blue-500/30'
+          }`}>
             <div className="flex items-start gap-2">
-              <Info size={14} className="text-blue-400 mt-0.5 flex-shrink-0" />
-              <div className="text-xs text-blue-300">
-                <p className="font-medium">Limit Order</p>
-                <p className="text-blue-400/80 mt-1">
-                  Your order will be submitted to the order book and filled when a match is found.
+              {isActivatedMarket ? (
+                <Lock size={14} className="text-emerald-400 mt-0.5 flex-shrink-0" />
+              ) : (
+                <Info size={14} className="text-blue-400 mt-0.5 flex-shrink-0" />
+              )}
+              <div className={`text-xs ${isActivatedMarket ? 'text-emerald-300' : 'text-blue-300'}`}>
+                <p className="font-medium">
+                  {isActivatedMarket ? 'Secondary Trading' : 'Pre-Activation Order'}
+                </p>
+                <p className={`mt-1 ${isActivatedMarket ? 'text-emerald-400/80' : 'text-blue-400/80'}`}>
+                  {isActivatedMarket 
+                    ? `Your ${mode === 'buy' ? 'BCH' : 'tokens'} will be signed for order book matching. Covenant locking ensures trustless execution.`
+                    : 'Your order will be stored until the market activates on first complementary trade.'
+                  }
                 </p>
               </div>
             </div>

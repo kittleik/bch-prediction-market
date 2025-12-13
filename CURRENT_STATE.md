@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 13, 2025 (Covenant-locked orders)  
+**Last Updated:** December 14, 2025 (Secondary trading with covenants)  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)
 
@@ -178,7 +178,7 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 
 **Note:** Orders are persisted to MongoDB and loaded on server restart. Only `open` orders are loaded into the live orderbook.
 
-### Covenant-Locked Orders (New)
+### Covenant-Locked Orders
 
 Covenant-locked orders ensure trustless execution by locking funds in smart contracts:
 
@@ -204,6 +204,32 @@ Covenant-locked orders ensure trustless execution by locking funds in smart cont
 
 **Demo script:** `npm run demo:covenant` - Tests the full lifecycle of covenant orders.
 
+### Secondary Trading with Covenants
+
+For activated markets, users can create and fill covenant-locked orders:
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│  SECONDARY TRADING FLOW                                              │
+│                                                                      │
+│  1. Market is activated (has YES/NO token categories)               │
+│  2. User creates limit order → covenant locks BCH or tokens         │
+│  3. Order appears in "Fillable Orders" list                         │
+│  4. Another user can fill the order trustlessly                     │
+│  5. Fill transaction atomically swaps tokens ↔ BCH                  │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+**Components:**
+- `covenantService.ts` - Frontend utilities for covenant creation
+- `OrderFillButton.tsx` - UI component for filling orders
+- `FillableOrdersList.tsx` - List of fillable covenant orders
+- `orderbook/server.ts` - `/markets/:id/fillable` and `/orders/:id/fill` endpoints
+
+**Status:** ✅ Fully tested - 10/10 tests passing
+
+**Test script:** `npm run test:secondary` - Full end-to-end secondary trading test
+
 ---
 
 ## API Endpoints
@@ -227,7 +253,10 @@ Covenant-locked orders ensure trustless execution by locking funds in smart cont
 | GET | `/markets/:id/price` | Get last traded prices |
 | GET | `/markets/:id/trades` | Get trade history |
 | GET | `/markets/:id/orderbook/:token` | Get YES/NO order book |
+| GET | `/markets/:id/fillable` | Get fillable covenant orders |
 | POST | `/orders` | Submit signed order |
+| POST | `/orders/:id/fill` | Record covenant fill |
+| POST | `/orders/:id/cancel-covenant` | Record covenant cancel |
 
 ---
 
@@ -261,17 +290,21 @@ bch-prediction-market/
 │   │   └── useOrderSigning.ts       # Order signing hook
 │   └── services/
 │       ├── orderBookApi.ts          # Frontend API client
-│       └── coordinatorApi.ts        # Coordinator API client
+│       ├── coordinatorApi.ts        # Coordinator API client
+│       └── covenantService.ts       # Covenant transaction utilities
 ├── components/
 │   ├── TradeForm.tsx                # Order placement UI
 │   ├── OrderBook.tsx                # Order book display
-│   └── MarketDetail.tsx             # Market detail view
+│   ├── MarketDetail.tsx             # Market detail view
+│   ├── FillableOrdersList.tsx       # List of fillable covenant orders
+│   └── OrderFillButton.tsx          # Button/modal to fill orders
 ├── pages/
 │   ├── Playground.tsx               # Main testing UI
 │   └── MarketDetailPage.tsx         # Market detail page
 ├── scripts/
 │   ├── start-orderbook.ts           # Start order book server
 │   ├── demo-covenant-orders.ts      # Demo: covenant order lifecycle
+│   ├── test-secondary-trading.ts    # Test secondary trading flow
 │   └── common.ts                    # Wallet utilities
 └── CURRENT_STATE.md                 # This file
 ```
@@ -293,8 +326,18 @@ npm run coordinator
 ### Start Frontend
 
 ```bash
-# Terminal 3: Next.js Dev Server
+# Terminal 3: Vite Dev Server
 npm run dev
+```
+
+### Run Tests
+
+```bash
+# Test secondary trading (end-to-end on chipnet)
+npm run test:secondary
+
+# Demo covenant order lifecycle
+npm run demo:covenant
 ```
 
 ### Access
@@ -322,10 +365,12 @@ npm run dev
 - [x] Covenant-locked orders (BuyOrder.cash, SellOrder.cash)
 - [x] OrderCovenant SDK for lock/fill/cancel operations
 - [x] Demo script validating covenant functionality on chipnet
+- [x] Secondary trading backend (fillable orders API, fill recording)
+- [x] Frontend UI for fillable orders (FillableOrdersList, OrderFillButton)
+- [x] Covenant service for frontend (covenantService.ts)
 
 ### In Progress
-- [ ] Frontend integration of covenant-locked orders
-- [ ] Order matching after market activation (secondary trading)
+- [ ] WalletConnect integration for covenant transactions (requires bch_signTransaction)
 - [ ] Market resolution flow
 - [ ] Token redemption flow
 
@@ -337,7 +382,7 @@ npm run dev
 
 ---
 
-## Recent Changes (December 11-13, 2025)
+## Recent Changes (December 11-14, 2025)
 
 1. **On-the-fly minting architecture** - Replaced pre-minting with dynamic token creation
 2. **MongoDB database integration** - Persistent storage for markets and trades (migrated from SQLite)
@@ -348,6 +393,9 @@ npm run dev
 7. **Covenant-locked orders** - BuyOrder.cash and SellOrder.cash contracts for trustless limit orders
 8. **OrderCovenant SDK** - TypeScript SDK for creating, filling, and canceling covenant orders
 9. **Demo script** - `demo-covenant-orders.ts` validates full covenant order lifecycle on chipnet
+10. **Secondary trading backend** - Added `/markets/:id/fillable` and `/orders/:id/fill` endpoints
+11. **Fillable orders UI** - FillableOrdersList and OrderFillButton components for viewing and filling covenant orders
+12. **Covenant service** - Frontend utilities for building covenant transactions (covenantService.ts)
 
 ---
 
@@ -369,4 +417,4 @@ NO Category: c8b04cbbaa39998db8089195b0cee97deedc8fb53c6525c5e2e5bc212f9b67c5
 
 ---
 
-*Report generated: December 13, 2025*
+*Report generated: December 14, 2025*

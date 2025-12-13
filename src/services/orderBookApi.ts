@@ -440,6 +440,123 @@ export async function getRecentTrades(limit: number = 50): Promise<Trade[]> {
 }
 
 // =============================================================================
+// Secondary Trading - Covenant Orders
+// =============================================================================
+
+export interface FillableOrder {
+  orderId: string;
+  marketId: string;
+  tokenType: 'YES' | 'NO';
+  side: 'buy' | 'sell';
+  amount: string;
+  filledAmount: string;
+  remainingAmount: string;
+  price: string;
+  maker: string;
+  covenantAddress: string;
+  covenantType: 'buy' | 'sell';
+  lockTxid: string;
+  lockVout: number;
+  createdAt: number;
+}
+
+export interface FillableOrdersResponse {
+  marketId: string;
+  fillableOrders: FillableOrder[];
+  count: number;
+  message?: string;
+}
+
+export interface FillOrderRequest {
+  fillAmount: string;
+  bchAmount: string;
+  taker: string;
+  txid: string;
+}
+
+export interface FillOrderResponse {
+  success: boolean;
+  orderId: string;
+  fillAmount: string;
+  bchAmount: string;
+  txid: string;
+  newStatus: 'partial' | 'filled';
+  remainingAmount: string;
+  fullyFilled: boolean;
+}
+
+/**
+ * Get fillable covenant-locked orders for a market
+ * 
+ * Returns orders that have funds locked in smart contracts
+ * and can be filled by anyone providing the counterparty.
+ */
+export async function getFillableOrders(
+  marketId: string,
+  tokenType?: 'YES' | 'NO',
+): Promise<FillableOrdersResponse> {
+  const url = tokenType 
+    ? `${ORDERBOOK_URL}/markets/${marketId}/fillable?tokenType=${tokenType}`
+    : `${ORDERBOOK_URL}/markets/${marketId}/fillable`;
+    
+  const response = await fetch(url);
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to get fillable orders');
+  }
+
+  return response.json();
+}
+
+/**
+ * Record a covenant fill execution
+ * 
+ * Called after executing a fill transaction on-chain.
+ * Updates the order status and records the trade.
+ */
+export async function recordFill(
+  orderId: string,
+  request: FillOrderRequest,
+): Promise<FillOrderResponse> {
+  const response = await fetch(`${ORDERBOOK_URL}/orders/${orderId}/fill`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to record fill');
+  }
+
+  return response.json();
+}
+
+/**
+ * Record a covenant cancellation
+ * 
+ * Called after executing a cancel transaction on-chain.
+ */
+export async function recordCovenantCancel(
+  orderId: string,
+  txid: string,
+): Promise<{ success: boolean; orderId: string; txid: string }> {
+  const response = await fetch(`${ORDERBOOK_URL}/orders/${orderId}/cancel-covenant`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ txid }),
+  });
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'Failed to record cancellation');
+  }
+
+  return response.json();
+}
+
+// =============================================================================
 // WebSocket Connection
 // =============================================================================
 
