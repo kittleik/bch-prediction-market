@@ -32,7 +32,7 @@ import {
   MarketActivationStatus,
 } from '../sdk/types.js';
 import {
-  BookOrder,
+  type BookOrder,
   MarketId,
   OrderId,
   Trade,
@@ -51,6 +51,10 @@ import {
 import { createMarketFactory } from '../sdk/MarketFactory.js';
 import { binToHex, hexToBin } from '@bitauth/libauth';
 import * as db from '../db/index.js';
+
+// Flag to control whether covenant locking is required
+// Set to false for backward compatibility during migration
+const REQUIRE_COVENANT_LOCK = false; // TODO: Set to true when frontend is updated
 
 // Coordinator API URL
 const COORDINATOR_URL = 'http://localhost:3002';
@@ -512,6 +516,22 @@ app.post('/orders', async (c) => {
     
     // Handle active market order (normal flow)
     const hasPubKey = body.makerPk && body.makerPk.length === 66 && body.makerPk !== body.maker;
+    const hasCovenant = !!(body.lockTxid && body.lockVout !== undefined && body.covenantAddress);
+    
+    // Check if covenant lock is required
+    if (REQUIRE_COVENANT_LOCK && !hasCovenant) {
+      return c.json<ApiError>({
+        code: 'COVENANT_REQUIRED',
+        message: 'Limit orders require covenant-locked funds. Please lock BCH/tokens first.',
+      }, 400);
+    }
+    
+    // Log covenant status
+    if (hasCovenant) {
+      console.log(`[Orders] 🔒 Covenant-locked order: ${body.lockTxid}:${body.lockVout}`);
+    } else {
+      console.log('[Orders] ⚠️ Order without covenant lock (legacy mode)');
+    }
     
     const order: Order = {
       maker: body.maker,
@@ -544,8 +564,18 @@ app.post('/orders', async (c) => {
       console.log('[Orders] ⚠️ Skipping signature verification (WalletConnect mode)');
     }
     
-    // Submit to order book
-    const result = orderBookManager.submitOrder(body.marketId, order);
+    // Submit to order book (with covenant metadata)
+    const bookOrder: BookOrder = {
+      ...order,
+      id: '', // Will be assigned by order book
+      marketId: body.marketId,
+      lockTxid: body.lockTxid,
+      lockVout: body.lockVout,
+      covenantAddress: body.covenantAddress,
+      covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
+    };
+    
+    const result = orderBookManager.submitOrder(body.marketId, bookOrder);
     
     // Store pending matches
     for (const match of result.matches) {
@@ -599,6 +629,13 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     noOrders: [],
   };
   
+  // Check for covenant lock
+  const hasCovenant = !!(body.lockTxid && body.lockVout !== undefined && body.covenantAddress);
+  
+  if (hasCovenant) {
+    console.log(`[OrderBook] 🔒 Covenant-locked pending order: ${body.lockTxid}:${body.lockVout}`);
+  }
+  
   // Create book order
   const orderId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const bookOrder: BookOrder = {
@@ -617,6 +654,11 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     status: OrderStatus.Open,
     filledAmount: 0n,
     createdAt: new Date(),
+    // Covenant fields
+    lockTxid: body.lockTxid,
+    lockVout: body.lockVout,
+    covenantAddress: body.covenantAddress,
+    covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
   };
   
   // Add to pending orders (in-memory)
@@ -640,6 +682,11 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     signature: body.signature,
     nonce: body.nonce,
     expiry: body.expiry,
+    // Covenant fields
+    lockTxid: body.lockTxid,
+    lockVout: body.lockVout,
+    covenantAddress: body.covenantAddress,
+    covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
   });
   
   console.log(`[OrderBook] Added ${body.tokenType} order for pending market. YES: ${pending.yesOrders.length}, NO: ${pending.noOrders.length}`);

@@ -1,0 +1,192 @@
+pragma cashscript ^0.12.0;
+
+/**
+ * SellOrder Covenant - Trustless Limit Sell Order
+ * 
+ * Locks tokens in a covenant that can be:
+ * 1. Filled by anyone providing BCH
+ * 2. Cancelled by the maker to reclaim tokens
+ * 
+ * This enables trustless order books where sell orders are backed
+ * by actual locked tokens, not just signatures.
+ * 
+ * Parameters:
+ *   - makerPkh: Hash of maker's public key (for cancel authorization)
+ *   - tokenCategory: Token category being sold (YES or NO token)
+ *   - pricePerToken: Price per token in satoshis
+ *   - makerBchPkh: Where to send BCH when filled
+ * 
+ * Tokens locked = total amount being sold (set at creation time)
+ * 
+ * Partial fills are supported - covenant recreates with remaining tokens.
+ */
+contract SellOrder(
+    bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
+    bytes32 tokenCategory,   // Token category being sold
+    int pricePerToken,       // Price per token in satoshis
+    bytes20 makerBchPkh      // Maker's BCH address (p2pkh hash)
+) {
+    /**
+     * Fill the sell order by providing BCH
+     * 
+     * Anyone can call this to buy tokens from the order maker.
+     * The filler provides BCH, receives tokens.
+     * 
+     * Input 0: This covenant (tokens locked)
+     * Input 1: Filler's BCH
+     * 
+     * For full fill:
+     *   Output 0: BCH to maker (seller)
+     *   Output 1: Tokens to filler (buyer)
+     * 
+     * For partial fill:
+     *   Output 0: Covenant continues with remaining tokens
+     *   Output 1: BCH to maker
+     *   Output 2: Tokens to filler
+     * 
+     * @param fillAmount - Amount of tokens to buy
+     */
+    function fill(int fillAmount) {
+        // Must be first input (the covenant)
+        require(this.activeInputIndex == 0, "Must be input 0");
+        
+        // Validate fill amount
+        require(fillAmount > 0, "Fill must be positive");
+        
+        // Calculate BCH amount for this fill
+        int bchAmount = fillAmount * pricePerToken;
+        
+        // Verify covenant has the tokens
+        require(
+            tx.inputs[0].tokenCategory == tokenCategory,
+            "Covenant token mismatch"
+        );
+        int covenantTokens = tx.inputs[0].tokenAmount;
+        require(covenantTokens >= fillAmount, "Insufficient tokens in order");
+        
+        // Input 1 must provide sufficient BCH
+        require(
+            tx.inputs[1].value >= bchAmount,
+            "Insufficient BCH provided"
+        );
+        
+        // Allow reasonable fee (0.5% or 1000 sats, whichever is higher)
+        int maxFee = max(bchAmount / 200, 1000);
+        
+        // Calculate remaining tokens after fill
+        int remainingTokens = covenantTokens - fillAmount;
+        
+        // Build maker's P2PKH locking bytecode for BCH payment
+        bytes25 makerBchLockingBytecode = 0x76a914 + makerBchPkh + 0x88ac;
+        
+        if (remainingTokens > 0) {
+            // PARTIAL FILL: Covenant continues with remaining tokens
+            // Output 0: Covenant continues with remaining tokens
+            require(
+                tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+                "Covenant must continue"
+            );
+            require(
+                tx.outputs[0].tokenCategory == tokenCategory,
+                "Token category must match"
+            );
+            require(
+                tx.outputs[0].tokenAmount >= remainingTokens,
+                "Remaining tokens incorrect"
+            );
+            
+            // Output 1: BCH to maker (seller)
+            require(
+                tx.outputs[1].lockingBytecode == makerBchLockingBytecode,
+                "BCH to maker"
+            );
+            require(
+                tx.outputs[1].value >= bchAmount - maxFee,
+                "BCH amount incorrect"
+            );
+            
+            // Output 2: Tokens to filler (buyer) - from input 1's address
+            require(
+                tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,
+                "Tokens to filler"
+            );
+            require(
+                tx.outputs[2].tokenCategory == tokenCategory,
+                "Filler token category"
+            );
+            require(
+                tx.outputs[2].tokenAmount >= fillAmount,
+                "Filler token amount"
+            );
+            
+            console.log(fillAmount);
+        } else {
+            // FULL FILL: Covenant consumed entirely
+            // Output 0: BCH to maker (seller)
+            require(
+                tx.outputs[0].lockingBytecode == makerBchLockingBytecode,
+                "BCH to maker"
+            );
+            require(
+                tx.outputs[0].value >= bchAmount - maxFee,
+                "BCH amount incorrect"
+            );
+            
+            // Output 1: Tokens to filler (buyer)
+            require(
+                tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
+                "Tokens to filler"
+            );
+            require(
+                tx.outputs[1].tokenCategory == tokenCategory,
+                "Filler token category"
+            );
+            require(
+                tx.outputs[1].tokenAmount >= fillAmount,
+                "Filler token amount"
+            );
+            
+            console.log(fillAmount);
+        }
+    }
+    
+    /**
+     * Cancel the order and reclaim tokens
+     * 
+     * Only the maker can cancel. Requires signature proof.
+     * 
+     * Input 0: This covenant (with tokens)
+     * Output 0: Tokens returned to maker
+     * 
+     * @param makerPk - Maker's public key (must hash to makerPkh)
+     * @param makerSig - Signature over the transaction
+     */
+    function cancel(pubkey makerPk, sig makerSig) {
+        // Verify maker identity
+        require(hash160(makerPk) == makerPkh, "Not maker");
+        
+        // Verify signature
+        require(checkSig(makerSig, makerPk), "Invalid signature");
+        
+        // Build maker's P2PKH locking bytecode for token return
+        // Using makerPkh for tokens (same key, token-aware address)
+        bytes25 makerTokenLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
+        
+        // Output 0: Tokens returned to maker
+        require(
+            tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,
+            "Tokens to maker"
+        );
+        require(
+            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,
+            "Return same tokens"
+        );
+        require(
+            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,
+            "Return all tokens"
+        );
+        
+        // Only one output allowed
+        require(tx.outputs.length == 1, "Single output only");
+    }
+}

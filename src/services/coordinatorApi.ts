@@ -9,18 +9,31 @@ const COORDINATOR_URL = 'http://localhost:3002';
 export interface StoredMarket {
   id: string;
   question: string;
-  contractAddress: string;
-  tokenAddress: string;
-  yesCategory: string;
-  yesCategoryTxid: string;
-  noCategory: string;
-  noCategoryTxid: string;
+  contractAddress?: string;
+  tokenAddress?: string;
+  yesCategory?: string;
+  yesCategoryTxid?: string;
+  noCategory?: string;
+  noCategoryTxid?: string;
   oraclePk: string;
   minResolutionBlock: number;
-  tokenSupply: string;
+  tokenSupply?: string;
   createdAt: string;
-  status: 'active' | 'resolved';
+  status: 'pending' | 'active' | 'resolved';
   outcome?: 'yes' | 'no';
+}
+
+export interface ResolveMarketRequest {
+  outcome: 0 | 1; // 0 = NO wins, 1 = YES wins
+}
+
+export interface ResolveMarketResponse {
+  success: boolean;
+  marketId: string;
+  outcome: 0 | 1;
+  outcomeLabel: string;
+  txid: string;
+  explorerUrl: string;
 }
 
 export interface CreateMarketRequest {
@@ -172,4 +185,29 @@ export async function getMarketSupply(marketId: string): Promise<MarketSupply> {
   }
   
   return response.json();
+}
+
+/**
+ * Resolve a market with a specified outcome
+ * Uses the oracle key on the server to sign the resolution
+ */
+export async function resolveMarket(
+  marketId: string,
+  params: ResolveMarketRequest,
+): Promise<ResolveMarketResponse> {
+  const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/resolve`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+  
+  const data = await response.json();
+  
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to resolve market');
+  }
+  
+  return data;
 }

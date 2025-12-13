@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 13, 2025 (Order persistence)  
+**Last Updated:** December 13, 2025 (Covenant-locked orders)  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)
 
@@ -83,12 +83,16 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 | Contract | Opcodes | Status |
 |----------|---------|--------|
 | `ConditionalTokensMVP.cash` | 141 | ✅ Deployed on Chipnet |
+| `BuyOrder.cash` | ~120 | ✅ New - Covenant-locked buy orders |
+| `SellOrder.cash` | ~120 | ✅ New - Covenant-locked sell orders |
+| `TradeSettlement.cash` | ~180 | ✅ Reference - Atomic trade settlement |
 
 ### SDK
 
 | Module | Purpose | Status |
 |--------|---------|--------|
 | `MarketFactory.ts` | Market creation, activation, token distribution | ✅ Working |
+| `OrderCovenant.ts` | Covenant-locked order creation, fill, cancel | ✅ New |
 | `types.ts` | TypeScript interfaces for orders, markets, tokens | ✅ Complete |
 | `useOrderSigning.ts` | React hook for signing orders | ✅ Working |
 | `walletconnect.ts` | WalletConnect v2 integration | ✅ Working |
@@ -160,14 +164,45 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
   signature: string,           // Order signature
   nonce: string,               // Order nonce
   expiry: number,              // Expiry timestamp
-  status: "open" | "filled" | "partial" | "cancelled",
+  status: "open" | "filled" | "partial" | "cancelled" | "locking",
   filledAmount: string,        // Amount filled so far
-  createdAt: number            // Unix timestamp
+  createdAt: number,           // Unix timestamp
+  // Covenant-locked order fields (new)
+  lockTxid: string | null,     // Covenant lock transaction ID
+  lockVout: number | null,     // Covenant UTXO output index
+  covenantAddress: string | null, // Covenant contract address
+  covenantType: "buy" | "sell" | null // Type of covenant
 }
 // Indexes: marketId, maker, status, createdAt
 ```
 
 **Note:** Orders are persisted to MongoDB and loaded on server restart. Only `open` orders are loaded into the live orderbook.
+
+### Covenant-Locked Orders (New)
+
+Covenant-locked orders ensure trustless execution by locking funds in smart contracts:
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│  BUY ORDER COVENANT (BuyOrder.cash)                                 │
+│  • User locks BCH in covenant                                       │
+│  • Anyone can fill by providing tokens                              │
+│  • Only maker can cancel                                            │
+│  • Supports partial fills                                           │
+└─────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────┐
+│  SELL ORDER COVENANT (SellOrder.cash)                               │
+│  • User locks tokens in covenant                                    │
+│  • Anyone can fill by providing BCH                                 │
+│  • Only maker can cancel                                            │
+│  • Supports partial fills                                           │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+**Status:** ✅ Fully tested on Chipnet - Create, Fill, and Cancel all working.
+
+**Demo script:** `npm run demo:covenant` - Tests the full lifecycle of covenant orders.
 
 ---
 
@@ -201,16 +236,24 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 ```
 bch-prediction-market/
 ├── contracts/
-│   └── ConditionalTokensMVP.cash    # Main smart contract
+│   ├── ConditionalTokensMVP.cash    # Main smart contract
+│   ├── BuyOrder.cash                # Covenant-locked buy orders (new)
+│   ├── SellOrder.cash               # Covenant-locked sell orders (new)
+│   └── TradeSettlement.cash         # Atomic trade settlement
+├── artifacts/
+│   ├── BuyOrder.json                # Compiled artifacts
+│   └── SellOrder.json
 ├── src/
 │   ├── sdk/
 │   │   ├── MarketFactory.ts         # Market creation/activation
+│   │   ├── OrderCovenant.ts         # Covenant order SDK (new)
 │   │   └── types.ts                 # TypeScript interfaces
 │   ├── coordinator/
 │   │   └── server.ts                # Coordinator API server
 │   ├── orderbook/
 │   │   ├── server.ts                # Order book API server
-│   │   └── OrderBook.ts             # Order book logic
+│   │   ├── OrderBook.ts             # Order book logic
+│   │   └── types.ts                 # Order book types
 │   ├── db/
 │   │   └── index.ts                 # MongoDB database module
 │   ├── wallet/
@@ -228,6 +271,7 @@ bch-prediction-market/
 │   └── MarketDetailPage.tsx         # Market detail page
 ├── scripts/
 │   ├── start-orderbook.ts           # Start order book server
+│   ├── demo-covenant-orders.ts      # Demo: covenant order lifecycle
 │   └── common.ts                    # Wallet utilities
 └── CURRENT_STATE.md                 # This file
 ```
@@ -274,7 +318,13 @@ npm run dev
 
 ## Known Issues / TODO
 
+### Completed
+- [x] Covenant-locked orders (BuyOrder.cash, SellOrder.cash)
+- [x] OrderCovenant SDK for lock/fill/cancel operations
+- [x] Demo script validating covenant functionality on chipnet
+
 ### In Progress
+- [ ] Frontend integration of covenant-locked orders
 - [ ] Order matching after market activation (secondary trading)
 - [ ] Market resolution flow
 - [ ] Token redemption flow
@@ -295,6 +345,9 @@ npm run dev
 4. **Fixed BCH amount calculations** - Proper USD/BCH conversion for orders
 5. **Order book UI improvements** - Correct token/price display formatting
 6. **Order persistence** - Orders now persist in MongoDB and survive server restarts
+7. **Covenant-locked orders** - BuyOrder.cash and SellOrder.cash contracts for trustless limit orders
+8. **OrderCovenant SDK** - TypeScript SDK for creating, filling, and canceling covenant orders
+9. **Demo script** - `demo-covenant-orders.ts` validates full covenant order lifecycle on chipnet
 
 ---
 

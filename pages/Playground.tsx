@@ -8,6 +8,7 @@ import {
   getCoordinatorInfo,
   buyTokens,
   getMarketSupply,
+  resolveMarket,
   type StoredMarket,
   type CoordinatorInfo,
   type MarketSupply,
@@ -32,7 +33,9 @@ import {
   Clock,
   ShoppingCart,
   ThumbsUp,
-  ThumbsDown
+  ThumbsDown,
+  Gavel,
+  Trophy
 } from 'lucide-react';
 
 type TestResult = {
@@ -70,6 +73,11 @@ export default function Playground() {
   const [isBuying, setIsBuying] = useState(false);
   const [buyError, setBuyError] = useState<string | null>(null);
   const [buySuccess, setBuySuccess] = useState<{ txid: string; amount: string } | null>(null);
+
+  // Resolve state (per-market)
+  const [resolvingMarket, setResolvingMarket] = useState<string | null>(null);
+  const [resolveOutcome, setResolveOutcome] = useState<Map<string, 0 | 1>>(new Map());
+  const [resolveError, setResolveError] = useState<string | null>(null);
 
   // Check coordinator on mount
   useEffect(() => {
@@ -179,6 +187,31 @@ export default function Playground() {
       setBuyError(err.message || 'Failed to buy tokens');
     } finally {
       setIsBuying(false);
+    }
+  };
+
+  const handleResolveMarket = async (marketId: string) => {
+    const outcome = resolveOutcome.get(marketId);
+    if (outcome === undefined) {
+      setResolveError('Please select an outcome');
+      return;
+    }
+    
+    setResolvingMarket(marketId);
+    setResolveError(null);
+    
+    try {
+      const result = await resolveMarket(marketId, { outcome });
+      console.log('Resolve result:', result);
+      
+      // Refresh markets list
+      await loadMarkets();
+      
+    } catch (err: any) {
+      console.error('Resolve failed:', err);
+      setResolveError(err.message || 'Failed to resolve market');
+    } finally {
+      setResolvingMarket(null);
     }
   };
 
@@ -469,55 +502,90 @@ export default function Playground() {
             {getUserHoldings().map((holding) => {
               const isYes = holding.type === 'yes';
               const isNo = holding.type === 'no';
+              const isResolved = holding.market?.status === 'resolved';
+              const isWinner = isResolved && holding.market?.outcome === holding.type;
+              const isLoser = isResolved && holding.market?.outcome !== holding.type;
               
               return (
                 <div 
                   key={holding.category}
-                  className={`flex items-center justify-between p-3 rounded-lg border ${
+                  className={`p-3 rounded-lg border ${
+                    isWinner ? 'bg-gradient-to-r from-amber-500/20 to-yellow-500/20 border-amber-500/50' :
+                    isLoser ? 'bg-slate-800/30 border-slate-700/50' :
                     isYes ? 'bg-green-500/10 border-green-500/30' :
                     isNo ? 'bg-red-500/10 border-red-500/30' :
                     'bg-slate-800/50 border-slate-700'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <div className={`p-2 rounded-lg ${
-                      isYes ? 'bg-green-500/20' : isNo ? 'bg-red-500/20' : 'bg-slate-700'
-                    }`}>
-                      {isYes ? (
-                        <ThumbsUp className="text-green-400" size={16} />
-                      ) : isNo ? (
-                        <ThumbsDown className="text-red-400" size={16} />
-                      ) : (
-                        <Coins className="text-slate-400" size={16} />
-                      )}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className={`font-semibold ${
-                          isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-slate-300'
-                        }`}>
-                          {holding.type.toUpperCase()}
-                        </span>
-                        {holding.market && (
-                          <span className="text-slate-500 text-xs">•</span>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className={`p-2 rounded-lg ${
+                        isWinner ? 'bg-amber-500/30' :
+                        isLoser ? 'bg-slate-700/50' :
+                        isYes ? 'bg-green-500/20' : isNo ? 'bg-red-500/20' : 'bg-slate-700'
+                      }`}>
+                        {isWinner ? (
+                          <Trophy className="text-amber-400" size={16} />
+                        ) : isYes ? (
+                          <ThumbsUp className={isLoser ? 'text-slate-500' : 'text-green-400'} size={16} />
+                        ) : isNo ? (
+                          <ThumbsDown className={isLoser ? 'text-slate-500' : 'text-red-400'} size={16} />
+                        ) : (
+                          <Coins className="text-slate-400" size={16} />
                         )}
-                        <span className="text-white text-sm truncate max-w-[250px]">
-                          {holding.market?.question || 'Unknown market'}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className={`font-semibold ${
+                            isWinner ? 'text-amber-400' :
+                            isLoser ? 'text-slate-500' :
+                            isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-slate-300'
+                          }`}>
+                            {holding.type.toUpperCase()}
+                            {isWinner && ' 🏆'}
+                            {isLoser && ' (lost)'}
+                          </span>
+                          {holding.market && (
+                            <span className="text-slate-500 text-xs">•</span>
+                          )}
+                          <span className={`text-sm truncate max-w-[200px] ${isLoser ? 'text-slate-500' : 'text-white'}`}>
+                            {holding.market?.question || 'Unknown market'}
+                          </span>
+                        </div>
+                        <code className="text-slate-500 text-xs">
+                          {holding.category.slice(0, 8)}...{holding.category.slice(-4)}
+                        </code>
+                      </div>
+                    </div>
+                    
+                    <div className="text-right flex items-center gap-3">
+                      <div>
+                        <span className={`font-mono font-bold ${
+                          isWinner ? 'text-amber-400' :
+                          isLoser ? 'text-slate-500' :
+                          isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-white'
+                        }`}>
+                          {formatTokenAmount(holding.amount)}
+                        </span>
+                        <span className={`text-xs block ${isLoser ? 'text-slate-600' : 'text-slate-500'}`}>
+                          {isLoser ? 'worthless' : 'shares'}
                         </span>
                       </div>
-                      <code className="text-slate-500 text-xs">
-                        {holding.category.slice(0, 8)}...{holding.category.slice(-4)}
-                      </code>
+                      
+                      {/* Redeem button for winners */}
+                      {isWinner && (
+                        <button
+                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 rounded-lg text-slate-900 text-xs font-semibold transition-colors flex items-center gap-1"
+                          onClick={() => {
+                            // For now, just show alert - redemption requires more work
+                            alert(`Redemption coming soon!\nYou have ${formatTokenAmount(holding.amount)} winning ${holding.type.toUpperCase()} shares.`);
+                          }}
+                        >
+                          <Coins size={12} />
+                          Redeem
+                        </button>
+                      )}
                     </div>
-                  </div>
-                  
-                  <div className="text-right">
-                    <span className={`font-mono font-bold ${
-                      isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-white'
-                    }`}>
-                      {formatTokenAmount(holding.amount)}
-                    </span>
-                    <span className="text-slate-500 text-xs block">shares</span>
                   </div>
                 </div>
               );
@@ -629,12 +697,19 @@ export default function Playground() {
                     onClick={() => navigate(`/market/${market.id}`)}
                   >
                     <h3 className="text-white font-medium flex-1 pr-4 group-hover:text-blue-400 transition-colors">{market.question}</h3>
-                    <span className={`px-2 py-0.5 rounded text-xs ${
-                      market.status === 'active' 
-                        ? 'bg-green-500/20 text-green-400' 
-                        : 'bg-yellow-500/20 text-yellow-400'
+                    <span className={`px-2 py-0.5 rounded text-xs flex items-center gap-1 ${
+                      market.status === 'resolved'
+                        ? market.outcome === 'yes'
+                          ? 'bg-green-500/20 text-green-400'
+                          : 'bg-red-500/20 text-red-400'
+                        : market.status === 'active' 
+                          ? 'bg-blue-500/20 text-blue-400' 
+                          : 'bg-yellow-500/20 text-yellow-400'
                     }`}>
-                      {market.status === 'pending' ? '⏳ pending' : market.status}
+                      {market.status === 'resolved' && <Trophy size={12} />}
+                      {market.status === 'pending' ? '⏳ pending' : 
+                       market.status === 'resolved' ? `${market.outcome?.toUpperCase()} wins` :
+                       market.status}
                     </span>
                   </div>
 
@@ -655,11 +730,11 @@ export default function Playground() {
                       </div>
                       <button
                         onClick={() => market.status === 'active' ? openBuyModal(market, 'yes') : navigate(`/market/${market.id}`)}
-                        disabled={!isConnected}
+                        disabled={!isConnected || market.status === 'resolved'}
                         className="w-full py-2 bg-green-500/20 hover:bg-green-500/30 border border-green-500/50 rounded-lg text-green-400 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                       >
                         <ShoppingCart size={14} />
-                        {market.status === 'active' ? 'Buy YES' : 'Place YES Order'}
+                        {market.status === 'active' ? 'Buy YES' : market.status === 'resolved' ? 'Resolved' : 'Place YES Order'}
                       </button>
                     </div>
 
@@ -678,14 +753,76 @@ export default function Playground() {
                       </div>
                       <button
                         onClick={() => market.status === 'active' ? openBuyModal(market, 'no') : navigate(`/market/${market.id}`)}
-                        disabled={!isConnected}
+                        disabled={!isConnected || market.status === 'resolved'}
                         className="w-full py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 rounded-lg text-red-400 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                       >
                         <ShoppingCart size={14} />
-                        {market.status === 'active' ? 'Buy NO' : 'Place NO Order'}
+                        {market.status === 'active' ? 'Buy NO' : market.status === 'resolved' ? 'Resolved' : 'Place NO Order'}
                       </button>
                     </div>
                   </div>
+
+                  {/* Resolve Market Section - Only for active markets */}
+                  {market.status === 'active' && (
+                    <div className="mb-4 p-3 bg-purple-500/10 border border-purple-500/30 rounded-lg">
+                      <div className="flex items-center gap-2 mb-2">
+                        <Gavel className="text-purple-400" size={16} />
+                        <span className="text-purple-400 font-medium text-sm">Resolve Market</span>
+                        <span className="text-xs text-slate-500">(Admin/Testing)</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={resolveOutcome.get(market.id) ?? ''}
+                          onChange={(e) => {
+                            const newMap = new Map(resolveOutcome);
+                            newMap.set(market.id, parseInt(e.target.value) as 0 | 1);
+                            setResolveOutcome(newMap);
+                          }}
+                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                        >
+                          <option value="">Select outcome...</option>
+                          <option value="1">YES wins</option>
+                          <option value="0">NO wins</option>
+                        </select>
+                        <button
+                          onClick={() => handleResolveMarket(market.id)}
+                          disabled={resolvingMarket === market.id || resolveOutcome.get(market.id) === undefined}
+                          className="px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-lg text-white text-sm font-medium transition-colors flex items-center gap-2"
+                        >
+                          {resolvingMarket === market.id ? (
+                            <>
+                              <Loader2 className="animate-spin" size={14} />
+                              Resolving...
+                            </>
+                          ) : (
+                            <>
+                              <Gavel size={14} />
+                              Resolve
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      {resolveError && resolvingMarket === null && (
+                        <p className="text-red-400 text-xs mt-2">{resolveError}</p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Resolved Status */}
+                  {market.status === 'resolved' && (
+                    <div className={`mb-4 p-3 rounded-lg border ${
+                      market.outcome === 'yes' 
+                        ? 'bg-green-500/10 border-green-500/30' 
+                        : 'bg-red-500/10 border-red-500/30'
+                    }`}>
+                      <div className="flex items-center gap-2">
+                        <Trophy className={market.outcome === 'yes' ? 'text-green-400' : 'text-red-400'} size={18} />
+                        <span className={`font-semibold ${market.outcome === 'yes' ? 'text-green-400' : 'text-red-400'}`}>
+                          Market Resolved: {market.outcome?.toUpperCase()} wins!
+                        </span>
+                      </div>
+                    </div>
+                  )}
                   
                   {/* Market Details */}
                   <div className="grid grid-cols-2 gap-2 text-xs mb-3">

@@ -16,9 +16,10 @@ This document outlines the development plan for a decentralized prediction marke
 | 2 | Order Book & Trading | ✅ Complete |
 | 3 | Frontend & Wallet | ✅ Complete |
 | 4 | Database & Persistence | ✅ Complete |
-| 5 | Market Resolution | 🔄 In Progress |
-| 6 | Secondary Trading | 📋 Planned |
-| 7 | Production & Security | 📋 Planned |
+| 5 | Covenant-Locked Orders | ✅ Complete |
+| 6 | Market Resolution | 🔄 In Progress |
+| 7 | Secondary Trading | 📋 Planned |
+| 8 | Production & Security | 📋 Planned |
 
 ---
 
@@ -37,11 +38,14 @@ This document outlines the development plan for a decentralized prediction marke
 ```
 bch-prediction-market/
 ├── contracts/                    # CashScript smart contracts
-│   └── ConditionalTokensMVP.cash
+│   ├── ConditionalTokensMVP.cash # Core prediction market
+│   ├── BuyOrder.cash             # Covenant-locked buy orders
+│   └── SellOrder.cash            # Covenant-locked sell orders
 ├── artifacts/                    # Compiled contract artifacts
 ├── src/
 │   ├── sdk/                      # TypeScript SDK
 │   │   ├── MarketFactory.ts      # Market creation/activation
+│   │   ├── OrderCovenant.ts      # Covenant order operations
 │   │   └── types.ts              # Interfaces
 │   ├── coordinator/              # Coordinator server
 │   │   └── server.ts
@@ -57,6 +61,7 @@ bch-prediction-market/
 ├── components/                   # React components
 ├── pages/                        # Next.js pages
 ├── scripts/                      # Utility scripts
+│   └── demo-covenant-orders.ts   # Covenant orders demo
 └── tests/                        # Test suites
 ```
 
@@ -174,9 +179,52 @@ Status: Deployed on Chipnet
 
 ---
 
-## Phase 5: Market Resolution 🔄 IN PROGRESS
+## Phase 5: Covenant-Locked Orders ✅ COMPLETE
 
-### 5.1 Oracle System
+### 5.1 Smart Contracts ✅
+
+**Completed:**
+- [x] `BuyOrder.cash` - Covenant for trustless limit buy orders
+- [x] `SellOrder.cash` - Covenant for trustless limit sell orders
+- [x] Partial fill support in both contracts
+- [x] Cancel function with maker signature verification
+- [x] Compiled and deployed on Chipnet
+
+### 5.2 SDK Integration ✅
+
+**Completed:**
+- [x] `OrderCovenant.ts` - SDK for covenant order operations
+- [x] `createBuyOrder()` - Lock BCH in buy covenant
+- [x] `createSellOrder()` - Lock tokens in sell covenant
+- [x] `fillBuyOrder()` - Fill buy order with tokens
+- [x] `fillSellOrder()` - Fill sell order with BCH
+- [x] `cancelOrder()` - Maker cancels and reclaims funds
+
+### 5.3 Database Schema ✅
+
+**Completed:**
+- [x] Extended orders collection with covenant fields
+- [x] `lockTxid`, `lockVout`, `covenantAddress`, `covenantType`
+- [x] Order status tracking for covenant lifecycle
+
+### 5.4 Testing ✅
+
+**Completed:**
+- [x] Demo script: `scripts/demo-covenant-orders.ts`
+- [x] Tested on Chipnet: Create, Fill, Cancel for both BuyOrder and SellOrder
+- [x] Token category byte order handling (display vs actual format)
+
+**Run demo:**
+```bash
+npm run demo:covenant          # Test fill flow (default)
+npm run demo:covenant -- --cancel   # Test cancel flow
+```
+
+---
+
+## Phase 6: Market Resolution 🔄 IN PROGRESS
+
+### 6.1 Oracle System
 
 **Status:** Not yet implemented
 
@@ -194,7 +242,7 @@ bytes32 marketId      // Market identifier
 datasig oracleSig     // Oracle's signature
 ```
 
-### 5.2 Resolution Flow
+### 6.2 Resolution Flow
 
 **Tasks:**
 - [ ] Add resolution endpoint to coordinator
@@ -202,7 +250,7 @@ datasig oracleSig     // Oracle's signature
 - [ ] Emit resolution events
 - [ ] Update market status in database
 
-### 5.3 Token Redemption
+### 6.3 Token Redemption
 
 **Tasks:**
 - [ ] Implement `redeem()` function in contract
@@ -212,9 +260,9 @@ datasig oracleSig     // Oracle's signature
 
 ---
 
-## Phase 6: Secondary Trading 📋 PLANNED
+## Phase 7: Secondary Trading 📋 PLANNED
 
-### 6.1 Post-Activation Trading
+### 7.1 Post-Activation Trading
 
 **Current State:** Market activation works, but secondary trading (after first trade) is not yet implemented.
 
@@ -224,7 +272,7 @@ datasig oracleSig     // Oracle's signature
 - [ ] Atomic swap settlement
 - [ ] Price discovery continuation
 
-### 6.2 Trade Settlement
+### 7.2 Trade Settlement
 
 **Tasks:**
 - [ ] On-chain trade execution
@@ -234,9 +282,9 @@ datasig oracleSig     // Oracle's signature
 
 ---
 
-## Phase 7: Production & Security 📋 PLANNED
+## Phase 8: Production & Security 📋 PLANNED
 
-### 7.1 Security Audit
+### 8.1 Security Audit
 
 **Tasks:**
 - [ ] Smart contract audit
@@ -244,7 +292,7 @@ datasig oracleSig     // Oracle's signature
 - [ ] Penetration testing
 - [ ] Bug bounty program
 
-### 7.2 Production Deployment
+### 8.2 Production Deployment
 
 **Tasks:**
 - [ ] Mainnet contract deployment
@@ -253,7 +301,7 @@ datasig oracleSig     // Oracle's signature
 - [ ] Monitoring and alerting
 - [ ] Backup and recovery procedures
 
-### 7.3 Documentation
+### 8.3 Documentation
 
 **Tasks:**
 - [ ] API documentation
@@ -424,6 +472,7 @@ const PRICE_SCALE = 100000000;    // 100,000,000 = $1.00
 | Dec 12, 2025 | MongoDB integration (replaced SQLite) |
 | Dec 12, 2025 | Last traded price tracking |
 | Dec 13, 2025 | Order persistence (survives restarts) |
+| Dec 13, 2025 | Covenant-locked orders (BuyOrder + SellOrder) tested on Chipnet |
 
 ---
 

@@ -28,6 +28,15 @@ export interface BookOrder extends Order {
   id: OrderId;
   /** Market this order belongs to */
   marketId: MarketId;
+  // Covenant-locked order fields
+  /** Transaction ID of the covenant lock */
+  lockTxid?: string;
+  /** Output index of the covenant UTXO */
+  lockVout?: number;
+  /** Covenant contract address */
+  covenantAddress?: string;
+  /** Type of covenant (buy or sell) */
+  covenantType?: 'buy' | 'sell';
 }
 
 /**
@@ -164,6 +173,13 @@ export interface SubmitOrderRequest {
   maker: string;
   /** Signature (hex) */
   signature: string;
+  // Covenant-locked order fields (required for active orders)
+  /** Transaction ID of the covenant lock */
+  lockTxid?: string;
+  /** Output index of the covenant UTXO */
+  lockVout?: number;
+  /** Covenant contract address */
+  covenantAddress?: string;
 }
 
 /**

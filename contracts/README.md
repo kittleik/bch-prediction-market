@@ -10,10 +10,14 @@ This directory contains CashScript smart contracts for the Bitcoin Cash predicti
 | Contract | Opcodes | Bytes | Purpose | Status |
 |----------|---------|-------|---------|--------|
 | `ConditionalTokensMVP.cash` | 141 | 217 | Core prediction market | ✅ In Use |
+| `BuyOrder.cash` | 120 | 175 | Covenant-locked buy orders | ✅ Tested |
+| `SellOrder.cash` | 120 | 175 | Covenant-locked sell orders | ✅ Tested |
+| `TradeSettlement.cash` | ~180 | ~280 | Atomic trade settlement | ✅ Reference |
 | `OracleDemo.cash` | 42 | 60 | Oracle signature pattern | ✅ Reference |
 | `SimpleToken.cash` | 130 | 194 | CashTokens demo | ✅ Reference |
 | `ConditionalTokens.cash` | 207 | 319 | Full version (over limit) | ⚠️ Reference |
-| `TradeSettlement.cash` | ~180 | ~280 | Secondary trading | 📋 Planned |
+
+**Demo:** Run `npm run demo:covenant` to test covenant-locked orders on chipnet.
 
 ---
 
@@ -122,6 +126,115 @@ Oracle resolves the market with signed outcome.
 - `resolved`: 0x00 = active, 0x01 = resolved
 - `outcome`: 0x00 = NO won, 0x01 = YES won
 - `resolutionBlock`: Block height when resolved
+
+---
+
+## Covenant-Locked Orders
+
+### BuyOrder.cash
+
+Locks BCH in a covenant that accepts tokens at a specified price. Enables trustless limit buy orders.
+
+```solidity
+contract BuyOrder(
+    bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
+    bytes32 tokenCategory,   // Required token category (YES or NO)
+    int pricePerToken,       // Price per token in satoshis
+    bytes20 makerTokenPkh    // Where to send tokens when filled
+)
+```
+
+**Functions:**
+
+#### `fill(int fillAmount)`
+Anyone can fill by providing tokens.
+
+**Inputs:**
+- Input 0: Covenant UTXO (locked BCH)
+- Input 1: Filler's tokens
+
+**Outputs (partial fill):**
+- Output 0: Covenant continues with remaining BCH
+- Output 1: Tokens to maker
+- Output 2: BCH to filler
+
+**Outputs (full fill):**
+- Output 0: Tokens to maker
+- Output 1: BCH to filler
+
+#### `cancel(pubkey makerPk, sig makerSig)`
+Only the maker can cancel and reclaim BCH.
+
+**Outputs:**
+- Output 0: BCH returned to maker
+
+---
+
+### SellOrder.cash
+
+Locks tokens in a covenant that accepts BCH at a specified price. Enables trustless limit sell orders.
+
+```solidity
+contract SellOrder(
+    bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
+    bytes32 tokenCategory,   // Token category being sold
+    int pricePerToken,       // Price per token in satoshis
+    bytes20 makerBchPkh      // Where to send BCH when filled
+)
+```
+
+**Functions:**
+
+#### `fill(int fillAmount)`
+Anyone can fill by providing BCH.
+
+**Inputs:**
+- Input 0: Covenant UTXO (locked tokens)
+- Input 1: Filler's BCH
+
+**Outputs (partial fill):**
+- Output 0: Covenant continues with remaining tokens
+- Output 1: BCH to maker
+- Output 2: Tokens to filler
+
+**Outputs (full fill):**
+- Output 0: BCH to maker
+- Output 1: Tokens to filler
+
+#### `cancel(pubkey makerPk, sig makerSig)`
+Only the maker can cancel and reclaim tokens.
+
+**Outputs:**
+- Output 0: Tokens returned to maker
+
+---
+
+### Covenant Order Flow
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  1. CREATE ORDER                                                 │
+│     - User locks BCH (buy) or tokens (sell) in covenant         │
+│     - Lock transaction creates covenant UTXO                     │
+│     - Order registered in orderbook with lockTxid               │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼ Match found
+┌─────────────────────────────────────────────────────────────────┐
+│  2. FILL ORDER                                                   │
+│     - Taker provides counterparty asset (tokens or BCH)         │
+│     - Fill transaction executes atomic swap                      │
+│     - Partial fills recreate covenant with remainder            │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼ OR
+┌─────────────────────────────────────────────────────────────────┐
+│  3. CANCEL ORDER (optional)                                      │
+│     - Maker signs cancel transaction                             │
+│     - Funds returned to maker                                    │
+│     - Order removed from orderbook                               │
+└─────────────────────────────────────────────────────────────────┘
+```
 
 ---
 
@@ -256,6 +369,8 @@ npm test -- --testPathPatterns=ConditionalTokens
 contracts/
 ├── README.md                  # This file
 ├── ConditionalTokensMVP.cash  # ✅ Production contract (141 opcodes)
+├── BuyOrder.cash              # ✅ Covenant buy orders (120 opcodes)
+├── SellOrder.cash             # ✅ Covenant sell orders (120 opcodes)
 ├── OracleDemo.cash            # Reference: oracle pattern
 ├── SimpleToken.cash           # Reference: CashTokens pattern
 ├── ConditionalTokens.cash     # Reference: full version (207 opcodes)
@@ -263,11 +378,17 @@ contracts/
 
 artifacts/
 ├── ConditionalTokensMVP.json  # Compiled artifact
+├── BuyOrder.json              # Compiled BuyOrder
+├── SellOrder.json             # Compiled SellOrder
 └── ...
 
 src/sdk/
 ├── MarketFactory.ts           # SDK for market operations
+├── OrderCovenant.ts           # SDK for covenant order operations
 └── types.ts                   # TypeScript interfaces
+
+scripts/
+└── demo-covenant-orders.ts    # Demo: test covenant orders on chipnet
 ```
 
 ---

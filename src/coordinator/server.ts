@@ -34,7 +34,11 @@ import {
   ActivationOrder,
   OrderTokenType,
   MintingNftUtxo,
+  MarketOutcome,
 } from '../sdk/types.js';
+import { Contract } from 'cashscript';
+import ConditionalTokensArtifact from '../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
+import { resolveMarket as dbResolveMarket } from '../db/index.js';
 
 /**
  * Convert a regular BCH address to a token-aware address
@@ -280,6 +284,15 @@ app.post('/markets', async (c) => {
  * - Minting NFTs (retained by coordinator)
  * - Contract with BCH collateral
  * - Token distribution to users
+ * 
+ * MODES:
+ * 1. Legacy (coordinator-funded): Uses alice/bob wallets for BCH
+ * 2. Covenant-locked (trustless): Uses locked BCH from user covenants
+ * 
+ * For covenant mode, orders must include:
+ * - lockTxid: Transaction ID of the BuyOrder covenant lock
+ * - lockVout: Output index of the covenant UTXO
+ * - covenantAddress: Address of the BuyOrder covenant
  */
 app.post('/markets/:id/activate', async (c) => {
   try {
@@ -309,15 +322,36 @@ app.post('/markets/:id/activate', async (c) => {
             tokenAddress: 'string (token address)',
             amount: 'number (token amount)',
             bchAmount: 'number (satoshis)',
+            // Optional covenant fields for trustless mode
+            lockTxid: 'string? (covenant lock txid)',
+            lockVout: 'number? (covenant UTXO index)',
+            covenantAddress: 'string? (covenant address)',
           },
           noOrder: {
             walletAddress: 'string (BCH address)', 
             tokenAddress: 'string (token address)',
             amount: 'number (token amount)',
             bchAmount: 'number (satoshis)',
+            // Optional covenant fields for trustless mode
+            lockTxid: 'string? (covenant lock txid)',
+            lockVout: 'number? (covenant UTXO index)',
+            covenantAddress: 'string? (covenant address)',
           },
         },
       }, 400);
+    }
+    
+    // Check if this is a covenant-locked activation
+    const yesCovenant = yesOrder.lockTxid && yesOrder.covenantAddress;
+    const noCovenant = noOrder.lockTxid && noOrder.covenantAddress;
+    
+    if (yesCovenant && noCovenant) {
+      console.log(`\n[Coordinator] 🔒 Covenant-locked activation for market ${id}`);
+      console.log(`  YES covenant: ${yesOrder.lockTxid}:${yesOrder.lockVout}`);
+      console.log(`  NO covenant: ${noOrder.lockTxid}:${noOrder.lockVout}`);
+      // TODO: Implement trustless activation using covenant-locked BCH
+      // For now, fall through to legacy mode
+      console.log(`  ⚠️ Trustless activation not yet implemented, using legacy mode`);
     }
     
     // Get pending market object
@@ -578,6 +612,282 @@ app.post('/markets/:id/mint', async (c) => {
 });
 
 /**
+ * Resolve a market with oracle signature
+ * 
+ * Uses the oracle wallet to sign the resolution message and submit
+ * the transaction to the smart contract.
+ * 
+ * Body: { outcome: 0 | 1 }  // 0 = NO wins, 1 = YES wins
+ */
+app.post('/markets/:id/resolve', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { outcome } = body;
+    
+    // Validate outcome
+    if (outcome !== 0 && outcome !== 1) {
+      return c.json({ 
+        error: 'Invalid outcome',
+        message: 'outcome must be 0 (NO wins) or 1 (YES wins)',
+      }, 400);
+    }
+    
+    const storedMarket = marketRegistry.get(id);
+    if (!storedMarket) {
+      return c.json({ error: 'Market not found' }, 404);
+    }
+    
+    if (storedMarket.status === 'pending') {
+      return c.json({ 
+        error: 'Market not active',
+        message: 'Market must be activated before resolution',
+      }, 400);
+    }
+    
+    if (storedMarket.outcome !== undefined) {
+      return c.json({ 
+        error: 'Market already resolved',
+        outcome: storedMarket.outcome === 'yes' ? 1 : 0,
+        message: `Market was resolved with outcome: ${storedMarket.outcome?.toUpperCase()}`,
+      }, 400);
+    }
+    
+    // Validate required market data
+    if (!storedMarket.yesCategory || !storedMarket.noCategory || !storedMarket.contractAddress) {
+      return c.json({ 
+        error: 'Market data incomplete',
+        message: 'Market is missing category or contract address data',
+      }, 500);
+    }
+    
+    console.log(`\n[Coordinator] Resolving market ${id}...`);
+    console.log(`Outcome: ${outcome === 1 ? 'YES wins' : 'NO wins'}`);
+    
+    // Reconstruct the contract instance
+    const yesCategoryBytes = hexToBin(storedMarket.yesCategory);
+    const noCategoryBytes = hexToBin(storedMarket.noCategory);
+    
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock)],
+      { provider },
+    );
+    
+    // Get current block height
+    const currentBlock = await provider.getBlockHeight();
+    console.log(`Current block: ${currentBlock}`);
+    console.log(`Min resolution block: ${storedMarket.minResolutionBlock}`);
+    
+    // Use current block for resolution (must be >= minResolutionBlock)
+    const resolutionBlock = Math.max(currentBlock, storedMarket.minResolutionBlock);
+    
+    // Create ActiveMarket object for the SDK
+    const activeMarket: ActiveMarket = {
+      id: storedMarket.id,
+      question: storedMarket.question,
+      oraclePk: oracle.publicKey,
+      minResolutionBlock: storedMarket.minResolutionBlock,
+      status: MarketActivationStatus.Active,
+      yesCategory: {
+        categoryId: yesCategoryBytes,
+        categoryHex: storedMarket.yesCategory,
+        genesisTxid: storedMarket.yesCategoryTxid!,
+      },
+      noCategory: {
+        categoryId: noCategoryBytes,
+        categoryHex: storedMarket.noCategory,
+        genesisTxid: storedMarket.noCategoryTxid!,
+      },
+      contract,
+      address: contract.address,
+      tokenAddress: contract.tokenAddress,
+      createdAt: new Date(storedMarket.createdAt),
+      activatedAt: storedMarket.activatedAt ? new Date(storedMarket.activatedAt) : new Date(),
+      genesisTxid: storedMarket.genesisTxid!,
+      yesMintingNftUtxo: storedMarket.yesMintingNftUtxo!,
+      noMintingNftUtxo: storedMarket.noMintingNftUtxo!,
+      yesMintedSupply: BigInt(storedMarket.yesMintedSupply || '0'),
+      noMintedSupply: BigInt(storedMarket.noMintedSupply || '0'),
+    };
+    
+    // Call the SDK to resolve the market
+    const txid = await factory.resolveMarket(
+      activeMarket,
+      oracle,
+      resolutionBlock,
+      outcome as MarketOutcome,
+    );
+    
+    // Update stored market
+    storedMarket.outcome = outcome === 1 ? 'yes' : 'no';
+    
+    // Update database
+    try {
+      await dbResolveMarket(id, outcome, txid);
+    } catch (dbError) {
+      console.warn(`[Coordinator] DB update failed (non-critical):`, dbError);
+    }
+    
+    console.log(`[Coordinator] Market resolved: ${id}`);
+    console.log(`Outcome: ${outcome === 1 ? 'YES' : 'NO'} wins`);
+    console.log(`TX: ${txid}`);
+    
+    return c.json({
+      success: true,
+      marketId: id,
+      outcome,
+      outcomeLabel: outcome === 1 ? 'YES wins' : 'NO wins',
+      txid,
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${txid}`,
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Resolution failed:', error);
+    return c.json({ 
+      error: 'Market resolution failed',
+      message: error.message,
+    }, 500);
+  }
+});
+
+/**
+ * Redeem winning tokens for BCH after market resolution
+ * 
+ * Body: { 
+ *   userAddress: string,      // User's BCH address for payout
+ *   tokenUtxoTxid: string,    // TXID of the user's token UTXO
+ *   tokenUtxoVout: number,    // Vout of the user's token UTXO
+ *   amount: string            // Amount of tokens to redeem
+ * }
+ */
+app.post('/markets/:id/redeem', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { userAddress, tokenUtxoTxid, tokenUtxoVout, amount } = body;
+    
+    // Validate inputs
+    if (!userAddress || !tokenUtxoTxid || tokenUtxoVout === undefined || !amount) {
+      return c.json({ 
+        error: 'Missing required fields',
+        required: ['userAddress', 'tokenUtxoTxid', 'tokenUtxoVout', 'amount'],
+      }, 400);
+    }
+    
+    const storedMarket = marketRegistry.get(id);
+    if (!storedMarket) {
+      return c.json({ error: 'Market not found' }, 404);
+    }
+    
+    if (storedMarket.outcome === undefined) {
+      return c.json({ 
+        error: 'Market not resolved',
+        message: 'Market must be resolved before redemption',
+      }, 400);
+    }
+    
+    console.log(`\n[Coordinator] Processing redemption for market ${id}...`);
+    console.log(`User: ${userAddress}`);
+    console.log(`Token UTXO: ${tokenUtxoTxid}:${tokenUtxoVout}`);
+    console.log(`Amount: ${amount}`);
+    
+    // Reconstruct the contract instance
+    const yesCategoryBytes = hexToBin(storedMarket.yesCategory!);
+    const noCategoryBytes = hexToBin(storedMarket.noCategory!);
+    
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock)],
+      { provider },
+    );
+    
+    // Create ActiveMarket object
+    const activeMarket: ActiveMarket = {
+      id: storedMarket.id,
+      question: storedMarket.question,
+      oraclePk: oracle.publicKey,
+      minResolutionBlock: storedMarket.minResolutionBlock,
+      status: MarketActivationStatus.Active,
+      yesCategory: {
+        categoryId: yesCategoryBytes,
+        categoryHex: storedMarket.yesCategory!,
+        genesisTxid: storedMarket.yesCategoryTxid!,
+      },
+      noCategory: {
+        categoryId: noCategoryBytes,
+        categoryHex: storedMarket.noCategory!,
+        genesisTxid: storedMarket.noCategoryTxid!,
+      },
+      contract,
+      address: contract.address,
+      tokenAddress: contract.tokenAddress,
+      createdAt: new Date(storedMarket.createdAt),
+      activatedAt: storedMarket.activatedAt ? new Date(storedMarket.activatedAt) : new Date(),
+      genesisTxid: storedMarket.genesisTxid!,
+      yesMintingNftUtxo: storedMarket.yesMintingNftUtxo!,
+      noMintingNftUtxo: storedMarket.noMintingNftUtxo!,
+      yesMintedSupply: BigInt(storedMarket.yesMintedSupply || '0'),
+      noMintedSupply: BigInt(storedMarket.noMintedSupply || '0'),
+    };
+    
+    // Get the token UTXO details
+    // Note: In production, the user would provide a signed transaction
+    // For demo, we use alice/bob wallets based on winning token type
+    const winningOutcome = storedMarket.outcome;
+    const winningWallet = winningOutcome === 'yes' ? alice : bob;
+    
+    // Get user's token UTXOs
+    const userTokens = await provider.getUtxos(toTokenAddress(userAddress));
+    const winningCategory = winningOutcome === 'yes' 
+      ? storedMarket.yesCategoryTxid 
+      : storedMarket.noCategoryTxid;
+    
+    const tokenUtxo = userTokens.find(u => 
+      u.txid === tokenUtxoTxid && 
+      u.vout === tokenUtxoVout &&
+      u.token?.category === winningCategory
+    );
+    
+    if (!tokenUtxo) {
+      return c.json({ 
+        error: 'Token UTXO not found',
+        message: 'Could not find the specified token UTXO, or it does not contain winning tokens',
+        expectedCategory: winningCategory,
+      }, 400);
+    }
+    
+    // Call the SDK to redeem tokens
+    const result = await factory.redeemTokens(
+      activeMarket,
+      tokenUtxo,
+      BigInt(amount),
+      winningWallet,  // For demo, use alice/bob - in production, user would sign
+      userAddress,
+    );
+    
+    console.log(`[Coordinator] Redemption successful!`);
+    console.log(`TX: ${result.txid}`);
+    console.log(`BCH received: ${result.bchReceived} sats`);
+    
+    return c.json({
+      success: true,
+      marketId: id,
+      txid: result.txid,
+      bchReceived: result.bchReceived.toString(),
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${result.txid}`,
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Redemption failed:', error);
+    return c.json({ 
+      error: 'Token redemption failed',
+      message: error.message,
+    }, 500);
+  }
+});
+
+/**
  * Transfer existing tokens (for active markets only)
  * 
  * This transfers tokens that coordinator already holds.
@@ -832,6 +1142,8 @@ console.log('  GET  /markets             - List all markets');
 console.log('  POST /markets             - Register new market (off-chain)');
 console.log('  GET  /markets/:id         - Get market details');
 console.log('  POST /markets/:id/activate - Activate market (first trade)');
+console.log('  POST /markets/:id/resolve  - Resolve market (oracle)');
+console.log('  POST /markets/:id/redeem   - Redeem winning tokens');
 console.log('  POST /markets/:id/mint     - Mint additional tokens');
 console.log('  POST /markets/:id/transfer - Transfer existing tokens');
 console.log('  GET  /markets/:id/supply   - Get coordinator token supply');

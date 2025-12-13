@@ -23,6 +23,10 @@ export interface Market {
   last_no_price: number | null;
   created_at: number;
   activated_at: number | null;
+  // Resolution fields
+  outcome: 0 | 1 | null;           // 0=NO wins, 1=YES wins, null=not resolved
+  resolved_at: number | null;       // Resolution timestamp
+  resolution_txid: string | null;   // Resolution transaction
 }
 
 export interface Trade {
@@ -49,9 +53,14 @@ export interface Order {
   signature: string;
   nonce: string;
   expiry: number;
-  status: 'open' | 'filled' | 'partial' | 'cancelled';
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking';
   filled_amount: string;
   created_at: number;
+  // Covenant-locked order fields
+  lock_txid: string | null;      // Transaction ID of the lock transaction
+  lock_vout: number | null;      // Output index of the covenant UTXO
+  covenant_address: string | null; // Covenant contract address
+  covenant_type: 'buy' | 'sell' | null; // Type of covenant contract
 }
 
 // Internal MongoDB document types
@@ -66,6 +75,10 @@ interface MarketDoc {
   lastNoPrice: number | null;
   createdAt: number;
   activatedAt: number | null;
+  // Resolution fields
+  outcome: 0 | 1 | null;
+  resolvedAt: number | null;
+  resolutionTxid: string | null;
 }
 
 interface TradeDoc {
@@ -92,9 +105,14 @@ interface OrderDoc {
   signature: string;
   nonce: string;
   expiry: number;
-  status: 'open' | 'filled' | 'partial' | 'cancelled';
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking';
   filledAmount: string;
   createdAt: number;
+  // Covenant-locked order fields
+  lockTxid: string | null;
+  lockVout: number | null;
+  covenantAddress: string | null;
+  covenantType: 'buy' | 'sell' | null;
 }
 
 // Convert MongoDB document to Market interface
@@ -110,6 +128,9 @@ function docToMarket(doc: MarketDoc): Market {
     last_no_price: doc.lastNoPrice,
     created_at: doc.createdAt,
     activated_at: doc.activatedAt,
+    outcome: doc.outcome ?? null,
+    resolved_at: doc.resolvedAt ?? null,
+    resolution_txid: doc.resolutionTxid ?? null,
   };
 }
 
@@ -145,6 +166,11 @@ function docToOrder(doc: OrderDoc): Order {
     status: doc.status,
     filled_amount: doc.filledAmount,
     created_at: doc.createdAt,
+    // Covenant fields
+    lock_txid: doc.lockTxid ?? null,
+    lock_vout: doc.lockVout ?? null,
+    covenant_address: doc.covenantAddress ?? null,
+    covenant_type: doc.covenantType ?? null,
   };
 }
 
@@ -200,6 +226,9 @@ export async function createMarket(id: string, question: string): Promise<Market
     lastNoPrice: null,
     createdAt: now,
     activatedAt: null,
+    outcome: null,
+    resolvedAt: null,
+    resolutionTxid: null,
   };
   
   await marketsCollection.insertOne(doc);
@@ -271,6 +300,31 @@ export async function updatePrices(id: string, yesPrice: number, noPrice: number
   console.log(`[DB] Updated prices for ${id}: YES=$${yesPrice.toFixed(2)}, NO=$${noPrice.toFixed(2)}`);
 }
 
+export async function resolveMarket(
+  id: string,
+  outcome: 0 | 1,
+  resolutionTxid: string
+): Promise<Market | null> {
+  await ensureDb();
+  
+  const now = Date.now();
+  await marketsCollection.updateOne(
+    { _id: id },
+    {
+      $set: {
+        status: 'resolved',
+        outcome,
+        resolvedAt: now,
+        resolutionTxid,
+      },
+    }
+  );
+  
+  const outcomeLabel = outcome === 1 ? 'YES' : 'NO';
+  console.log(`[DB] Resolved market: ${id} → ${outcomeLabel} wins (tx: ${resolutionTxid})`);
+  return getMarket(id);
+}
+
 export async function recordTrade(
   marketId: string,
   side: 'yes' | 'no',
@@ -338,10 +392,17 @@ export async function createOrder(order: {
   signature: string;
   nonce: string;
   expiry: number;
+  // Covenant fields (optional for backward compatibility)
+  lockTxid?: string;
+  lockVout?: number;
+  covenantAddress?: string;
+  covenantType?: 'buy' | 'sell';
 }): Promise<Order> {
   await ensureDb();
   
   const now = Date.now();
+  const hasCovenant = !!order.lockTxid;
+  
   const doc: OrderDoc = {
     _id: order.id,
     marketId: order.marketId,
@@ -354,13 +415,19 @@ export async function createOrder(order: {
     signature: order.signature,
     nonce: order.nonce,
     expiry: order.expiry,
-    status: 'open',
+    status: hasCovenant ? 'open' : 'locking',  // 'locking' if no covenant yet
     filledAmount: '0',
     createdAt: now,
+    // Covenant fields
+    lockTxid: order.lockTxid ?? null,
+    lockVout: order.lockVout ?? null,
+    covenantAddress: order.covenantAddress ?? null,
+    covenantType: order.covenantType ?? null,
   };
   
   await ordersCollection.insertOne(doc);
-  console.log(`[DB] Created order: ${order.id} (${order.tokenType.toUpperCase()} ${order.side.toUpperCase()})`);
+  const covenantInfo = hasCovenant ? ` [covenant: ${order.lockTxid}:${order.lockVout}]` : ' [pending lock]';
+  console.log(`[DB] Created order: ${order.id} (${order.tokenType.toUpperCase()} ${order.side.toUpperCase()})${covenantInfo}`);
   return docToOrder(doc);
 }
 
@@ -409,7 +476,7 @@ export async function getOrdersByMaker(maker: string, status?: 'open' | 'filled'
 
 export async function updateOrderStatus(
   id: string, 
-  status: 'open' | 'filled' | 'partial' | 'cancelled',
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking',
   filledAmount?: string
 ): Promise<Order | null> {
   await ensureDb();
@@ -426,6 +493,71 @@ export async function updateOrderStatus(
   
   console.log(`[DB] Updated order ${id}: status=${status}${filledAmount ? `, filled=${filledAmount}` : ''}`);
   return getOrder(id);
+}
+
+/**
+ * Update order with covenant lock details
+ * Called after the user has locked funds in a covenant
+ */
+export async function updateOrderCovenant(
+  id: string,
+  lockTxid: string,
+  lockVout: number,
+  covenantAddress: string,
+  covenantType: 'buy' | 'sell'
+): Promise<Order | null> {
+  await ensureDb();
+  
+  await ordersCollection.updateOne(
+    { _id: id },
+    {
+      $set: {
+        status: 'open',  // Order becomes active once covenant is locked
+        lockTxid,
+        lockVout,
+        covenantAddress,
+        covenantType,
+      },
+    }
+  );
+  
+  console.log(`[DB] Updated order ${id} with covenant: ${lockTxid}:${lockVout} (${covenantType})`);
+  return getOrder(id);
+}
+
+/**
+ * Get orders that have locked covenants (ready to fill)
+ */
+export async function getLockedOrders(marketId: string): Promise<Order[]> {
+  await ensureDb();
+  
+  const docs = await ordersCollection
+    .find({
+      marketId,
+      status: 'open',
+      lockTxid: { $ne: null },
+    })
+    .sort({ createdAt: 1 })
+    .toArray() as OrderDoc[];
+  
+  return docs.map(docToOrder);
+}
+
+/**
+ * Get orders that are pending covenant lock
+ */
+export async function getPendingLockOrders(marketId: string): Promise<Order[]> {
+  await ensureDb();
+  
+  const docs = await ordersCollection
+    .find({
+      marketId,
+      status: 'locking',
+    })
+    .sort({ createdAt: 1 })
+    .toArray() as OrderDoc[];
+  
+  return docs.map(docToOrder);
 }
 
 export async function deleteOrder(id: string): Promise<boolean> {

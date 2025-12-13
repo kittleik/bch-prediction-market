@@ -861,6 +861,21 @@ const TradeForm: React.FC<TradeFormProps> = ({
           </div>
         )}
 
+        {/* Limit Order Info - Covenant Locking Coming Soon */}
+        {orderType === 'limit' && (
+          <div className="mb-3 p-3 bg-blue-500/10 border border-blue-500/30 rounded-lg">
+            <div className="flex items-start gap-2">
+              <Info size={14} className="text-blue-400 mt-0.5 flex-shrink-0" />
+              <div className="text-xs text-blue-300">
+                <p className="font-medium">Limit Order</p>
+                <p className="text-blue-400/80 mt-1">
+                  Your order will be submitted to the order book and filled when a match is found.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Action Button */}
         <div className="mt-auto">
           <Button 
