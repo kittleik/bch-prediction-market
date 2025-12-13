@@ -11,7 +11,7 @@
  */
 
 import { serve } from '@hono/node-server';
-import { app, orderBookManager } from '../src/orderbook/server.js';
+import { app, orderBookManager, loadPendingOrdersFromDb } from '../src/orderbook/server.js';
 import { OrderSide, OrderTokenType } from '../src/sdk/types.js';
 
 // =============================================================================
@@ -59,7 +59,13 @@ const server = serve({
   port: PORT,
 });
 
-console.log(`🚀 Server running at http://localhost:${PORT}`);
+// Load pending orders from MongoDB
+loadPendingOrdersFromDb().then(() => {
+  console.log(`🚀 Server running at http://localhost:${PORT}`);
+}).catch(err => {
+  console.error('Failed to load pending orders:', err);
+  console.log(`🚀 Server running at http://localhost:${PORT}`);
+});
 console.log(`
 REST API Endpoints:
   GET  /health                     - Health check

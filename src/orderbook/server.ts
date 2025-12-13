@@ -221,9 +221,9 @@ app.post('/markets', async (c) => {
       });
       
       // Create market in database if it doesn't exist
-      const existingMarket = db.getMarket(body.marketId);
+      const existingMarket = await db.getMarket(body.marketId);
       if (!existingMarket) {
-        db.createMarket(body.marketId, body.question || 'Unknown question');
+        await db.createMarket(body.marketId, body.question || 'Unknown question');
       }
       
       return c.json({
@@ -345,11 +345,11 @@ app.get('/markets/:id', (c) => {
 /**
  * GET /markets/:id/price - Get last traded prices for a market
  */
-app.get('/markets/:id/price', (c) => {
+app.get('/markets/:id/price', async (c) => {
   const marketId = c.req.param('id');
   
   // Get market from database
-  const market = db.getMarket(marketId);
+  const market = await db.getMarket(marketId);
   
   if (!market) {
     // Check if market is pending in memory
@@ -385,11 +385,11 @@ app.get('/markets/:id/price', (c) => {
 /**
  * GET /markets/:id/trades - Get recent trades for a market
  */
-app.get('/markets/:id/trades', (c) => {
+app.get('/markets/:id/trades', async (c) => {
   const marketId = c.req.param('id');
   const limit = parseInt(c.req.query('limit') ?? '50');
   
-  const trades = db.getRecentTrades(marketId, limit);
+  const trades = await db.getRecentTrades(marketId, limit);
   
   return c.json({
     marketId,
@@ -619,13 +619,28 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     createdAt: new Date(),
   };
   
-  // Add to pending orders
+  // Add to pending orders (in-memory)
   if (body.tokenType === OrderTokenType.YES) {
     pending.yesOrders.push(bookOrder);
   } else {
     pending.noOrders.push(bookOrder);
   }
   pendingMarketOrders.set(body.marketId, pending);
+  
+  // Persist order to MongoDB
+  await db.createOrder({
+    id: orderId,
+    marketId: body.marketId,
+    side: body.side === OrderSide.Buy ? 'buy' : 'sell',
+    tokenType: body.tokenType === OrderTokenType.YES ? 'yes' : 'no',
+    amount: body.amount,
+    price: body.price,
+    maker: body.maker,
+    makerPk: body.makerPk,
+    signature: body.signature,
+    nonce: body.nonce,
+    expiry: body.expiry,
+  });
   
   console.log(`[OrderBook] Added ${body.tokenType} order for pending market. YES: ${pending.yesOrders.length}, NO: ${pending.noOrders.length}`);
   
@@ -649,10 +664,14 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
           );
           
           if (activationResult.success) {
-            // Remove matched orders from pending
+            // Remove matched orders from pending (in-memory)
             pending.yesOrders = pending.yesOrders.filter(o => o.id !== yesOrder.id);
             pending.noOrders = pending.noOrders.filter(o => o.id !== noOrder.id);
             pendingMarketOrders.set(body.marketId, pending);
+            
+            // Mark orders as filled in MongoDB
+            await db.updateOrderStatus(yesOrder.id, 'filled', yesOrder.amount.toString());
+            await db.updateOrderStatus(noOrder.id, 'filled', noOrder.amount.toString());
             
             return c.json({
               orderId,
@@ -763,7 +782,7 @@ async function triggerMarketActivation(
       );
       
       // Update database: activate market and record initial trades
-      db.activateMarket(
+      await db.activateMarket(
         marketId,
         result.market.yesCategory,
         result.market.noCategory,
@@ -773,7 +792,7 @@ async function triggerMarketActivation(
       );
       
       // Record the initial trades
-      db.recordTrade(
+      await db.recordTrade(
         marketId,
         'yes',
         yesPriceUsd,
@@ -782,7 +801,7 @@ async function triggerMarketActivation(
         undefined,  // No taker for activation trade
         result.transactions?.genesis,
       );
-      db.recordTrade(
+      await db.recordTrade(
         marketId,
         'no',
         noPriceUsd,
@@ -870,12 +889,16 @@ app.delete('/orders/:id', async (c) => {
       const yesIndex = pending.yesOrders.findIndex(o => o.id === orderId);
       if (yesIndex >= 0) {
         pending.yesOrders.splice(yesIndex, 1);
+        // Update MongoDB
+        await db.updateOrderStatus(orderId, 'cancelled');
         return c.json({ success: true, orderId, status: OrderStatus.Cancelled });
       }
       
       const noIndex = pending.noOrders.findIndex(o => o.id === orderId);
       if (noIndex >= 0) {
         pending.noOrders.splice(noIndex, 1);
+        // Update MongoDB
+        await db.updateOrderStatus(orderId, 'cancelled');
         return c.json({ success: true, orderId, status: OrderStatus.Cancelled });
       }
     }
@@ -886,6 +909,8 @@ app.delete('/orders/:id', async (c) => {
     const order = orderBookManager.cancelOrder(marketId, orderId);
     if (order) {
       broadcastOrderBookUpdate(marketId, order.tokenType);
+      // Update MongoDB
+      await db.updateOrderStatus(orderId, 'cancelled');
       
       return c.json({
         success: true,
@@ -1141,15 +1166,91 @@ function broadcastToSubscribers(channel: string, message: any): void {
 }
 
 // =============================================================================
+// Load Orders from Database
+// =============================================================================
+
+/**
+ * Load pending orders from MongoDB on server startup
+ */
+async function loadPendingOrdersFromDb(): Promise<void> {
+  try {
+    console.log('[OrderBook] Loading pending orders from MongoDB...');
+    
+    const allOrders = await db.getAllPendingOrders();
+    let totalOrders = 0;
+    
+    for (const [marketId, orders] of allOrders) {
+      // Ensure market is registered
+      if (!marketStatus.has(marketId)) {
+        marketStatus.set(marketId, 'pending');
+      }
+      
+      // Convert DB orders to BookOrders and add to in-memory map
+      const pending = pendingMarketOrders.get(marketId) || { yesOrders: [], noOrders: [] };
+      
+      for (const order of orders.yesOrders) {
+        const bookOrder: BookOrder = {
+          id: order.id,
+          marketId: order.market_id,
+          maker: order.maker,
+          makerPk: hexToBin(order.maker_pk),
+          side: order.side === 'buy' ? OrderSide.Buy : OrderSide.Sell,
+          tokenCategory: '',
+          tokenType: OrderTokenType.YES,
+          amount: BigInt(order.amount),
+          price: BigInt(order.price),
+          nonce: BigInt(order.nonce),
+          expiry: order.expiry,
+          signature: hexToBin(order.signature),
+          status: OrderStatus.Open,
+          filledAmount: BigInt(order.filled_amount),
+          createdAt: new Date(order.created_at),
+        };
+        pending.yesOrders.push(bookOrder);
+        totalOrders++;
+      }
+      
+      for (const order of orders.noOrders) {
+        const bookOrder: BookOrder = {
+          id: order.id,
+          marketId: order.market_id,
+          maker: order.maker,
+          makerPk: hexToBin(order.maker_pk),
+          side: order.side === 'buy' ? OrderSide.Buy : OrderSide.Sell,
+          tokenCategory: '',
+          tokenType: OrderTokenType.NO,
+          amount: BigInt(order.amount),
+          price: BigInt(order.price),
+          nonce: BigInt(order.nonce),
+          expiry: order.expiry,
+          signature: hexToBin(order.signature),
+          status: OrderStatus.Open,
+          filledAmount: BigInt(order.filled_amount),
+          createdAt: new Date(order.created_at),
+        };
+        pending.noOrders.push(bookOrder);
+        totalOrders++;
+      }
+      
+      pendingMarketOrders.set(marketId, pending);
+    }
+    
+    console.log(`[OrderBook] Loaded ${totalOrders} pending orders for ${allOrders.size} markets from MongoDB`);
+  } catch (error) {
+    console.error('[OrderBook] Failed to load pending orders from MongoDB:', error);
+  }
+}
+
+// =============================================================================
 // Export
 // =============================================================================
 
-export { app, orderBookManager, pendingMatches, marketStatus, pendingMarketOrders };
+export { app, orderBookManager, pendingMatches, marketStatus, pendingMarketOrders, loadPendingOrdersFromDb };
 
 /**
  * Start the server
  */
-export function startServer(port: number = 3000): void {
+export async function startServer(port: number = 3000): Promise<void> {
   console.log(`
 ╔═══════════════════════════════════════════════════════════════════╗
 ║  BCH Prediction Market - Order Book Server (On-the-Fly Minting)   ║
@@ -1157,6 +1258,9 @@ export function startServer(port: number = 3000): void {
 
 Starting server on port ${port}...
   `);
+  
+  // Load pending orders from MongoDB
+  await loadPendingOrdersFromDb();
   
   orderBookManager.setEventHandlers({
     onOrderAdded: (order) => {

@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 12, 2025  
+**Last Updated:** December 13, 2025 (Order persistence)  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)
 
@@ -66,7 +66,7 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 |---------|------|---------|--------|
 | **Coordinator** | 3002 | Market registration, activation, wallet management | ✅ Working |
 | **Order Book** | 3003 | Order matching, price discovery, trade execution | ✅ Working |
-| **SQLite DB** | - | Market/trade persistence, price history | ✅ Working |
+| **MongoDB** | 27027 | Market/trade persistence, price history | ✅ Working |
 
 ### Frontend
 
@@ -112,38 +112,62 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 
 ## Database Schema
 
-**Location:** `data/prediction-market.db`
+**Database:** MongoDB at `mongodb://10.0.0.114:27027/bchpredict`
 
-### Markets Table
-```sql
-CREATE TABLE markets (
-  id TEXT PRIMARY KEY,
-  question TEXT NOT NULL,
-  status TEXT DEFAULT 'pending',  -- 'pending', 'active', 'resolved'
-  yes_category TEXT,
-  no_category TEXT,
-  contract_address TEXT,
-  last_yes_price REAL,
-  last_no_price REAL,
-  created_at INTEGER,
-  activated_at INTEGER
-);
+### Markets Collection
+```javascript
+{
+  _id: "market_xxx",           // Market ID as primary key
+  question: string,
+  status: "pending" | "active" | "resolved",
+  yesCategory: string | null,
+  noCategory: string | null,
+  contractAddress: string | null,
+  lastYesPrice: number | null,
+  lastNoPrice: number | null,
+  createdAt: number,           // Unix timestamp
+  activatedAt: number | null
+}
 ```
 
-### Trades Table
-```sql
-CREATE TABLE trades (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  market_id TEXT NOT NULL,
-  side TEXT NOT NULL,        -- 'yes' or 'no'
-  price REAL NOT NULL,       -- 0.00-1.00
-  amount INTEGER NOT NULL,
-  maker TEXT NOT NULL,
-  taker TEXT,
-  tx_hash TEXT,
-  created_at INTEGER
-);
+### Trades Collection
+```javascript
+{
+  _id: ObjectId,
+  marketId: string,
+  side: "yes" | "no",
+  price: number,               // 0.00-1.00
+  amount: number,
+  maker: string,
+  taker: string | null,
+  txHash: string | null,
+  createdAt: number            // Unix timestamp
+}
+// Indexes: marketId, createdAt
 ```
+
+### Orders Collection
+```javascript
+{
+  _id: string,                 // Order ID (e.g., "pending_1234567890_abc123")
+  marketId: string,
+  side: "buy" | "sell",
+  tokenType: "yes" | "no",
+  amount: string,              // BigInt as string (raw units, TOKEN_SCALE=100,000)
+  price: string,               // BigInt as string (raw units, PRICE_SCALE=100,000,000)
+  maker: string,               // Maker address
+  makerPk: string,             // Maker public key
+  signature: string,           // Order signature
+  nonce: string,               // Order nonce
+  expiry: number,              // Expiry timestamp
+  status: "open" | "filled" | "partial" | "cancelled",
+  filledAmount: string,        // Amount filled so far
+  createdAt: number            // Unix timestamp
+}
+// Indexes: marketId, maker, status, createdAt
+```
+
+**Note:** Orders are persisted to MongoDB and loaded on server restart. Only `open` orders are loaded into the live orderbook.
 
 ---
 
@@ -188,7 +212,7 @@ bch-prediction-market/
 │   │   ├── server.ts                # Order book API server
 │   │   └── OrderBook.ts             # Order book logic
 │   ├── db/
-│   │   └── index.ts                 # SQLite database module
+│   │   └── index.ts                 # MongoDB database module
 │   ├── wallet/
 │   │   ├── walletconnect.ts         # WalletConnect integration
 │   │   └── useOrderSigning.ts       # Order signing hook
@@ -205,8 +229,6 @@ bch-prediction-market/
 ├── scripts/
 │   ├── start-orderbook.ts           # Start order book server
 │   └── common.ts                    # Wallet utilities
-├── data/
-│   └── prediction-market.db         # SQLite database
 └── CURRENT_STATE.md                 # This file
 ```
 
@@ -265,13 +287,14 @@ npm run dev
 
 ---
 
-## Recent Changes (December 11-12, 2025)
+## Recent Changes (December 11-13, 2025)
 
 1. **On-the-fly minting architecture** - Replaced pre-minting with dynamic token creation
-2. **SQLite database integration** - Persistent storage for markets and trades
+2. **MongoDB database integration** - Persistent storage for markets and trades (migrated from SQLite)
 3. **Last traded price display** - Shows prices after order book is empty
 4. **Fixed BCH amount calculations** - Proper USD/BCH conversion for orders
 5. **Order book UI improvements** - Correct token/price display formatting
+6. **Order persistence** - Orders now persist in MongoDB and survive server restarts
 
 ---
 
@@ -293,4 +316,4 @@ NO Category: c8b04cbbaa39998db8089195b0cee97deedc8fb53c6525c5e2e5bc212f9b67c5
 
 ---
 
-*Report generated: December 12, 2025*
+*Report generated: December 13, 2025*
