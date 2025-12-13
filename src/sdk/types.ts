@@ -151,7 +151,7 @@ export interface RegisterMarketParams {
  * Represents one side of the complementary match
  */
 export interface ActivationOrder {
-  /** Wallet making this order */
+  /** Wallet providing BCH funding and signing (coordinator-controlled for demo) */
   wallet: {
     privateKey: Uint8Array;
     publicKey: Uint8Array;
@@ -164,6 +164,12 @@ export interface ActivationOrder {
   amount: bigint;
   /** BCH to pay (amount * price per token) */
   bchAmount: bigint;
+  /** 
+   * Override address to receive tokens (optional)
+   * If provided, tokens go here instead of wallet.tokenAddress
+   * Used when funding wallet differs from the actual user's wallet
+   */
+  recipientTokenAddress?: string;
 }
 
 /**

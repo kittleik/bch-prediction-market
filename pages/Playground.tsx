@@ -299,11 +299,18 @@ export default function Playground() {
     return num.toString();
   };
 
+  // TOKEN_SCALE: 100,000 raw units = 1 share
+  const TOKEN_SCALE = 100000n;
+  
   const formatTokenAmount = (amount: bigint) => {
-    if (amount >= 1000000000n) return `${(Number(amount) / 1e9).toFixed(2)}B`;
-    if (amount >= 1000000n) return `${(Number(amount) / 1e6).toFixed(2)}M`;
-    if (amount >= 1000n) return `${(Number(amount) / 1e3).toFixed(1)}K`;
-    return amount.toString();
+    // Convert from raw units to shares
+    const shares = Number(amount) / Number(TOKEN_SCALE);
+    
+    if (shares >= 1000000) return `${(shares / 1e6).toFixed(2)}M`;
+    if (shares >= 1000) return `${(shares / 1e3).toFixed(1)}K`;
+    if (shares >= 1) return shares.toLocaleString();
+    // Handle fractional shares
+    return shares.toFixed(2);
   };
 
   // Find market info for a token category
@@ -510,7 +517,7 @@ export default function Playground() {
                     }`}>
                       {formatTokenAmount(holding.amount)}
                     </span>
-                    <span className="text-slate-500 text-xs block">tokens</span>
+                    <span className="text-slate-500 text-xs block">shares</span>
                   </div>
                 </div>
               );

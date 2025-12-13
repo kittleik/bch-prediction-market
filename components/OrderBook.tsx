@@ -126,6 +126,9 @@ const OrderBook: React.FC<OrderBookProps> = ({
   const safeBids = useLiveData ? liveBids : (propBids || []);
   const safeAsks = useLiveData ? liveAsks : (propAsks || []);
   
+  // Check if order book is empty
+  const isEmpty = safeBids.length === 0 && safeAsks.length === 0;
+  
   // Calculate spread: best ask (lowest) - best bid (highest)
   // asks are sorted high to low, so best ask is last; bids are sorted high to low, so best bid is first
   const bestAsk = safeAsks.length > 0 ? safeAsks[safeAsks.length - 1].price : 0;
@@ -172,35 +175,63 @@ const OrderBook: React.FC<OrderBookProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto scrollbar-hide flex flex-col bg-slate-900/20 relative">
-        
-        {/* Asks (Sells) - Render standard top-down (High -> Low) so lowest is at bottom */}
-        <div className="flex flex-col justify-end pb-0.5">
-          {safeAsks.map((ask, i) => (
-            <OrderRow 
-              key={`ask-${i}`} 
-              entry={ask} 
-              type="ask" 
-              label={i === safeAsks.length - 1 ? 'ASK' : undefined}
-            />
-          ))}
-        </div>
-        
-        {/* Middle Spread */}
-        <div className="w-full py-1 text-center text-[10px] text-slate-500 bg-slate-800/50 border-y border-slate-700/50 font-mono my-0.5">
-           Spread: {spread === '—' ? spread : `$${spread}`}
-        </div>
+        {isEmpty ? (
+          /* Fully Empty State */
+          <div className="flex-1 flex flex-col items-center justify-center py-8 px-4">
+            <div className="text-slate-500 text-center">
+              <div className="text-2xl mb-2">📊</div>
+              <p className="font-medium text-slate-400">No orders yet</p>
+              <p className="text-xs text-slate-500 mt-1">
+                Be the first to place a limit order!
+              </p>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Asks (Sells) - Render standard top-down (High -> Low) so lowest is at bottom */}
+            <div className="flex flex-col justify-end pb-0.5">
+              {safeAsks.length > 0 ? (
+                safeAsks.map((ask, i) => (
+                  <OrderRow 
+                    key={`ask-${i}`} 
+                    entry={ask} 
+                    type="ask" 
+                    label={i === safeAsks.length - 1 ? 'ASK' : undefined}
+                  />
+                ))
+              ) : (
+                /* No Asks Empty State */
+                <div className="py-2 px-3 text-center">
+                  <p className="text-xs text-slate-500 italic">No sellers yet</p>
+                </div>
+              )}
+            </div>
+            
+            {/* Middle Spread */}
+            <div className="w-full py-1 text-center text-[10px] text-slate-500 bg-slate-800/50 border-y border-slate-700/50 font-mono my-0.5">
+               Spread: {spread === '—' ? spread : `$${spread}`}
+            </div>
 
-        {/* Bids (Buys) - Render standard top-down (High -> Low) so highest is at top */}
-        <div className="pt-0.5">
-          {safeBids.map((bid, i) => (
-            <OrderRow 
-              key={`bid-${i}`} 
-              entry={bid} 
-              type="bid" 
-              label={i === 0 ? 'BID' : undefined}
-            />
-          ))}
-        </div>
+            {/* Bids (Buys) - Render standard top-down (High -> Low) so highest is at top */}
+            <div className="pt-0.5">
+              {safeBids.length > 0 ? (
+                safeBids.map((bid, i) => (
+                  <OrderRow 
+                    key={`bid-${i}`} 
+                    entry={bid} 
+                    type="bid" 
+                    label={i === 0 ? 'BID' : undefined}
+                  />
+                ))
+              ) : (
+                /* No Bids Empty State */
+                <div className="py-2 px-3 text-center">
+                  <p className="text-xs text-slate-500 italic">No buyers yet</p>
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -444,9 +444,9 @@ export class MarketFactory {
           },
         },
       })
-      // Output 1: YES tokens to buyer
+      // Output 1: YES tokens to buyer (use recipientTokenAddress if provided)
       .addOutput({
-        to: yesOrder.wallet.tokenAddress,
+        to: yesOrder.recipientTokenAddress || yesOrder.wallet.tokenAddress,
         amount: 1000n,
         token: {
           category: yesCategory,
@@ -466,9 +466,9 @@ export class MarketFactory {
           },
         },
       })
-      // Output 3: NO tokens to buyer
+      // Output 3: NO tokens to buyer (use recipientTokenAddress if provided)
       .addOutput({
-        to: noOrder.wallet.tokenAddress,
+        to: noOrder.recipientTokenAddress || noOrder.wallet.tokenAddress,
         amount: 1000n,
         token: {
           category: noCategory,
@@ -521,11 +521,14 @@ export class MarketFactory {
       tx.addOutput({ to: noOrder.wallet.address, amount: noUserChange });
     }
     
+    const yesRecipient = yesOrder.recipientTokenAddress || yesOrder.wallet.tokenAddress;
+    const noRecipient = noOrder.recipientTokenAddress || noOrder.wallet.tokenAddress;
+    
     console.log('  Outputs:');
     console.log('    [0] YES Minting NFT → Coordinator');
-    console.log(`    [1] ${yesOrder.amount} YES tokens → ${yesOrder.wallet.tokenAddress.slice(0, 30)}...`);
+    console.log(`    [1] ${yesOrder.amount} YES tokens → ${yesRecipient.slice(0, 30)}...`);
     console.log('    [2] NO Minting NFT → Coordinator');
-    console.log(`    [3] ${noOrder.amount} NO tokens → ${noOrder.wallet.tokenAddress.slice(0, 30)}...`);
+    console.log(`    [3] ${noOrder.amount} NO tokens → ${noRecipient.slice(0, 30)}...`);
     console.log(`    [4] State NFT + ${totalCollateral} sats → Contract`);
     
     console.log('\n  Broadcasting activation transaction...');

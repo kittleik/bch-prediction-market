@@ -20,6 +20,11 @@ import {
   TransactionBuilder, 
   SignatureTemplate 
 } from 'cashscript';
+import {
+  decodeCashAddress,
+  encodeCashAddress,
+  CashAddressType,
+} from '@bitauth/libauth';
 import { coordinator, oracle, hexToBin, alice, bob } from '../../scripts/common.js';
 import { MarketFactory, createMarketFactory } from '../sdk/MarketFactory.js';
 import { 
@@ -30,6 +35,45 @@ import {
   OrderTokenType,
   MintingNftUtxo,
 } from '../sdk/types.js';
+
+/**
+ * Convert a regular BCH address to a token-aware address
+ * Regular: bchtest:q... (p2pkh) or bchtest:p... (p2sh)
+ * Token:   bchtest:z... (p2pkhWithTokens) or bchtest:r... (p2shWithTokens)
+ */
+function toTokenAddress(address: string): string {
+  const decoded = decodeCashAddress(address);
+  if (typeof decoded === 'string') {
+    throw new Error(`Invalid address: ${decoded}`);
+  }
+
+  // Determine the network prefix
+  let prefix: 'bchtest' | 'bitcoincash';
+  if (address.startsWith('bchtest:')) {
+    prefix = 'bchtest';
+  } else if (address.startsWith('bitcoincash:')) {
+    prefix = 'bitcoincash';
+  } else {
+    throw new Error('Unknown address prefix');
+  }
+
+  // Re-encode with token-aware type
+  const tokenType = decoded.type === CashAddressType.p2pkh 
+    ? CashAddressType.p2pkhWithTokens 
+    : CashAddressType.p2shWithTokens;
+
+  const result = encodeCashAddress({
+    prefix,
+    type: tokenType,
+    payload: decoded.payload,
+  });
+
+  if (typeof result === 'string') {
+    throw new Error(`Failed to encode token address: ${result}`);
+  }
+
+  return result.address;
+}
 
 // Order book server URL
 const ORDERBOOK_URL = 'http://localhost:3003';
@@ -290,17 +334,42 @@ app.post('/markets/:id/activate', async (c) => {
     console.log(`YES buyer: ${yesOrder.tokenAddress} (${BigInt(yesOrder.amount) / TOKEN_SCALE} tokens)`);
     console.log(`NO buyer: ${noOrder.tokenAddress} (${BigInt(noOrder.amount) / TOKEN_SCALE} tokens)`);
     
-    // For demo, we'll use known wallets
-    // In production, users would sign their orders
-    const yesWallet = alice; // TODO: lookup wallet or use signed orders
-    const noWallet = bob;    // TODO: lookup wallet or use signed orders
+    // Convert user addresses to token-aware format (q... → z...)
+    // This is required because tokens can only be sent to token-aware addresses
+    let yesRecipientTokenAddr: string;
+    let noRecipientTokenAddr: string;
     
-    // Build activation orders
+    try {
+      yesRecipientTokenAddr = toTokenAddress(yesOrder.tokenAddress);
+      console.log(`[Coordinator] Converted YES recipient: ${yesOrder.tokenAddress} → ${yesRecipientTokenAddr}`);
+    } catch (e) {
+      // Already a token address or conversion failed, use as-is
+      yesRecipientTokenAddr = yesOrder.tokenAddress;
+      console.log(`[Coordinator] Using YES address as-is: ${yesRecipientTokenAddr}`);
+    }
+    
+    try {
+      noRecipientTokenAddr = toTokenAddress(noOrder.tokenAddress);
+      console.log(`[Coordinator] Converted NO recipient: ${noOrder.tokenAddress} → ${noRecipientTokenAddr}`);
+    } catch (e) {
+      // Already a token address or conversion failed, use as-is
+      noRecipientTokenAddr = noOrder.tokenAddress;
+      console.log(`[Coordinator] Using NO address as-is: ${noRecipientTokenAddr}`);
+    }
+    
+    // Demo architecture: Coordinator funds the transaction using alice/bob wallets
+    // (they have BCH and we have their private keys for signing)
+    // BUT tokens are sent to the ACTUAL user's address via recipientTokenAddress
+    const yesWallet = alice; // Funding wallet (has BCH, can sign)
+    const noWallet = bob;    // Funding wallet (has BCH, can sign)
+    
+    // Build activation orders with user's actual addresses as recipients
     const yesActivationOrder: ActivationOrder = {
       wallet: yesWallet,
       tokenType: OrderTokenType.YES,
       amount: BigInt(yesOrder.amount),
       bchAmount: BigInt(yesOrder.bchAmount),
+      recipientTokenAddress: yesRecipientTokenAddr, // User's token-aware address!
     };
     
     const noActivationOrder: ActivationOrder = {
@@ -308,7 +377,12 @@ app.post('/markets/:id/activate', async (c) => {
       tokenType: OrderTokenType.NO,
       amount: BigInt(noOrder.amount),
       bchAmount: BigInt(noOrder.bchAmount),
+      recipientTokenAddress: noRecipientTokenAddr, // User's token-aware address!
     };
+    
+    console.log(`[Coordinator] Tokens will be sent to:`);
+    console.log(`  YES → ${yesRecipientTokenAddr}`);
+    console.log(`  NO  → ${noRecipientTokenAddr}`);
     
     // Activate the market
     const result = await factory.activateMarket(

@@ -140,6 +140,9 @@ const TradeForm: React.FC<TradeFormProps> = ({
     ? (mode === 'buy' ? (yesBestAsk ?? lastYesPrice ?? market.probYes) : (yesBestBid ?? lastYesPrice ?? market.probYes))
     : (mode === 'buy' ? (noBestAsk ?? lastNoPrice ?? market.probNo) : (noBestBid ?? lastNoPrice ?? market.probNo));
   
+  // TOKEN_SCALE: 100,000 raw units = 1 share
+  const TOKEN_SCALE = 100000;
+  
   // Helper to get user's share holdings for the selected outcome
   const getUserSharesForOutcome = (): number => {
     if (!balance?.tokens) {
@@ -157,8 +160,8 @@ const TradeForm: React.FC<TradeFormProps> = ({
     }
     
     const tokenHolding = balance.tokens.get(tokenCategory);
-    // Token balance from Electrum is already in raw token units (1 token = 1 share)
-    return tokenHolding ? Number(tokenHolding.fungible) : 0;
+    // Convert from raw token units to shares (divide by TOKEN_SCALE)
+    return tokenHolding ? Number(tokenHolding.fungible) / TOKEN_SCALE : 0;
   };
   
   // Market order calculations (different for buy vs sell)
@@ -193,6 +196,18 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const potentialReturn = orderType === 'market' ? marketPotentialReturn : limitPotentialReturn;
   const potentialProfit = orderType === 'market' ? marketPotentialProfit : limitPotentialProfit;
   const roi = orderType === 'market' ? marketRoi : limitRoi;
+
+  // Check if market order is possible (liquidity exists on relevant side)
+  const hasLiquidityForMarketOrder = (): boolean => {
+    if (mode === 'buy') {
+      // Need asks (sellers) to buy from
+      return outcome === OutcomeType.YES ? yesBestAsk !== null : noBestAsk !== null;
+    } else {
+      // Need bids (buyers) to sell to
+      return outcome === OutcomeType.YES ? yesBestBid !== null : noBestBid !== null;
+    }
+  };
+  const canPlaceMarketOrder = hasLiquidityForMarketOrder();
 
   // Sort by sortOrder if present, otherwise by ID
   const allMarkets = [market, ...relatedMarkets].sort((a, b) => {
@@ -830,13 +845,29 @@ const TradeForm: React.FC<TradeFormProps> = ({
           </div>
         )}
 
+        {/* No Liquidity Warning for Market Orders */}
+        {orderType === 'market' && !canPlaceMarketOrder && (
+          <div className="mb-3 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg">
+            <div className="flex items-start gap-2">
+              <Info size={14} className="text-amber-400 mt-0.5 flex-shrink-0" />
+              <div className="text-xs text-amber-300">
+                <p className="font-medium">No liquidity available</p>
+                <p className="text-amber-400/80 mt-1">
+                  There are no {mode === 'buy' ? 'sellers' : 'buyers'} in the order book. 
+                  Use a <button type="button" onClick={() => setOrderType('limit')} className="underline hover:text-white">limit order</button> to set your price.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Action Button */}
         <div className="mt-auto">
           <Button 
             fullWidth 
             size="lg"
             variant={!isConnected ? 'primary' : (outcome === OutcomeType.YES ? 'yes' : 'no')}
-            disabled={isConnected && (orderType === 'market' ? !amount : (!limitPrice || !shares)) || isLoading}
+            disabled={isConnected && (orderType === 'market' ? (!amount || !canPlaceMarketOrder) : (!limitPrice || !shares)) || isLoading}
             onClick={isConnected ? handleTrade : connect}
           >
             {getButtonContent()}
