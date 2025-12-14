@@ -18,6 +18,7 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **Persistent Orders**: Orders survive server restarts (MongoDB storage)
 - **Multi-Outcome Events**: Support for events with 2-256 mutually exclusive outcomes (e.g., football matches, World Cup winner, elections)
 - **Atomic Resolution**: Single oracle signature resolves all outcomes in an event
+- **Atomic Swaps**: Trustless covenant-to-covenant order matching for secondary trading
 
 ## Architecture
 
@@ -122,6 +123,9 @@ npm run test:resolution
 
 # Multi-outcome events test (requires coordinator running)
 npm run test:multi-outcome
+
+# Secondary trading test (requires coordinator + orderbook running)
+npm run test:secondary-full
 ```
 
 ### Access Points
@@ -138,11 +142,14 @@ npm run test:multi-outcome
 bch-prediction-market/
 ├── contracts/
 │   ├── ConditionalTokensMVP.cash    # Binary market smart contract
-│   └── MultiOutcomeMarket.cash      # Multi-outcome event contract
+│   ├── MultiOutcomeMarket.cash      # Multi-outcome event contract
+│   ├── BuyOrder.cash                # Covenant buy order (atomic swap support)
+│   └── SellOrder.cash               # Covenant sell order (atomic swap support)
 ├── src/
 │   ├── sdk/
 │   │   ├── MarketFactory.ts         # Market creation/activation
 │   │   ├── EventFactory.ts          # Multi-outcome event management
+│   │   ├── OrderCovenant.ts         # Covenant orders & atomic swaps
 │   │   └── types.ts                 # TypeScript interfaces
 │   ├── coordinator/
 │   │   └── server.ts                # Coordinator API server
@@ -169,6 +176,7 @@ bch-prediction-market/
     ├── start-orderbook.ts           # Start order book server
     ├── test-market-resolution.ts    # Resolution test suite
     ├── test-multi-outcome.ts        # Multi-outcome test suite
+    ├── test-secondary-full.ts       # Secondary trading test suite
     └── common.ts                    # Wallet utilities
 ```
 
@@ -207,7 +215,9 @@ bch-prediction-market/
 | GET | `/markets/:id/price` | Get last traded prices |
 | GET | `/markets/:id/trades` | Get trade history |
 | GET | `/markets/:id/orderbook/:token` | Get YES/NO order book |
-| POST | `/orders` | Submit signed order |
+| GET | `/markets/:id/fillable` | Get fillable covenant orders |
+| GET | `/markets/:id/matches` | Get matched covenant order pairs |
+| POST | `/orders` | Submit signed order (with covenant lock) |
 | DELETE | `/orders/:id` | Cancel order |
 
 ## Database Schema (MongoDB)
@@ -262,14 +272,15 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Market resolution (oracle-signed outcome)
 - Resolution state verification (on-chain)
 - Token redemption (winning tokens → BCH)
-- Multi-outcome events (2-10 outcomes per event)
+- Multi-outcome events (2-256 outcomes per event)
 - Atomic event resolution (single oracle signature)
 - Arbitrage detection (probability sum indicator)
+- Secondary trading with covenant-locked orders and atomic swaps
 
 ### 🔄 In Progress
-- Secondary trading (post-activation)
 - Frontend redemption UI
 - Multi-outcome event UI integration
+- Frontend secondary trading integration
 
 ### 📋 Planned
 - Production deployment

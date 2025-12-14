@@ -59,6 +59,10 @@ const REQUIRE_COVENANT_LOCK = false; // TODO: Set to true when frontend is updat
 // Coordinator API URL
 const COORDINATOR_URL = 'http://localhost:3002';
 
+// Electrum provider for on-chain validation
+import { ElectrumNetworkProvider } from 'cashscript';
+const provider = new ElectrumNetworkProvider('chipnet');
+
 // =============================================================================
 // Server State
 // =============================================================================
@@ -526,9 +530,56 @@ app.post('/orders', async (c) => {
       }, 400);
     }
     
-    // Log covenant status
+    // Validate covenant UTXO exists on-chain if provided
     if (hasCovenant) {
-      console.log(`[Orders] 🔒 Covenant-locked order: ${body.lockTxid}:${body.lockVout}`);
+      console.log(`[Orders] 🔒 Validating covenant UTXO: ${body.lockTxid}:${body.lockVout}`);
+      
+      const covenantUtxo = await validateCovenantUtxo(
+        body.covenantAddress!,
+        body.lockTxid!,
+        body.lockVout!,
+      );
+      
+      if (!covenantUtxo) {
+        return c.json<ApiError>({
+          code: 'COVENANT_UTXO_NOT_FOUND',
+          message: `Covenant UTXO not found at ${body.covenantAddress}. Ensure lock TX is confirmed.`,
+        }, 400);
+      }
+      
+      // For sell orders, verify tokens are present
+      if (body.side === OrderSide.Sell) {
+        if (!covenantUtxo.token) {
+          return c.json<ApiError>({
+            code: 'NO_TOKENS_IN_COVENANT',
+            message: 'Sell order covenant must contain tokens',
+          }, 400);
+        }
+        
+        const orderAmount = stringToBigInt(body.amount);
+        if (covenantUtxo.token.amount < orderAmount) {
+          return c.json<ApiError>({
+            code: 'INSUFFICIENT_TOKENS',
+            message: `Covenant has ${covenantUtxo.token.amount} tokens, order needs ${orderAmount}`,
+          }, 400);
+        }
+        
+        console.log(`[Orders] ✅ Sell order validated: ${covenantUtxo.token.amount} tokens locked`);
+      } else {
+        // For buy orders, verify BCH is present
+        const orderAmount = stringToBigInt(body.amount);
+        const orderPrice = stringToBigInt(body.price);
+        const requiredBch = (orderAmount * orderPrice) / 100000n; // price is per 100k tokens
+        
+        if (covenantUtxo.satoshis < requiredBch) {
+          return c.json<ApiError>({
+            code: 'INSUFFICIENT_BCH',
+            message: `Covenant has ${covenantUtxo.satoshis} sats, order needs ${requiredBch}`,
+          }, 400);
+        }
+        
+        console.log(`[Orders] ✅ Buy order validated: ${covenantUtxo.satoshis} sats locked`);
+      }
     } else {
       console.log('[Orders] ⚠️ Order without covenant lock (legacy mode)');
     }
@@ -1316,6 +1367,196 @@ app.post('/orders/:id/fill', async (c) => {
 });
 
 /**
+ * GET /markets/:id/matches - Get matching covenant orders that can be settled
+ * 
+ * Returns pairs of buy/sell covenant orders that can be atomically settled.
+ * For secondary trading: buy orders offer BCH for tokens, sell orders offer tokens for BCH.
+ */
+app.get('/markets/:id/matches', async (c) => {
+  const marketId = c.req.param('id');
+  const tokenType = c.req.query('tokenType')?.toUpperCase() as 'YES' | 'NO' | undefined;
+  
+  try {
+    // Get all locked orders for this market
+    const orders = await db.getLockedOrders(marketId);
+    
+    // Filter by token type if specified
+    const filteredOrders = tokenType 
+      ? orders.filter(o => o.token_type === tokenType.toLowerCase())
+      : orders;
+    
+    // Separate buy and sell orders
+    const buyOrders = filteredOrders.filter(o => o.side === 'buy');
+    const sellOrders = filteredOrders.filter(o => o.side === 'sell');
+    
+    // Find matching pairs (where buy price >= sell price)
+    const matches: Array<{
+      buyOrder: typeof buyOrders[0];
+      sellOrder: typeof sellOrders[0];
+      matchAmount: string;
+      bchAmount: string;
+    }> = [];
+    
+    for (const buyOrder of buyOrders) {
+      for (const sellOrder of sellOrders) {
+        // Check if they're for the same token type
+        if (buyOrder.token_type !== sellOrder.token_type) continue;
+        
+        const buyPrice = BigInt(buyOrder.price);
+        const sellPrice = BigInt(sellOrder.price);
+        
+        // Buy must be >= sell for a match
+        if (buyPrice < sellPrice) continue;
+        
+        // Calculate remaining amounts
+        const buyRemaining = BigInt(buyOrder.amount) - BigInt(buyOrder.filled_amount);
+        const sellRemaining = BigInt(sellOrder.amount) - BigInt(sellOrder.filled_amount);
+        
+        if (buyRemaining <= 0n || sellRemaining <= 0n) continue;
+        
+        // Match amount is the minimum of both sides
+        const matchAmount = buyRemaining < sellRemaining ? buyRemaining : sellRemaining;
+        
+        // BCH amount uses the sell price (maker's price)
+        const bchAmount = matchAmount * sellPrice;
+        
+        matches.push({
+          buyOrder,
+          sellOrder,
+          matchAmount: matchAmount.toString(),
+          bchAmount: bchAmount.toString(),
+        });
+      }
+    }
+    
+    return c.json({
+      marketId,
+      tokenType: tokenType || 'ALL',
+      matches: matches.map(m => ({
+        buyOrderId: m.buyOrder.id,
+        sellOrderId: m.sellOrder.id,
+        tokenType: m.buyOrder.token_type.toUpperCase(),
+        matchAmount: m.matchAmount,
+        bchAmount: m.bchAmount,
+        buyPrice: m.buyOrder.price,
+        sellPrice: m.sellOrder.price,
+        buyCovenantAddress: m.buyOrder.covenant_address,
+        sellCovenantAddress: m.sellOrder.covenant_address,
+        buyLockTxid: m.buyOrder.lock_txid,
+        buyLockVout: m.buyOrder.lock_vout,
+        sellLockTxid: m.sellOrder.lock_txid,
+        sellLockVout: m.sellOrder.lock_vout,
+      })),
+      count: matches.length,
+    });
+  } catch (err: any) {
+    return c.json<ApiError>({
+      code: 'QUERY_FAILED',
+      message: err.message,
+    }, 500);
+  }
+});
+
+/**
+ * POST /markets/:id/settle - Settle a matched pair of covenant orders
+ * 
+ * This is called by a settler (could be anyone) to atomically execute
+ * a matched buy/sell pair on-chain.
+ */
+app.post('/markets/:id/settle', async (c) => {
+  const marketId = c.req.param('id');
+  
+  try {
+    const body = await c.req.json<{
+      buyOrderId: string;
+      sellOrderId: string;
+      fillAmount: string;
+    }>();
+    
+    if (!body.buyOrderId || !body.sellOrderId || !body.fillAmount) {
+      return c.json<ApiError>({
+        code: 'MISSING_FIELDS',
+        message: 'Required: buyOrderId, sellOrderId, fillAmount',
+      }, 400);
+    }
+    
+    // Get both orders
+    const [buyOrder, sellOrder] = await Promise.all([
+      db.getOrder(body.buyOrderId),
+      db.getOrder(body.sellOrderId),
+    ]);
+    
+    if (!buyOrder || !sellOrder) {
+      return c.json<ApiError>({
+        code: 'ORDER_NOT_FOUND',
+        message: 'One or both orders not found',
+      }, 404);
+    }
+    
+    // Validate both have covenant locks
+    if (!buyOrder.lock_txid || !sellOrder.lock_txid) {
+      return c.json<ApiError>({
+        code: 'NOT_COVENANT_ORDER',
+        message: 'Both orders must have covenant locks',
+      }, 400);
+    }
+    
+    // Validate UTXOs still exist on-chain
+    const [buyUtxo, sellUtxo] = await Promise.all([
+      validateCovenantUtxo(buyOrder.covenant_address!, buyOrder.lock_txid, buyOrder.lock_vout!),
+      validateCovenantUtxo(sellOrder.covenant_address!, sellOrder.lock_txid, sellOrder.lock_vout!),
+    ]);
+    
+    if (!buyUtxo || !sellUtxo) {
+      return c.json<ApiError>({
+        code: 'UTXO_NOT_FOUND',
+        message: 'One or both covenant UTXOs not found on-chain (may already be spent)',
+      }, 400);
+    }
+    
+    // This is where the actual settlement transaction would be built
+    // For now, we return the settlement info that a client/settler would need
+    const fillAmount = BigInt(body.fillAmount);
+    const price = BigInt(sellOrder.price); // Use sell price
+    const bchAmount = fillAmount * price;
+    
+    return c.json({
+      success: true,
+      message: 'Settlement info ready - client should execute on-chain',
+      settlement: {
+        marketId,
+        fillAmount: fillAmount.toString(),
+        bchAmount: bchAmount.toString(),
+        price: sellOrder.price,
+        buyOrder: {
+          id: buyOrder.id,
+          maker: buyOrder.maker,
+          covenantAddress: buyOrder.covenant_address,
+          lockTxid: buyOrder.lock_txid,
+          lockVout: buyOrder.lock_vout,
+          availableBch: buyUtxo.satoshis.toString(),
+        },
+        sellOrder: {
+          id: sellOrder.id,
+          maker: sellOrder.maker,
+          covenantAddress: sellOrder.covenant_address,
+          lockTxid: sellOrder.lock_txid,
+          lockVout: sellOrder.lock_vout,
+          availableTokens: sellUtxo.token?.amount.toString() || '0',
+          tokenCategory: sellUtxo.token?.category,
+        },
+      },
+    });
+  } catch (err: any) {
+    console.error('Settlement error:', err);
+    return c.json<ApiError>({
+      code: 'SETTLEMENT_FAILED',
+      message: err.message,
+    }, 500);
+  }
+});
+
+/**
  * POST /orders/:id/cancel-covenant - Record a covenant cancellation
  * 
  * Called after a maker has cancelled their covenant order on-chain.
@@ -1398,6 +1639,49 @@ app.get('/health', (c) => {
 
 async function validateOrderSignature(order: Order): Promise<boolean> {
   return !!order.signature && order.signature.length > 0;
+}
+
+/**
+ * Validate that a covenant UTXO exists on-chain
+ * Returns the UTXO if found, null otherwise
+ */
+async function validateCovenantUtxo(
+  covenantAddress: string,
+  lockTxid: string,
+  lockVout: number,
+): Promise<{ satoshis: bigint; token?: { category: string; amount: bigint } } | null> {
+  try {
+    const utxos = await provider.getUtxos(covenantAddress);
+    const utxo = utxos.find(u => u.txid === lockTxid && u.vout === lockVout);
+    if (!utxo) {
+      console.log(`[Covenant] UTXO not found: ${lockTxid}:${lockVout} at ${covenantAddress}`);
+      return null;
+    }
+    return {
+      satoshis: utxo.satoshis,
+      token: utxo.token ? {
+        category: utxo.token.category,
+        amount: utxo.token.amount,
+      } : undefined,
+    };
+  } catch (err: any) {
+    console.error(`[Covenant] Error validating UTXO:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Check if order is a covenant-locked sell order
+ */
+function isCovenantSellOrder(order: BookOrder): boolean {
+  return order.side === OrderSide.Sell && !!order.lockTxid && !!order.covenantAddress;
+}
+
+/**
+ * Check if order is a covenant-locked buy order
+ */
+function isCovenantBuyOrder(order: BookOrder): boolean {
+  return order.side === OrderSide.Buy && !!order.lockTxid && !!order.covenantAddress;
 }
 
 function broadcastOrderBookUpdate(marketId: MarketId, tokenType: OrderTokenType): void {

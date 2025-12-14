@@ -147,6 +147,85 @@ contract BuyOrder(
     }
     
     /**
+     * Atomic fill for covenant-to-covenant swaps
+     * 
+     * Used when matching SellOrder (input 0) with BuyOrder (input 1) directly.
+     * Unlike regular fill(), the seller address is passed as parameter since
+     * input 0 is a covenant, not a P2PKH wallet.
+     * 
+     * Input 0: SellOrder covenant (tokens locked)
+     * Input 1: This BuyOrder covenant (BCH locked)
+     * 
+     * Output 0: BCH to seller (SellOrder's maker)
+     * Output 1: Tokens to buyer (this maker)
+     * 
+     * Only supports full fills - partial atomic swaps not implemented.
+     * 
+     * @param fillAmount - Amount of tokens to swap
+     * @param sellerLockingBytecode - P2PKH locking bytecode of seller (25 bytes)
+     */
+    function atomicFill(int fillAmount, bytes25 sellerLockingBytecode) {
+        // Must be input 1 (BuyOrder provides BCH, SellOrder is input 0)
+        require(this.activeInputIndex == 1, "Must be input 1");
+        
+        // Validate fill amount
+        require(fillAmount > 0, "Fill must be positive");
+        
+        // Calculate BCH amount for this fill
+        int bchAmount = fillAmount * pricePerToken;
+        
+        // Input 0 (SellOrder covenant) must provide correct tokens
+        require(
+            tx.inputs[0].tokenCategory == tokenCategory,
+            "Wrong token category"
+        );
+        require(
+            tx.inputs[0].tokenAmount >= fillAmount,
+            "Insufficient tokens in SellOrder"
+        );
+        
+        // Verify this covenant has sufficient BCH
+        int covenantBch = tx.inputs[1].value;
+        require(covenantBch >= bchAmount, "Insufficient BCH in order");
+        
+        // Atomic swaps only support full fills (remaining BCH < dust)
+        int remainingBch = covenantBch - bchAmount;
+        require(remainingBch <= 1000, "Atomic swap requires full fill");
+        
+        // Allow reasonable fee (0.5% or 1000 sats, whichever is higher)
+        int maxFee = max(bchAmount / 200, 1000);
+        
+        // Build maker's P2PKH locking bytecode for tokens
+        bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;
+        
+        // Output 0: BCH to seller (passed as parameter)
+        require(
+            tx.outputs[0].lockingBytecode == sellerLockingBytecode,
+            "BCH to seller"
+        );
+        require(
+            tx.outputs[0].value >= bchAmount - maxFee,
+            "BCH amount incorrect"
+        );
+        
+        // Output 1: Tokens to buyer (this maker)
+        require(
+            tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,
+            "Tokens to buyer"
+        );
+        require(
+            tx.outputs[1].tokenCategory == tokenCategory,
+            "Buyer token category"
+        );
+        require(
+            tx.outputs[1].tokenAmount >= fillAmount,
+            "Buyer token amount"
+        );
+        
+        console.log(fillAmount);
+    }
+    
+    /**
      * Cancel the order and reclaim BCH
      * 
      * Only the maker can cancel. Requires signature proof.

@@ -3,32 +3,38 @@
  * 
  * Handles the settlement of matched orders on-chain.
  * 
- * Flow:
+ * Flow for traditional matching:
  * 1. Order book matches orders → creates PendingMatch
  * 2. Settlement service receives match notification
  * 3. Builds unsigned settlement transaction
  * 4. Both parties sign and broadcast
  * 5. Trade is recorded and order book updated
+ * 
+ * Flow for covenant-based secondary trading:
+ * 1. Seller locks tokens in SellOrder covenant
+ * 2. Buyer locks BCH in BuyOrder covenant
+ * 3. Settler (anyone) matches and executes atomic swap
+ * 4. Tokens go to buyer, BCH goes to seller
  */
 
-import { ElectrumNetworkProvider } from 'cashscript';
+import { 
+  ElectrumNetworkProvider, 
+  Contract, 
+  TransactionBuilder,
+  SignatureTemplate,
+  Utxo,
+} from 'cashscript';
+import { hash160, hexToBin, binToHex } from '@bitauth/libauth';
 import { createMarketFactory, MarketFactoryInstance } from '../sdk/MarketFactory.js';
-import { Market, Order, OrderSide, OrderTokenType, OrderStatus } from '../sdk/types.js';
+import { Market, Order, OrderSide, OrderTokenType, OrderStatus, ActiveMarket } from '../sdk/types.js';
 import { PendingMatch, Trade, MarketId, BookOrder } from './types.js';
 import { orderBookManager } from './server.js';
 import { broadcastTradeExecuted, broadcastOrderUpdate } from './websocket.js';
+import { Wallet } from '../../scripts/common.js';
 
-// =============================================================================
-// Types
-// =============================================================================
-
-export interface Wallet {
-  privateKey: Uint8Array;
-  publicKey: Uint8Array;
-  address: string;
-  tokenAddress: string;
-  signatureTemplate: any;
-}
+// Import contract artifacts
+import BuyOrderArtifact from '../../artifacts/BuyOrder.json' with { type: 'json' };
+import SellOrderArtifact from '../../artifacts/SellOrder.json' with { type: 'json' };
 
 export interface SettlementConfig {
   network: 'mainnet' | 'chipnet';
@@ -113,7 +119,7 @@ export class SettlementService {
       const sellerFactory = this.getFactory(sellerWallet);
       
       const tradeResult = await sellerFactory.executeMatch(
-        market,
+        market as unknown as ActiveMarket,
         {
           makerOrder: match.makerOrder as Order,
           takerOrder: match.takerOrder as Order,
@@ -236,5 +242,233 @@ export async function settleMatchSimple(
   service.registerMarket(match.makerOrder.marketId, market);
   
   return service.settleMatch(match, sellerWallet, buyerWallet);
+}
+
+// =============================================================================
+// Covenant-Based Settlement (Secondary Trading)
+// =============================================================================
+
+/**
+ * Parameters for settling a covenant match
+ */
+export interface CovenantSettlementParams {
+  /** Buy order covenant UTXO (contains BCH) */
+  buyUtxo: Utxo;
+  /** Sell order covenant UTXO (contains tokens) */
+  sellUtxo: Utxo;
+  /** Amount of tokens to trade */
+  fillAmount: bigint;
+  /** Price per token in satoshis */
+  pricePerToken: bigint;
+  /** Buyer's pubkey hash (receives tokens) */
+  buyerPkh: Uint8Array;
+  /** Buyer's token address */
+  buyerTokenAddress: string;
+  /** Seller's pubkey hash (receives BCH) */
+  sellerPkh: Uint8Array;
+  /** Seller's BCH address */
+  sellerBchAddress: string;
+  /** Token category ID */
+  tokenCategory: Uint8Array;
+}
+
+/**
+ * Covenant Settlement Service
+ * 
+ * Handles atomic swaps between BuyOrder and SellOrder covenants.
+ */
+export class CovenantSettlementService {
+  private provider: ElectrumNetworkProvider;
+  
+  constructor(network: 'mainnet' | 'chipnet' = 'chipnet') {
+    this.provider = new ElectrumNetworkProvider(network);
+  }
+  
+  /**
+   * Reconstruct a BuyOrder contract from order parameters
+   */
+  createBuyOrderContract(
+    makerPkh: Uint8Array,
+    tokenCategory: Uint8Array,
+    pricePerToken: bigint,
+    makerTokenPkh: Uint8Array,
+  ): Contract {
+    return new Contract(
+      BuyOrderArtifact,
+      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh],
+      { provider: this.provider },
+    );
+  }
+  
+  /**
+   * Reconstruct a SellOrder contract from order parameters
+   */
+  createSellOrderContract(
+    makerPkh: Uint8Array,
+    tokenCategory: Uint8Array,
+    pricePerToken: bigint,
+    makerBchPkh: Uint8Array,
+  ): Contract {
+    return new Contract(
+      SellOrderArtifact,
+      [makerPkh, tokenCategory, pricePerToken, makerBchPkh],
+      { provider: this.provider },
+    );
+  }
+  
+  /**
+   * Execute atomic settlement of covenant orders
+   * 
+   * This is a "settler" transaction - anyone can execute it.
+   * The covenants ensure funds go to the correct parties.
+   * 
+   * Flow:
+   * 1. Spend BuyOrder covenant (releases BCH)
+   * 2. Spend SellOrder covenant (releases tokens)
+   * 3. Tokens → buyer's token address
+   * 4. BCH → seller's BCH address
+   */
+  async settleCovenantMatch(
+    buyOrder: BookOrder,
+    sellOrder: BookOrder,
+    fillAmount: bigint,
+  ): Promise<{ txid: string; bchAmount: bigint }> {
+    console.log('\n=== Settling Covenant Match ===');
+    console.log(`Fill amount: ${fillAmount} tokens`);
+    console.log(`Buy order: ${buyOrder.id} @ ${buyOrder.price}`);
+    console.log(`Sell order: ${sellOrder.id} @ ${sellOrder.price}`);
+    
+    // Use sell order's price for execution
+    const pricePerToken = sellOrder.price;
+    const bchAmount = fillAmount * pricePerToken;
+    
+    console.log(`BCH amount: ${bchAmount} sats`);
+    
+    // Get UTXOs
+    if (!buyOrder.covenantAddress || !buyOrder.lockTxid || buyOrder.lockVout === undefined) {
+      throw new Error('Buy order missing covenant info');
+    }
+    if (!sellOrder.covenantAddress || !sellOrder.lockTxid || sellOrder.lockVout === undefined) {
+      throw new Error('Sell order missing covenant info');
+    }
+    
+    const buyUtxos = await this.provider.getUtxos(buyOrder.covenantAddress);
+    const buyUtxo = buyUtxos.find(u => u.txid === buyOrder.lockTxid && u.vout === buyOrder.lockVout);
+    
+    if (!buyUtxo) {
+      throw new Error(`Buy covenant UTXO not found: ${buyOrder.lockTxid}:${buyOrder.lockVout}`);
+    }
+    
+    const sellUtxos = await this.provider.getUtxos(sellOrder.covenantAddress);
+    const sellUtxo = sellUtxos.find(u => u.txid === sellOrder.lockTxid && u.vout === sellOrder.lockVout);
+    
+    if (!sellUtxo) {
+      throw new Error(`Sell covenant UTXO not found: ${sellOrder.lockTxid}:${sellOrder.lockVout}`);
+    }
+    
+    if (!sellUtxo.token) {
+      throw new Error('Sell covenant has no tokens');
+    }
+    
+    // Derive pubkey hashes
+    const buyerPkh = hash160(buyOrder.makerPk);
+    const sellerPkh = hash160(sellOrder.makerPk);
+    const tokenCategory = hexToBin(sellUtxo.token.category);
+    
+    // Create contracts
+    const buyContract = this.createBuyOrderContract(
+      buyerPkh,
+      tokenCategory,
+      buyOrder.price,
+      buyerPkh, // Same pkh for token address
+    );
+    
+    const sellContract = this.createSellOrderContract(
+      sellerPkh,
+      tokenCategory,
+      sellOrder.price,
+      sellerPkh, // Same pkh for BCH address
+    );
+    
+    // Build the atomic swap transaction
+    // This uses both covenant's fill() functions in a single TX
+    const tx = new TransactionBuilder({ provider: this.provider });
+    
+    // Input 0: Buy order covenant (releases BCH)
+    tx.addInput(buyUtxo, buyContract.unlock.fill(fillAmount));
+    
+    // Input 1: Sell order covenant (releases tokens)
+    tx.addInput(sellUtxo, sellContract.unlock.fill(fillAmount));
+    
+    // Calculate outputs
+    const buyRemainingBch = buyUtxo.satoshis - bchAmount;
+    const sellRemainingTokens = sellUtxo.token.amount - fillAmount;
+    
+    // Output 0: BCH to seller
+    tx.addOutput({
+      to: sellOrder.maker, // Seller's address
+      amount: bchAmount - 500n, // Minus fee contribution
+    });
+    
+    // Output 1: Tokens to buyer
+    tx.addOutput({
+      to: buyOrder.maker, // Buyer's token address
+      amount: 546n, // Dust for token output
+      token: {
+        category: sellUtxo.token.category,
+        amount: fillAmount,
+      },
+    });
+    
+    // Output 2: Remaining BCH to buy covenant (if partial fill)
+    if (buyRemainingBch > 1000n) {
+      tx.addOutput({
+        to: buyContract.address,
+        amount: buyRemainingBch - 500n,
+      });
+    }
+    
+    // Output 3: Remaining tokens to sell covenant (if partial fill)
+    if (sellRemainingTokens > 0n) {
+      tx.addOutput({
+        to: sellContract.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: sellUtxo.token.category,
+          amount: sellRemainingTokens,
+        },
+      });
+    }
+    
+    // Remaining BCH from sell covenant (dust)
+    const sellRemainingBch = sellUtxo.satoshis - 1000n - 500n;
+    if (sellRemainingBch > 546n) {
+      // Send dust back to seller or contract
+      tx.addOutput({
+        to: sellOrder.maker,
+        amount: sellRemainingBch,
+      });
+    }
+    
+    const result = await tx.send();
+    const txid = typeof result === 'string' ? result : result.txid;
+    
+    console.log(`Settlement TX: ${txid}`);
+    console.log('=== Settlement Complete ===\n');
+    
+    return { txid, bchAmount };
+  }
+  
+  /**
+   * Get all covenant UTXOs for an order
+   */
+  async getCovenantUtxo(
+    covenantAddress: string,
+    lockTxid: string,
+    lockVout: number,
+  ): Promise<Utxo | null> {
+    const utxos = await this.provider.getUtxos(covenantAddress);
+    return utxos.find(u => u.txid === lockTxid && u.vout === lockVout) || null;
+  }
 }
 

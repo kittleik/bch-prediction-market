@@ -239,6 +239,64 @@ Only the maker can cancel and reclaim tokens.
 
 ---
 
+### Atomic Swaps (Covenant-to-Covenant)
+
+Both `BuyOrder` and `SellOrder` contracts include an `atomicFill()` function for direct covenant-to-covenant swaps. This enables trustless peer-to-peer trading without any intermediary.
+
+#### `atomicFill(int fillAmount, bytes25 recipientLockingBytecode)`
+
+Unlike the regular `fill()` function (which derives the counterparty from input 1's locking bytecode), `atomicFill()` takes the recipient address as a parameter. This allows two covenants to trade directly.
+
+**Transaction Structure:**
+
+```
+Inputs:
+  [0] SellOrder covenant (has tokens)
+  [1] BuyOrder covenant (has BCH)
+
+Outputs:
+  [0] BCH to seller (SellOrder maker)
+  [1] Tokens to buyer (BuyOrder maker)
+```
+
+**SellOrder.atomicFill():**
+- Must be input 0
+- Takes `buyerLockingBytecode` (where tokens go)
+- Validates output 0 = BCH to seller, output 1 = tokens to buyer
+- Full fills only (covenant balance must equal fillAmount)
+
+**BuyOrder.atomicFill():**
+- Must be input 1
+- Takes `sellerLockingBytecode` (where BCH goes)
+- Validates same output ordering as SellOrder
+- Full fills only (remaining BCH <= dust)
+
+**Why Two Functions?**
+
+The regular `fill()` expects input 1 to be a P2PKH wallet, deriving the recipient from `tx.inputs[1].lockingBytecode`. In atomic swaps, both inputs are covenants, so we pass addresses explicitly.
+
+**SDK Usage:**
+
+```typescript
+import { OrderCovenant } from './src/sdk/OrderCovenant.js';
+
+const sdk = new OrderCovenant(provider);
+
+await sdk.executeAtomicSwap({
+  sellCovenantUtxo,
+  sellContract,
+  buyCovenantUtxo,
+  buyContract,
+  fillAmount: 10000n,
+  sellerBchAddress: 'bchtest:qz...',
+  buyerTokenAddress: 'bchtest:zq...',
+  pricePerToken: 1n,
+  tokenCategory: 'abc123...',
+});
+```
+
+---
+
 ## Reference Contracts
 
 ### OracleDemo.cash
@@ -402,4 +460,4 @@ scripts/
 
 ---
 
-*Last Updated: December 13, 2025*
+*Last Updated: December 14, 2025*

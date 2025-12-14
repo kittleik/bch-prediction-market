@@ -107,6 +107,62 @@ GET /trades
 GET /trades?marketId=abc123
 ```
 
+### Secondary Trading (Covenant Orders)
+
+Covenant-locked orders enable trustless trading where funds are locked on-chain:
+
+```bash
+# Submit covenant-locked order
+POST /orders
+{
+  "marketId": "abc123",
+  "side": "SELL",
+  "tokenType": "YES",
+  "amount": "10000",
+  "price": "50000000",
+  "nonce": "123456789",
+  "expiry": 1699999999,
+  "makerPk": "02...",
+  "maker": "bchtest:z...",
+  "signature": "...",
+  # Covenant metadata
+  "lockTxid": "abc123...",
+  "lockVout": 0,
+  "covenantAddress": "bchtest:p..."
+}
+
+# Get fillable covenant orders
+GET /markets/:id/fillable
+GET /markets/:id/fillable?tokenType=YES
+
+# Find matching covenant order pairs
+GET /markets/:id/matches
+GET /markets/:id/matches?tokenType=YES
+
+# Request settlement info for matched orders
+POST /markets/:id/settle
+{
+  "buyOrderId": "...",
+  "sellOrderId": "...",
+  "fillAmount": "10000"
+}
+
+# Record fill execution (after on-chain TX)
+POST /orders/:id/fill
+{
+  "fillAmount": "10000",
+  "bchAmount": "10000",
+  "taker": "bchtest:z...",
+  "txid": "..."
+}
+
+# Record covenant cancellation
+POST /orders/:id/cancel-covenant
+{
+  "txid": "..."
+}
+```
+
 ## WebSocket
 
 Connect to `ws://localhost:3000` and send/receive JSON messages.
@@ -225,12 +281,51 @@ for (const match of result.matches) {
 }
 ```
 
+## Secondary Trading Architecture
+
+```
+┌─────────────┐      ┌─────────────┐
+│   Alice     │      │    Bob      │
+│  (Seller)   │      │   (Buyer)   │
+└──────┬──────┘      └──────┬──────┘
+       │                    │
+       │ Lock tokens        │ Lock BCH
+       ▼                    ▼
+┌─────────────┐      ┌─────────────┐
+│ SellOrder   │      │  BuyOrder   │
+│  Covenant   │      │  Covenant   │
+└──────┬──────┘      └──────┬──────┘
+       │                    │
+       └────────┬───────────┘
+                │
+                ▼
+        ┌───────────────┐
+        │   Order Book  │
+        │   (matches)   │
+        └───────┬───────┘
+                │
+                ▼
+        ┌───────────────┐
+        │    Settler    │
+        │ (atomic swap) │
+        └───────┬───────┘
+                │
+                ▼
+        ┌───────────────┐
+        │   Blockchain  │
+        │  BCH → Alice  │
+        │ Tokens → Bob  │
+        └───────────────┘
+```
+
 ## Future Improvements
 
-- [ ] Persistent storage (SQLite/PostgreSQL)
 - [ ] Order book snapshots for quick recovery
 - [ ] Rate limiting per user
 - [ ] Order size limits
-- [ ] Fee collection
+- [ ] Fee collection for settlers
 - [ ] WalletConnect integration for signing
+- [x] MongoDB persistence
+- [x] Covenant-locked order support
+- [x] Secondary trading with atomic swaps
 

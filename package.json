@@ -19,6 +19,7 @@
     "demo:market-old": "npx tsx scripts/demo-market-lifecycle.ts",
     "demo:covenant": "npx tsx scripts/demo-covenant-orders.ts",
     "test:secondary": "npx tsx scripts/test-secondary-trading.ts",
+    "test:secondary-full": "npx tsx scripts/test-secondary-full.ts",
     "test:resolution": "npx tsx scripts/test-market-resolution.ts",
     "test:multi-outcome": "npx tsx scripts/test-multi-outcome.ts",
     "consolidate": "npx tsx scripts/consolidate-utxos.ts",

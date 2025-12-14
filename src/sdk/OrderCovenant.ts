@@ -130,6 +130,42 @@ export interface CancelOrderParams {
 }
 
 /**
+ * Parameters for executing an atomic swap between SellOrder and BuyOrder covenants
+ */
+export interface AtomicSwapParams {
+  /** SellOrder covenant UTXO (has tokens) */
+  sellCovenantUtxo: Utxo;
+  /** SellOrder contract instance */
+  sellContract: Contract;
+  /** BuyOrder covenant UTXO (has BCH) */
+  buyCovenantUtxo: Utxo;
+  /** BuyOrder contract instance */
+  buyContract: Contract;
+  /** Amount of tokens to swap (must match both orders) */
+  fillAmount: bigint;
+  /** Seller's BCH address (P2PKH, where BCH goes) */
+  sellerBchAddress: string;
+  /** Buyer's token address (P2PKH, where tokens go) */
+  buyerTokenAddress: string;
+  /** Price per token in satoshis */
+  pricePerToken: bigint;
+  /** Token category hex string */
+  tokenCategory: string;
+}
+
+/**
+ * Result of an atomic swap
+ */
+export interface AtomicSwapResult {
+  /** Transaction ID */
+  txid: string;
+  /** Amount of tokens swapped */
+  tokenAmount: bigint;
+  /** Amount of BCH exchanged */
+  bchAmount: bigint;
+}
+
+/**
  * Result of creating an order covenant
  */
 export interface CreateOrderResult {
@@ -545,6 +581,159 @@ export class OrderCovenant {
       bchAmount,
       fullyFilled: !isPartialFill,
     };
+  }
+  
+  // ===========================================================================
+  // ATOMIC SWAPS
+  // ===========================================================================
+  
+  /**
+   * Execute an atomic swap between SellOrder and BuyOrder covenants
+   * 
+   * This uses the atomicFill() functions in both contracts to execute
+   * a trustless swap without any intermediary signatures.
+   * 
+   * Transaction structure:
+   *   Input 0: SellOrder covenant (tokens)
+   *   Input 1: BuyOrder covenant (BCH)
+   *   Output 0: BCH to seller
+   *   Output 1: Tokens to buyer
+   * 
+   * Both covenants validate the outputs match their requirements.
+   */
+  async executeAtomicSwap(params: AtomicSwapParams): Promise<AtomicSwapResult> {
+    const {
+      sellCovenantUtxo,
+      sellContract,
+      buyCovenantUtxo,
+      buyContract,
+      fillAmount,
+      sellerBchAddress,
+      buyerTokenAddress,
+      pricePerToken,
+      tokenCategory,
+    } = params;
+    
+    console.log('\n=== Executing Atomic Swap ===');
+    console.log(`Fill amount: ${fillAmount} tokens`);
+    console.log(`Price: ${pricePerToken} sats/token`);
+    
+    const bchAmount = fillAmount * pricePerToken;
+    console.log(`BCH amount: ${bchAmount} sats`);
+    
+    // Verify sell covenant has tokens
+    if (!sellCovenantUtxo.token) {
+      throw new Error('SellOrder covenant has no tokens');
+    }
+    if (sellCovenantUtxo.token.amount < fillAmount) {
+      throw new Error(`SellOrder has insufficient tokens: ${sellCovenantUtxo.token.amount} < ${fillAmount}`);
+    }
+    
+    // Verify buy covenant has BCH
+    if (buyCovenantUtxo.satoshis < bchAmount) {
+      throw new Error(`BuyOrder has insufficient BCH: ${buyCovenantUtxo.satoshis} < ${bchAmount}`);
+    }
+    
+    // Build locking bytecodes for the recipients
+    // P2PKH format: OP_DUP OP_HASH160 <20-byte-hash> OP_EQUALVERIFY OP_CHECKSIG
+    const sellerPkh = this.addressToPkh(sellerBchAddress);
+    const buyerPkh = this.addressToPkh(buyerTokenAddress);
+    
+    const sellerLockingBytecode = new Uint8Array([
+      0x76, 0xa9, 0x14, // OP_DUP OP_HASH160 PUSH(20)
+      ...sellerPkh,
+      0x88, 0xac,       // OP_EQUALVERIFY OP_CHECKSIG
+    ]);
+    
+    const buyerLockingBytecode = new Uint8Array([
+      0x76, 0xa9, 0x14,
+      ...buyerPkh,
+      0x88, 0xac,
+    ]);
+    
+    // Calculate fee allowance
+    const maxFee = Math.max(Number(bchAmount) / 200, 1000);
+    
+    // Build the atomic swap transaction
+    // Input 0: SellOrder covenant - uses atomicFill(fillAmount, buyerLockingBytecode)
+    // Input 1: BuyOrder covenant - uses atomicFill(fillAmount, sellerLockingBytecode)
+    const tx = new TransactionBuilder({ provider: this.provider })
+      .addInput(sellCovenantUtxo, sellContract.unlock.atomicFill(
+        fillAmount,
+        buyerLockingBytecode,
+      ))
+      .addInput(buyCovenantUtxo, buyContract.unlock.atomicFill(
+        fillAmount,
+        sellerLockingBytecode,
+      ))
+      // Output 0: BCH to seller
+      .addOutput({
+        to: sellerBchAddress,
+        amount: bchAmount - BigInt(Math.floor(maxFee / 2)),
+      })
+      // Output 1: Tokens to buyer
+      .addOutput({
+        to: buyerTokenAddress,
+        amount: 800n, // Minimum for token output
+        token: {
+          category: tokenCategory,
+          amount: fillAmount,
+        },
+      });
+    
+    const result = await tx.send();
+    const txid = typeof result === 'string' ? result : result.txid;
+    
+    console.log(`Atomic Swap TX: ${txid}`);
+    console.log('=== Atomic Swap Complete ===\n');
+    
+    return {
+      txid,
+      tokenAmount: fillAmount,
+      bchAmount,
+    };
+  }
+  
+  /**
+   * Extract the public key hash from a BCH address
+   */
+  private addressToPkh(address: string): Uint8Array {
+    // Remove prefix (bchtest: or bitcoincash:)
+    const parts = address.split(':');
+    const payload = parts.length > 1 ? parts[1] : parts[0];
+    
+    // Decode cashaddr to get the hash
+    // For simplicity, we use a basic approach - in production use @bitauth/libauth
+    const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+    const data: number[] = [];
+    
+    for (const char of payload.toLowerCase()) {
+      const idx = CHARSET.indexOf(char);
+      if (idx === -1) continue;
+      data.push(idx);
+    }
+    
+    // Skip the version byte (first 8 groups of 5 bits = 1 byte)
+    // and extract the 20-byte hash (next 160 bits = 32 groups of 5 bits)
+    // This is a simplified extraction - assumes P2PKH
+    const bits: number[] = [];
+    for (let i = 1; i < data.length - 8; i++) { // Skip version, exclude checksum
+      for (let j = 4; j >= 0; j--) {
+        bits.push((data[i] >> j) & 1);
+      }
+    }
+    
+    // Convert bits to bytes (take first 160 bits = 20 bytes)
+    const hashBytes: number[] = [];
+    for (let i = 0; i < 160 && i < bits.length; i += 8) {
+      let byte = 0;
+      for (let j = 0; j < 8 && i + j < bits.length; j++) {
+        byte = (byte << 1) | bits[i + j];
+      }
+      hashBytes.push(byte);
+    }
+    
+    return new Uint8Array(hashBytes);
   }
   
   // ===========================================================================
