@@ -17,7 +17,7 @@ This document outlines the development plan for a decentralized prediction marke
 | 3 | Frontend & Wallet | ✅ Complete |
 | 4 | Database & Persistence | ✅ Complete |
 | 5 | Covenant-Locked Orders | ✅ Complete |
-| 6 | Market Resolution | 🔄 In Progress |
+| 6 | Market Resolution | ✅ Complete |
 | 7 | Secondary Trading | 📋 Planned |
 | 8 | Production & Security | 📋 Planned |
 
@@ -223,7 +223,7 @@ npm run demo:covenant -- --cancel   # Test cancel flow
 
 ---
 
-## Phase 6: Market Resolution 🔄 IN PROGRESS
+## Phase 6: Market Resolution ✅ COMPLETE
 
 ### 6.1 Oracle System ✅
 
@@ -256,19 +256,19 @@ datasig oracleSig     // Oracle's signature
 - Verifies pre-resolution state (unresolved)
 - Calls resolution with oracle signature
 - Verifies post-resolution state on-chain
-- 7/8 tests passing on Chipnet
+- **All 8/8 tests passing on Chipnet**
 
-### 6.3 Token Redemption 🔄
+### 6.3 Token Redemption ✅
 
-**Status:** Partially implemented
+**Status:** Fully implemented and tested
 
 **Completed:**
-- [x] `redeem()` function exists in contract
+- [x] `redeem()` function in contract
 - [x] Redemption endpoint in coordinator (`POST /markets/:id/redeem`)
+- [x] Token address format handling (P2PKH token addresses preserved)
+- [x] End-to-end redemption testing (winning tokens → BCH)
 
 **Remaining Tasks:**
-- [ ] Fix token address format during activation (P2SH vs P2PKH)
-- [ ] End-to-end redemption testing
 - [ ] Frontend redemption UI
 
 ---
@@ -488,6 +488,8 @@ const PRICE_SCALE = 100000000;    // 100,000,000 = $1.00
 | Dec 13, 2025 | Covenant-locked orders (BuyOrder + SellOrder) tested on Chipnet |
 | Dec 11, 2025 | Market resolution with oracle signatures tested on Chipnet |
 | Dec 11, 2025 | Resolution test script added (`npm run test:resolution`) |
+| Dec 11, 2025 | Token redemption fully working (8/8 tests passing) |
+| Dec 11, 2025 | Full market lifecycle tested: create → activate → trade → resolve → redeem |
 
 ---
 

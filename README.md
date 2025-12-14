@@ -215,10 +215,11 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - MongoDB persistence
 - Market resolution (oracle-signed outcome)
 - Resolution state verification (on-chain)
+- Token redemption (winning tokens → BCH)
 
 ### 🔄 In Progress
-- Token redemption (post-resolution)
 - Secondary trading (post-activation)
+- Frontend redemption UI
 
 ### 📋 Planned
 - Production deployment
