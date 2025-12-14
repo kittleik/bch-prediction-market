@@ -7,10 +7,10 @@ const DB_NAME = 'bchpredict';
 // MongoDB client and database
 let client: MongoClient;
 let db: Db;
-let marketsCollection: Collection;
-let tradesCollection: Collection;
-let ordersCollection: Collection;
-let eventsCollection: Collection;
+let marketsCollection: Collection<MarketDoc>;
+let tradesCollection: Collection<TradeDoc>;
+let ordersCollection: Collection<OrderDoc>;
+let eventsCollection: Collection<EventDoc>;
 
 // Types (keeping same interface for compatibility)
 export interface Market {
