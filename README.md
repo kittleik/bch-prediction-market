@@ -93,6 +93,13 @@ npm run coordinator
 npm run dev
 ```
 
+### Run Tests
+
+```bash
+# Market resolution test (requires coordinator running)
+npm run test:resolution
+```
+
 ### Access Points
 
 | Service | URL |
@@ -206,11 +213,12 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Order book display
 - Price tracking
 - MongoDB persistence
+- Market resolution (oracle-signed outcome)
+- Resolution state verification (on-chain)
 
 ### 🔄 In Progress
+- Token redemption (post-resolution)
 - Secondary trading (post-activation)
-- Market resolution
-- Token redemption
 
 ### 📋 Planned
 - Production deployment

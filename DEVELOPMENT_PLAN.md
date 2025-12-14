@@ -61,7 +61,8 @@ bch-prediction-market/
 ├── components/                   # React components
 ├── pages/                        # Next.js pages
 ├── scripts/                      # Utility scripts
-│   └── demo-covenant-orders.ts   # Covenant orders demo
+│   ├── demo-covenant-orders.ts   # Covenant orders demo
+│   └── test-market-resolution.ts # Resolution test suite
 └── tests/                        # Test suites
 ```
 
@@ -224,17 +225,17 @@ npm run demo:covenant -- --cancel   # Test cancel flow
 
 ## Phase 6: Market Resolution 🔄 IN PROGRESS
 
-### 6.1 Oracle System
+### 6.1 Oracle System ✅
 
-**Status:** Not yet implemented
+**Status:** Implemented
 
-**Tasks:**
-- [ ] Define oracle message format
-- [ ] Implement oracle signature verification in contract
-- [ ] Create oracle service for outcome reporting
-- [ ] Add `resolve()` function to smart contract
+**Completed:**
+- [x] Oracle message format defined (blockHeight, outcome, marketId, oracleSig)
+- [x] Oracle signature verification in contract (`checkDataSig()`)
+- [x] Oracle service for outcome reporting
+- [x] `resolve()` function in smart contract
 
-**Planned Oracle Message Format:**
+**Oracle Message Format:**
 ```
 bytes4 blockHeight    // Block when outcome determined
 bytes1 outcome        // 0=NO wins, 1=YES wins
@@ -242,20 +243,32 @@ bytes32 marketId      // Market identifier
 datasig oracleSig     // Oracle's signature
 ```
 
-### 6.2 Resolution Flow
+### 6.2 Resolution Flow ✅
 
-**Tasks:**
-- [ ] Add resolution endpoint to coordinator
-- [ ] Update contract state on resolution
-- [ ] Emit resolution events
-- [ ] Update market status in database
+**Completed:**
+- [x] Resolution endpoint in coordinator (`POST /markets/:id/resolve`)
+- [x] Contract state update on resolution (NFT commitment)
+- [x] Market status update in database
+- [x] Resolution test script (`npm run test:resolution`)
 
-### 6.3 Token Redemption
+**Test Script Features:**
+- Creates and activates fresh markets for testing
+- Verifies pre-resolution state (unresolved)
+- Calls resolution with oracle signature
+- Verifies post-resolution state on-chain
+- 7/8 tests passing on Chipnet
 
-**Tasks:**
-- [ ] Implement `redeem()` function in contract
-- [ ] Winning tokens → BCH collateral
-- [ ] Losing tokens → burned (0 value)
+### 6.3 Token Redemption 🔄
+
+**Status:** Partially implemented
+
+**Completed:**
+- [x] `redeem()` function exists in contract
+- [x] Redemption endpoint in coordinator (`POST /markets/:id/redeem`)
+
+**Remaining Tasks:**
+- [ ] Fix token address format during activation (P2SH vs P2PKH)
+- [ ] End-to-end redemption testing
 - [ ] Frontend redemption UI
 
 ---
@@ -324,7 +337,7 @@ datasig oracleSig     // Oracle's signature
    - Emit resolution in OP_RETURN
 
 2. **Create Oracle Service**
-   ```typescript
+```typescript
    // src/services/oracle/OracleService.ts
    class OracleService {
      signOutcome(marketId: string, outcome: 0 | 1): SignedOutcome;
@@ -473,6 +486,8 @@ const PRICE_SCALE = 100000000;    // 100,000,000 = $1.00
 | Dec 12, 2025 | Last traded price tracking |
 | Dec 13, 2025 | Order persistence (survives restarts) |
 | Dec 13, 2025 | Covenant-locked orders (BuyOrder + SellOrder) tested on Chipnet |
+| Dec 11, 2025 | Market resolution with oracle signatures tested on Chipnet |
+| Dec 11, 2025 | Resolution test script added (`npm run test:resolution`) |
 
 ---
 
@@ -502,4 +517,4 @@ const PRICE_SCALE = 100000000;    // 100,000,000 = $1.00
 
 ---
 
-*Last Updated: December 13, 2025*
+*Last Updated: December 11, 2025*

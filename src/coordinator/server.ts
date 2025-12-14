@@ -38,7 +38,7 @@ import {
 } from '../sdk/types.js';
 import { Contract } from 'cashscript';
 import ConditionalTokensArtifact from '../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
-import { resolveMarket as dbResolveMarket } from '../db/index.js';
+import { resolveMarket as dbResolveMarket, getAllMarketsFromDb } from '../db/index.js';
 
 /**
  * Convert a regular BCH address to a token-aware address
@@ -512,6 +512,7 @@ app.post('/markets/:id/mint', async (c) => {
     // Note: In production, we'd reconstruct the ActiveMarket object
     // For now, we'll do the minting directly using the stored UTXO info
     
+    // Use yesCategoryTxid (TXID format) to match UTXOs from ElectrumNetworkProvider
     const tokenCategory = tokenType === 'YES' || tokenType === 'yes'
       ? storedMarket.yesCategoryTxid
       : storedMarket.noCategoryTxid;
@@ -547,6 +548,13 @@ app.post('/markets/:id/mint', async (c) => {
     const sigTemplate = new SignatureTemplate(coordinator.privateKey);
     const tokenAmount = BigInt(amount);
     
+    // Use the category from the found minting NFT to ensure exact byte match
+    const actualCategory = mintingNft.token!.category;
+    console.log(`[Coordinator] Found minting NFT with category: ${actualCategory}`);
+    console.log(`[Coordinator] Minting NFT UTXO: ${mintingNft.txid}:${mintingNft.vout}`);
+    console.log(`[Coordinator] Minting NFT has capability: ${mintingNft.token?.nft?.capability}`);
+    console.log(`[Coordinator] Minting NFT satoshis: ${mintingNft.satoshis}`);
+    
     const tx = new TransactionBuilder({ provider })
       .addInput(mintingNft, sigTemplate.unlockP2PKH())
       .addInput(feeUtxo, sigTemplate.unlockP2PKH())
@@ -555,7 +563,7 @@ app.post('/markets/:id/mint', async (c) => {
         to: coordinator.tokenAddress,
         amount: 1000n,
         token: {
-          category: tokenCategory,
+          category: actualCategory,
           amount: 0n,
           nft: {
             capability: 'minting',
@@ -568,7 +576,7 @@ app.post('/markets/:id/mint', async (c) => {
         to: recipientTokenAddress,
         amount: 1000n,
         token: {
-          category: tokenCategory,
+          category: actualCategory,
           amount: tokenAmount,
         },
       });
@@ -1126,6 +1134,37 @@ serve({
 });
 
 console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
+
+// Load markets from database on startup
+(async () => {
+  try {
+    const dbMarkets = await getAllMarketsFromDb();
+    for (const market of dbMarkets) {
+      // Convert DB market to StoredMarket format
+      // Note: DB uses snake_case (yes_category), StoredMarket uses camelCase
+      const storedMarket: StoredMarket = {
+        id: market.id,
+        question: market.question,
+        oraclePk: Buffer.from(oracle.publicKey).toString('hex'),
+        minResolutionBlock: 0,
+        createdAt: new Date(market.created_at).toISOString(),
+        status: market.status as 'pending' | 'active',
+        yesCategory: market.yes_category || undefined,
+        noCategory: market.no_category || undefined,
+        contractAddress: market.contract_address || undefined,
+        yesCategoryTxid: market.yes_category || undefined,
+        noCategoryTxid: market.no_category || undefined,
+        activatedAt: market.activated_at ? new Date(market.activated_at).toISOString() : undefined,
+        genesisTxid: market.yes_category || undefined, // Using yesCategory as proxy
+        outcome: market.outcome === 1 ? 'yes' : market.outcome === 0 ? 'no' : undefined,
+      };
+      marketRegistry.set(market.id, storedMarket);
+    }
+    console.log(`[DB] Loaded ${dbMarkets.length} markets from database`);
+  } catch (err) {
+    console.warn('[DB] Failed to load markets from database:', err);
+  }
+})();
 
 // Register existing markets with order book on startup (with delay to let orderbook start)
 setTimeout(async () => {
