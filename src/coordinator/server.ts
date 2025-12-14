@@ -44,11 +44,19 @@ import { resolveMarket as dbResolveMarket, getAllMarketsFromDb } from '../db/ind
  * Convert a regular BCH address to a token-aware address
  * Regular: bchtest:q... (p2pkh) or bchtest:p... (p2sh)
  * Token:   bchtest:z... (p2pkhWithTokens) or bchtest:r... (p2shWithTokens)
+ * 
+ * If already a token address, returns unchanged.
  */
 function toTokenAddress(address: string): string {
   const decoded = decodeCashAddress(address);
   if (typeof decoded === 'string') {
     throw new Error(`Invalid address: ${decoded}`);
+  }
+
+  // If already a token-aware address, return as-is
+  if (decoded.type === CashAddressType.p2pkhWithTokens || 
+      decoded.type === CashAddressType.p2shWithTokens) {
+    return address;
   }
 
   // Determine the network prefix

@@ -326,11 +326,11 @@ async function checkWinningTokensFromActivation(
   
   try {
     const tokenType = outcome === 1 ? 'YES' : 'NO';
-    // Use yesCategory (standard hex) since that's what ElectrumNetworkProvider returns
-    const winningCategory = outcome === 1 ? market.yesCategory : market.noCategory;
+    // Use yesCategoryTxid (unreversed) since that's what ElectrumNetworkProvider returns
+    const winningCategory = outcome === 1 ? market.yesCategoryTxid : market.noCategoryTxid;
     
     console.log(`Checking for ${tokenType} tokens from market activation...`);
-    console.log(`Winning category (hex): ${winningCategory?.slice(0, 16)}...`);
+    console.log(`Winning category (txid): ${winningCategory?.slice(0, 16)}...`);
     
     // During activation, Alice gets YES tokens and Bob gets NO tokens
     const winnerName = outcome === 1 ? 'Alice' : 'Bob';
@@ -501,10 +501,10 @@ async function findWinningTokens(
   console.log('\n=== Test 7: Find Winning Tokens ===\n');
   
   try {
-  // Use yesCategory (standard hex) since that's what ElectrumNetworkProvider returns
+  // Use yesCategoryTxid (unreversed) since that's what ElectrumNetworkProvider returns
   const winningCategory = market.outcome === 'yes' 
-    ? market.yesCategory 
-    : market.noCategory;
+    ? market.yesCategoryTxid 
+    : market.noCategoryTxid;
     
     console.log(`Looking for ${market.outcome?.toUpperCase()} tokens...`);
     console.log(`Winning category: ${winningCategory?.slice(0, 16)}...`);
