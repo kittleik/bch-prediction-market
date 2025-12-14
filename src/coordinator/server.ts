@@ -38,7 +38,19 @@ import {
 } from '../sdk/types.js';
 import { Contract } from 'cashscript';
 import ConditionalTokensArtifact from '../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
-import { resolveMarket as dbResolveMarket, getAllMarketsFromDb } from '../db/index.js';
+import { 
+  resolveMarket as dbResolveMarket, 
+  getAllMarketsFromDb,
+  createEvent as dbCreateEvent,
+  getEvent as dbGetEvent,
+  getAllEvents as dbGetAllEvents,
+  activateEvent as dbActivateEvent,
+  resolveEvent as dbResolveEvent,
+  getEventWithMarkets,
+  getEventProbabilities,
+  Event as DbEvent,
+} from '../db/index.js';
+import MultiOutcomeMarketArtifact from '../../artifacts/MultiOutcomeMarket.json' with { type: 'json' };
 
 /**
  * Convert a regular BCH address to a token-aware address
@@ -1099,6 +1111,627 @@ app.get('/markets/:id/supply', async (c) => {
   }
 });
 
+// =============================================================================
+// MULTI-OUTCOME EVENT ENDPOINTS
+// =============================================================================
+
+/**
+ * Stored event (in-memory registry)
+ * Supports both pending and active events
+ */
+interface StoredEvent {
+  id: string;
+  name: string;
+  description: string;
+  outcomes: string[];
+  oraclePk: string;
+  minResolutionBlock: number;
+  status: 'pending' | 'active' | 'resolved';
+  createdAt: string;
+  
+  // Active event fields (set after activation)
+  contractAddress?: string;
+  tokenAddress?: string;
+  marketIds?: string[];
+  outcomeCategories?: Array<{
+    index: number;
+    name: string;
+    categoryTxid: string;
+    categoryHex: string;
+  }>;
+  activatedAt?: string;
+  genesisTxid?: string;
+  totalCollateral?: string;
+  
+  // Resolution fields
+  winningOutcome?: number;
+  resolvedAt?: string;
+  resolutionTxid?: string;
+}
+
+// In-memory event registry
+const eventRegistry = new Map<string, StoredEvent>();
+
+/**
+ * Create a new multi-outcome event
+ * 
+ * POST /events
+ * Body: { name, description, outcomes[], minResolutionBlock }
+ */
+app.post('/events', async (c) => {
+  try {
+    const body = await c.req.json();
+    const { name, description, outcomes, minResolutionBlock } = body;
+    
+    // Validation
+    if (!name || typeof name !== 'string') {
+      return c.json({ error: 'name is required' }, 400);
+    }
+    if (!outcomes || !Array.isArray(outcomes) || outcomes.length < 2) {
+      return c.json({ error: 'outcomes must be an array with at least 2 elements' }, 400);
+    }
+    if (outcomes.length > 10) {
+      return c.json({ error: 'Maximum 10 outcomes allowed' }, 400);
+    }
+    if (minResolutionBlock === undefined || minResolutionBlock === null || typeof minResolutionBlock !== 'number') {
+      return c.json({ error: 'minResolutionBlock is required' }, 400);
+    }
+    
+    console.log(`\n[Coordinator] Creating multi-outcome event: ${name}`);
+    console.log(`  Outcomes: ${outcomes.join(', ')}`);
+    
+    // Generate unique event ID
+    const id = `event_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    
+    // Get oracle public key
+    const oraclePkHex = Buffer.from(oracle.publicKey).toString('hex');
+    
+    // Create event in database
+    const { event: dbEvent, markets: dbMarkets } = await dbCreateEvent({
+      id,
+      name,
+      description: description || '',
+      outcomes,
+      oraclePk: oraclePkHex,
+      minResolutionBlock,
+    });
+    
+    // Store in registry
+    const storedEvent: StoredEvent = {
+      id,
+      name,
+      description: description || '',
+      outcomes,
+      oraclePk: oraclePkHex,
+      minResolutionBlock,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+      marketIds: dbMarkets.map(m => m.id),
+    };
+    
+    eventRegistry.set(id, storedEvent);
+    
+    console.log(`[Coordinator] Event created: ${id}`);
+    
+    return c.json({
+      success: true,
+      event: storedEvent,
+      markets: dbMarkets.map(m => ({
+        id: m.id,
+        question: m.question,
+        outcomeIndex: m.outcome_index,
+        outcomeName: m.outcome_name,
+      })),
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Event creation failed:', error);
+    return c.json({ error: error.message }, 500);
+  }
+});
+
+/**
+ * List all events
+ * 
+ * GET /events
+ * Query: ?status=pending|active|resolved
+ */
+app.get('/events', async (c) => {
+  const status = c.req.query('status');
+  
+  let events = Array.from(eventRegistry.values());
+  
+  if (status) {
+    events = events.filter(e => e.status === status);
+  }
+  
+  return c.json({
+    total: events.length,
+    events: events.map(e => ({
+      id: e.id,
+      name: e.name,
+      description: e.description,
+      outcomes: e.outcomes,
+      status: e.status,
+      createdAt: e.createdAt,
+      activatedAt: e.activatedAt,
+      winningOutcome: e.winningOutcome,
+      contractAddress: e.contractAddress,
+    })),
+  });
+});
+
+/**
+ * Get event details
+ * 
+ * GET /events/:id
+ */
+app.get('/events/:id', async (c) => {
+  const id = c.req.param('id');
+  const event = eventRegistry.get(id);
+  
+  if (!event) {
+    return c.json({ error: 'Event not found' }, 404);
+  }
+  
+  // Get probabilities if event is active
+  let probabilities = null;
+  if (event.status === 'active') {
+    const probResult = await getEventProbabilities(id);
+    if (probResult) {
+      probabilities = probResult;
+    }
+  }
+  
+  return c.json({
+    event,
+    probabilities,
+  });
+});
+
+/**
+ * Activate a pending event
+ * 
+ * POST /events/:id/activate
+ * Body: { orders: [{ outcomeIndex, amount, bchAmount, walletAddress, tokenAddress }] }
+ */
+app.post('/events/:id/activate', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { orders } = body;
+    
+    const event = eventRegistry.get(id);
+    if (!event) {
+      return c.json({ error: 'Event not found' }, 404);
+    }
+    
+    if (event.status !== 'pending') {
+      return c.json({ error: 'Event already activated' }, 400);
+    }
+    
+    if (!orders || !Array.isArray(orders) || orders.length === 0) {
+      return c.json({ 
+        error: 'orders array is required',
+        example: [{ outcomeIndex: 0, amount: '100000', bchAmount: '50000' }],
+      }, 400);
+    }
+    
+    console.log(`\n[Coordinator] Activating event: ${event.name}`);
+    console.log(`  Orders for ${orders.length} outcomes`);
+    
+    // Convert eventId to bytes32
+    const eventIdBytes = new TextEncoder().encode(id);
+    const eventIdPadded = new Uint8Array(32);
+    eventIdPadded.set(eventIdBytes.slice(0, 32));
+    
+    // Create contract instance
+    const contract = new Contract(
+      MultiOutcomeMarketArtifact,
+      [
+        eventIdPadded,
+        BigInt(event.outcomes.length),
+        hexToBin(event.oraclePk),
+        BigInt(event.minResolutionBlock),
+      ],
+      { provider },
+    );
+    
+    console.log(`  Contract address: ${contract.address}`);
+    
+    // Create pre-genesis UTXOs for each outcome
+    const preGenesisTxids: string[] = [];
+    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    
+    for (let i = 0; i < event.outcomes.length; i++) {
+      console.log(`  Creating pre-genesis for outcome ${i}: "${event.outcomes[i]}"`);
+      
+      // Get funding UTXO
+      const utxos = await provider.getUtxos(coordinator.address);
+      const fundingUtxo = utxos.find(u => !u.token && u.satoshis >= 2000n);
+      
+      if (!fundingUtxo) {
+        return c.json({ error: 'Coordinator needs BCH for pre-genesis' }, 500);
+      }
+      
+      const preGenesisTx = new TransactionBuilder({ provider })
+        .addInput(fundingUtxo, sigTemplate.unlockP2PKH())
+        .addOutput({ to: coordinator.address, amount: 1000n });
+      
+      const change = fundingUtxo.satoshis - 1500n;
+      if (change > 546n) {
+        preGenesisTx.addOutput({ to: coordinator.address, amount: change });
+      }
+      
+      const result = await preGenesisTx.send();
+      const txid = typeof result === 'string' ? result : result.txid;
+      preGenesisTxids.push(txid);
+      
+      console.log(`    Pre-genesis TX: ${txid.slice(0, 16)}...`);
+      
+      // Wait between pre-genesis transactions
+      await new Promise(r => setTimeout(r, 2000));
+    }
+    
+    // Wait for propagation
+    console.log('  Waiting for pre-genesis propagation...');
+    await new Promise(r => setTimeout(r, 5000));
+    
+    // Build genesis transaction
+    console.log('  Building genesis transaction...');
+    
+    // Calculate totals
+    let totalCollateral = 0n;
+    for (const order of orders) {
+      totalCollateral += BigInt(order.bchAmount || 0);
+    }
+    
+    // Get coordinator UTXOs
+    let allUtxos = await provider.getUtxos(coordinator.address);
+    
+    // Find pre-genesis UTXOs and BCH funding
+    const preGenesisUtxos: any[] = [];
+    for (const txid of preGenesisTxids) {
+      const utxo = allUtxos.find(u => u.txid === txid && u.vout === 0);
+      if (!utxo) {
+        return c.json({ error: `Pre-genesis UTXO not found: ${txid}` }, 500);
+      }
+      preGenesisUtxos.push(utxo);
+    }
+    
+    // Get BCH funding
+    const bchUtxos = allUtxos.filter(u => 
+      !u.token && 
+      !preGenesisTxids.includes(u.txid)
+    );
+    
+    let fundingTotal = 0n;
+    const fundingUtxos: any[] = [];
+    for (const utxo of bchUtxos) {
+      if (fundingTotal >= totalCollateral + 50000n) break;
+      fundingUtxos.push(utxo);
+      fundingTotal += utxo.satoshis;
+    }
+    
+    if (fundingTotal < totalCollateral + 20000n) {
+      return c.json({ 
+        error: 'Insufficient BCH funding',
+        required: (totalCollateral + 20000n).toString(),
+        available: fundingTotal.toString(),
+      }, 500);
+    }
+    
+    // Build the transaction
+    let tx = new TransactionBuilder({ provider });
+    
+    // Add pre-genesis inputs (one per outcome)
+    for (const utxo of preGenesisUtxos) {
+      tx = tx.addInput(utxo, sigTemplate.unlockP2PKH());
+    }
+    
+    // Add BCH funding inputs
+    for (const utxo of fundingUtxos) {
+      tx = tx.addInput(utxo, sigTemplate.unlockP2PKH());
+    }
+    
+    // Output 0: Contract state with initial state NFT and collateral
+    const stateCategory = preGenesisTxids[0];
+    const initialState = new Uint8Array(38); // All zeros = unresolved
+    
+    tx = tx.addOutput({
+      to: contract.tokenAddress,
+      amount: totalCollateral > 0n ? totalCollateral : 10000n,
+      token: {
+        category: stateCategory,
+        amount: 0n,
+        nft: {
+          capability: 'mutable',
+          commitment: Buffer.from(initialState).toString('hex'),
+        },
+      },
+    });
+    
+    // Create outcome categories
+    const outcomeCategories: StoredEvent['outcomeCategories'] = [];
+    
+    // Outputs for each outcome
+    for (let i = 0; i < event.outcomes.length; i++) {
+      const categoryTxid = preGenesisTxids[i];
+      const order = orders.find((o: any) => o.outcomeIndex === i);
+      
+      // Reverse txid bytes for category hex
+      const categoryHex = categoryTxid.match(/.{2}/g)?.reverse().join('') || categoryTxid;
+      
+      outcomeCategories.push({
+        index: i,
+        name: event.outcomes[i],
+        categoryTxid,
+        categoryHex,
+      });
+      
+      // Minting NFT output (coordinator keeps for future minting)
+      tx = tx.addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: categoryTxid,
+          amount: 0n,
+          nft: {
+            capability: 'minting',
+            commitment: '',
+          },
+        },
+      });
+      
+      // Token output to buyer (if order exists for this outcome)
+      if (order && order.amount) {
+        const recipientAddress = order.tokenAddress || coordinator.tokenAddress;
+        
+        tx = tx.addOutput({
+          to: toTokenAddress(recipientAddress),
+          amount: 1000n,
+          token: {
+            category: categoryTxid,
+            amount: BigInt(order.amount),
+          },
+        });
+      }
+    }
+    
+    // Change output
+    const inputTotal = preGenesisUtxos.reduce((s, u) => s + u.satoshis, 0n) + fundingTotal;
+    const outputCount = BigInt(1 + event.outcomes.length * 2); // state + (minting + tokens) per outcome
+    const changeAmount = inputTotal - totalCollateral - (outputCount * 1000n) - 5000n;
+    
+    if (changeAmount > 546n) {
+      tx = tx.addOutput({ to: coordinator.address, amount: changeAmount });
+    }
+    
+    // Build and broadcast
+    const txHex = await tx.build();
+    const genesisTxid = await provider.sendRawTransaction(txHex);
+    
+    console.log(`  Genesis TX: ${genesisTxid}`);
+    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${genesisTxid}`);
+    
+    // Update database
+    const marketActivations = event.marketIds?.map((marketId, i) => ({
+      marketId,
+      yesCategory: outcomeCategories[i].categoryHex,
+      noCategory: outcomeCategories[i].categoryHex,
+      yesPrice: 1.0 / event.outcomes.length, // Default equal probability
+      noPrice: 1 - (1.0 / event.outcomes.length),
+    })) || [];
+    
+    await dbActivateEvent(id, contract.address, marketActivations);
+    
+    // Update registry
+    event.status = 'active';
+    event.contractAddress = contract.address;
+    event.tokenAddress = contract.tokenAddress;
+    event.outcomeCategories = outcomeCategories;
+    event.activatedAt = new Date().toISOString();
+    event.genesisTxid = genesisTxid;
+    event.totalCollateral = totalCollateral.toString();
+    
+    eventRegistry.set(id, event);
+    
+    console.log(`[Coordinator] Event activated successfully`);
+    
+    return c.json({
+      success: true,
+      event,
+      genesisTxid,
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${genesisTxid}`,
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Event activation failed:', error);
+    return c.json({ error: error.message, stack: error.stack }, 500);
+  }
+});
+
+/**
+ * Resolve a multi-outcome event
+ * 
+ * POST /events/:id/resolve
+ * Body: { winningOutcome, oracleSignature? }
+ * 
+ * If oracleSignature is not provided, the coordinator signs with the oracle key
+ * (for testing purposes only)
+ */
+app.post('/events/:id/resolve', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { winningOutcome } = body;
+    
+    const event = eventRegistry.get(id);
+    if (!event) {
+      return c.json({ error: 'Event not found' }, 404);
+    }
+    
+    if (event.status !== 'active') {
+      return c.json({ error: 'Event must be active to resolve' }, 400);
+    }
+    
+    if (typeof winningOutcome !== 'number' || winningOutcome < 0 || winningOutcome >= event.outcomes.length) {
+      return c.json({ 
+        error: 'Invalid winningOutcome',
+        validRange: `0 to ${event.outcomes.length - 1}`,
+        outcomes: event.outcomes,
+      }, 400);
+    }
+    
+    console.log(`\n[Coordinator] Resolving event: ${event.name}`);
+    console.log(`  Winning outcome: ${winningOutcome} - "${event.outcomes[winningOutcome]}"`);
+    
+    // Get current block height
+    const blockHeight = await provider.getBlockHeight();
+    
+    // Build oracle message: eventId (32) + blockHeight (4) + winningOutcome (1)
+    const eventIdBytes = new TextEncoder().encode(id);
+    const eventIdPadded = new Uint8Array(32);
+    eventIdPadded.set(eventIdBytes.slice(0, 32));
+    
+    const blockHeightBytes = new Uint8Array(4);
+    new DataView(blockHeightBytes.buffer).setUint32(0, blockHeight, true);
+    
+    const oracleMessage = new Uint8Array([
+      ...eventIdPadded,
+      ...blockHeightBytes,
+      winningOutcome,
+    ]);
+    
+    // Sign with oracle key (in production, this would come from external oracle)
+    const { signData } = await import('../../scripts/common.js');
+    const oracleSignature = signData(oracle.privateKey, oracleMessage);
+    
+    // Get contract state UTXO
+    const contractUtxos = await provider.getUtxos(event.tokenAddress!);
+    const stateUtxo = contractUtxos.find(u => u.token?.nft?.capability === 'mutable');
+    
+    if (!stateUtxo) {
+      return c.json({ error: 'Contract state UTXO not found' }, 500);
+    }
+    
+    // Get winning category
+    const winningCategory = event.outcomeCategories![winningOutcome];
+    const winningCategoryBytes = hexToBin(winningCategory.categoryHex);
+    
+    // Build resolved state
+    const resolvedState = new Uint8Array(38);
+    resolvedState[0] = 0x01; // resolved
+    resolvedState[1] = winningOutcome;
+    resolvedState.set(blockHeightBytes, 2);
+    resolvedState.set(winningCategoryBytes.slice(0, 32), 6);
+    
+    // Create contract instance
+    const contract = new Contract(
+      MultiOutcomeMarketArtifact,
+      [
+        eventIdPadded,
+        BigInt(event.outcomes.length),
+        hexToBin(event.oraclePk),
+        BigInt(event.minResolutionBlock),
+      ],
+      { provider },
+    );
+    
+    // Build resolution transaction
+    // IMPORTANT: Must set locktime to blockHeight because contract requires tx.time >= blockHeight
+    const tx = new TransactionBuilder({ provider })
+      .setLocktime(blockHeight)
+      .addInput(stateUtxo, contract.unlock.resolve(
+        oracleSignature,
+        oracleMessage,
+        winningCategoryBytes,
+      ))
+      .addOutput({
+        to: event.tokenAddress!,
+        amount: stateUtxo.satoshis - 1000n,
+        token: {
+          category: stateUtxo.token!.category,
+          amount: 0n,
+          nft: {
+            capability: 'mutable',
+            commitment: Buffer.from(resolvedState).toString('hex'),
+          },
+        },
+      });
+    
+    const txHex = await tx.build();
+    const resolutionTxid = await provider.sendRawTransaction(txHex);
+    
+    console.log(`  Resolution TX: ${resolutionTxid}`);
+    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${resolutionTxid}`);
+    
+    // Update database
+    await dbResolveEvent(id, winningOutcome, resolutionTxid);
+    
+    // Update registry
+    event.status = 'resolved';
+    event.winningOutcome = winningOutcome;
+    event.resolvedAt = new Date().toISOString();
+    event.resolutionTxid = resolutionTxid;
+    
+    eventRegistry.set(id, event);
+    
+    console.log(`[Coordinator] Event resolved successfully`);
+    
+    return c.json({
+      success: true,
+      event,
+      winningOutcome,
+      winningOutcomeName: event.outcomes[winningOutcome],
+      resolutionTxid,
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${resolutionTxid}`,
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Event resolution failed:', error);
+    return c.json({ error: error.message, stack: error.stack }, 500);
+  }
+});
+
+/**
+ * Get event probabilities
+ * 
+ * GET /events/:id/probabilities
+ */
+app.get('/events/:id/probabilities', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const event = eventRegistry.get(id);
+    
+    if (!event) {
+      return c.json({ error: 'Event not found' }, 404);
+    }
+    
+    if (event.status !== 'active') {
+      return c.json({ 
+        error: 'Event must be active to get probabilities',
+        status: event.status,
+      }, 400);
+    }
+    
+    const probabilities = await getEventProbabilities(id);
+    
+    if (!probabilities) {
+      return c.json({ error: 'Could not calculate probabilities' }, 500);
+    }
+    
+    return c.json({
+      eventId: id,
+      eventName: event.name,
+      ...probabilities,
+    });
+    
+  } catch (error: any) {
+    return c.json({ error: error.message }, 500);
+  }
+});
+
 // Get coordinator info
 app.get('/coordinator', async (c) => {
   try {
@@ -1143,9 +1776,10 @@ serve({
 
 console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
 
-// Load markets from database on startup
+// Load markets and events from database on startup
 (async () => {
   try {
+    // Load markets
     const dbMarkets = await getAllMarketsFromDb();
     for (const market of dbMarkets) {
       // Convert DB market to StoredMarket format
@@ -1169,8 +1803,31 @@ console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
       marketRegistry.set(market.id, storedMarket);
     }
     console.log(`[DB] Loaded ${dbMarkets.length} markets from database`);
+    
+    // Load events
+    const dbEvents = await dbGetAllEvents();
+    for (const event of dbEvents) {
+      const storedEvent: StoredEvent = {
+        id: event.id,
+        name: event.name,
+        description: event.description,
+        outcomes: event.outcomes,
+        oraclePk: event.oracle_pk,
+        minResolutionBlock: event.min_resolution_block,
+        status: event.status as 'pending' | 'active' | 'resolved',
+        createdAt: new Date(event.created_at).toISOString(),
+        contractAddress: event.contract_address || undefined,
+        marketIds: event.market_ids,
+        activatedAt: event.activated_at ? new Date(event.activated_at).toISOString() : undefined,
+        winningOutcome: event.winning_outcome ?? undefined,
+        resolvedAt: event.resolved_at ? new Date(event.resolved_at).toISOString() : undefined,
+        resolutionTxid: event.resolution_txid || undefined,
+      };
+      eventRegistry.set(event.id, storedEvent);
+    }
+    console.log(`[DB] Loaded ${dbEvents.length} events from database`);
   } catch (err) {
-    console.warn('[DB] Failed to load markets from database:', err);
+    console.warn('[DB] Failed to load from database:', err);
   }
 })();
 
@@ -1185,6 +1842,7 @@ setTimeout(async () => {
 }, 3000);
 console.log('\nEndpoints:');
 console.log('  GET  /                    - Health check');
+console.log('\n  Binary Markets:');
 console.log('  GET  /markets             - List all markets');
 console.log('  POST /markets             - Register new market (off-chain)');
 console.log('  GET  /markets/:id         - Get market details');
@@ -1194,4 +1852,12 @@ console.log('  POST /markets/:id/redeem   - Redeem winning tokens');
 console.log('  POST /markets/:id/mint     - Mint additional tokens');
 console.log('  POST /markets/:id/transfer - Transfer existing tokens');
 console.log('  GET  /markets/:id/supply   - Get coordinator token supply');
+console.log('\n  Multi-Outcome Events:');
+console.log('  GET  /events              - List all events');
+console.log('  POST /events              - Create new multi-outcome event');
+console.log('  GET  /events/:id          - Get event details');
+console.log('  POST /events/:id/activate - Activate event (first trades)');
+console.log('  POST /events/:id/resolve  - Resolve event with winning outcome');
+console.log('  GET  /events/:id/probabilities - Get implied probabilities');
+console.log('\n  Admin:');
 console.log('  GET  /coordinator          - Coordinator info');

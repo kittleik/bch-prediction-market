@@ -276,9 +276,9 @@ export class MarketFactory {
    * OPTIMIZATION: Uses the SMALLEST suitable UTXO to avoid fragmenting large UTXOs
    */
   private async createPreGenesisUtxo(label: string): Promise<{
-    txid: string;
-    vout: number;
-    satoshis: bigint;
+      txid: string;
+      vout: number;
+      satoshis: bigint;
   }> {
     const utxos = await this.provider.getUtxos(this.wallet.address);
     
@@ -696,11 +696,11 @@ export class MarketFactory {
     
     // Check market is resolved
     const commitment = contractUtxo.token?.nft?.commitment;
-    const commitmentBytes = typeof commitment === 'string' 
-      ? hexToBin(commitment) 
-      : commitment;
-    if (!commitmentBytes || commitmentBytes[0] !== 0x01) {
-      throw new Error('Market not yet resolved');
+      const commitmentBytes = typeof commitment === 'string' 
+        ? hexToBin(commitment) 
+        : commitment;
+      if (!commitmentBytes || commitmentBytes[0] !== 0x01) {
+        throw new Error('Market not yet resolved');
     }
     
     console.log(`  Contract UTXO: ${contractUtxo.txid}:${contractUtxo.vout} (${contractUtxo.satoshis} sats)`);

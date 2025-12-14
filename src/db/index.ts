@@ -1,7 +1,7 @@
 import { MongoClient, Db, Collection, ObjectId } from 'mongodb';
 
-// MongoDB connection string
-const MONGO_URI = 'mongodb://10.0.0.114:27027/bchpredict';
+// MongoDB connection string (use env var or default to local Docker). Swap to mongodb://10.0.0.114:27027/bchpredict if at the office.
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/bchpredict';
 const DB_NAME = 'bchpredict';
 
 // MongoDB client and database
@@ -10,6 +10,7 @@ let db: Db;
 let marketsCollection: Collection;
 let tradesCollection: Collection;
 let ordersCollection: Collection;
+let eventsCollection: Collection;
 
 // Types (keeping same interface for compatibility)
 export interface Market {
@@ -27,6 +28,33 @@ export interface Market {
   outcome: 0 | 1 | null;           // 0=NO wins, 1=YES wins, null=not resolved
   resolved_at: number | null;       // Resolution timestamp
   resolution_txid: string | null;   // Resolution transaction
+  // Multi-outcome event fields
+  event_id: string | null;          // Reference to parent event (null for standalone markets)
+  outcome_index: number | null;     // Index within event (0, 1, 2...)
+  outcome_name: string | null;      // Human-readable outcome name ("Home Win", "Draw", etc.)
+}
+
+/**
+ * Multi-outcome event (groups multiple markets for mutually exclusive outcomes)
+ * 
+ * Example: Football match with 3 outcomes (Home Win, Draw, Away Win)
+ * Each outcome is represented as a separate market.
+ */
+export interface Event {
+  id: string;
+  name: string;                     // "Team A vs Team B"
+  description: string;
+  outcomes: string[];               // ["Home Win", "Draw", "Away Win"]
+  market_ids: string[];             // References to individual markets
+  oracle_pk: string;                // Oracle public key (hex)
+  min_resolution_block: number;
+  status: 'pending' | 'active' | 'resolved';
+  winning_outcome: number | null;   // Index of winning outcome (0, 1, 2...)
+  contract_address: string | null;  // Shared contract address
+  created_at: number;
+  activated_at: number | null;
+  resolved_at: number | null;
+  resolution_txid: string | null;
 }
 
 export interface Trade {
@@ -79,6 +107,27 @@ interface MarketDoc {
   outcome: 0 | 1 | null;
   resolvedAt: number | null;
   resolutionTxid: string | null;
+  // Multi-outcome event fields
+  eventId: string | null;
+  outcomeIndex: number | null;
+  outcomeName: string | null;
+}
+
+interface EventDoc {
+  _id: string;
+  name: string;
+  description: string;
+  outcomes: string[];
+  marketIds: string[];
+  oraclePk: string;
+  minResolutionBlock: number;
+  status: 'pending' | 'active' | 'resolved';
+  winningOutcome: number | null;
+  contractAddress: string | null;
+  createdAt: number;
+  activatedAt: number | null;
+  resolvedAt: number | null;
+  resolutionTxid: string | null;
 }
 
 interface TradeDoc {
@@ -129,6 +178,30 @@ function docToMarket(doc: MarketDoc): Market {
     created_at: doc.createdAt,
     activated_at: doc.activatedAt,
     outcome: doc.outcome ?? null,
+    resolved_at: doc.resolvedAt ?? null,
+    resolution_txid: doc.resolutionTxid ?? null,
+    // Multi-outcome event fields
+    event_id: doc.eventId ?? null,
+    outcome_index: doc.outcomeIndex ?? null,
+    outcome_name: doc.outcomeName ?? null,
+  };
+}
+
+// Convert MongoDB document to Event interface
+function docToEvent(doc: EventDoc): Event {
+  return {
+    id: doc._id,
+    name: doc.name,
+    description: doc.description,
+    outcomes: doc.outcomes,
+    market_ids: doc.marketIds,
+    oracle_pk: doc.oraclePk,
+    min_resolution_block: doc.minResolutionBlock,
+    status: doc.status,
+    winning_outcome: doc.winningOutcome,
+    contract_address: doc.contractAddress,
+    created_at: doc.createdAt,
+    activated_at: doc.activatedAt ?? null,
     resolved_at: doc.resolvedAt ?? null,
     resolution_txid: doc.resolutionTxid ?? null,
   };
@@ -185,15 +258,19 @@ async function initDb(): Promise<void> {
     marketsCollection = db.collection('markets');
     tradesCollection = db.collection('trades');
     ordersCollection = db.collection('orders');
+    eventsCollection = db.collection('events');
     
     // Create indexes
     await marketsCollection.createIndex({ createdAt: -1 });
+    await marketsCollection.createIndex({ eventId: 1 });
     await tradesCollection.createIndex({ marketId: 1 });
     await tradesCollection.createIndex({ createdAt: -1 });
     await ordersCollection.createIndex({ marketId: 1 });
     await ordersCollection.createIndex({ maker: 1 });
     await ordersCollection.createIndex({ status: 1 });
     await ordersCollection.createIndex({ createdAt: -1 });
+    await eventsCollection.createIndex({ createdAt: -1 });
+    await eventsCollection.createIndex({ status: 1 });
     
     console.log('[DB] MongoDB connected to:', MONGO_URI);
   } catch (error) {
@@ -211,7 +288,15 @@ async function ensureDb(): Promise<void> {
 
 // CRUD Functions
 
-export async function createMarket(id: string, question: string): Promise<Market> {
+export async function createMarket(
+  id: string, 
+  question: string,
+  options?: {
+    eventId?: string;
+    outcomeIndex?: number;
+    outcomeName?: string;
+  }
+): Promise<Market> {
   await ensureDb();
   
   const now = Date.now();
@@ -229,10 +314,14 @@ export async function createMarket(id: string, question: string): Promise<Market
     outcome: null,
     resolvedAt: null,
     resolutionTxid: null,
+    // Multi-outcome event fields
+    eventId: options?.eventId ?? null,
+    outcomeIndex: options?.outcomeIndex ?? null,
+    outcomeName: options?.outcomeName ?? null,
   };
   
   await marketsCollection.insertOne(doc);
-  console.log(`[DB] Created market: ${id}`);
+  console.log(`[DB] Created market: ${id}${options?.eventId ? ` (event: ${options.eventId}, outcome: ${options.outcomeIndex})` : ''}`);
   return docToMarket(doc);
 }
 
@@ -611,6 +700,258 @@ export async function getAllPendingOrders(): Promise<Map<string, { yesOrders: Or
   }
   
   return result;
+}
+
+// =============================================================================
+// Event Functions (Multi-Outcome Markets)
+// =============================================================================
+
+/**
+ * Create a new multi-outcome event with its associated markets
+ */
+export async function createEvent(params: {
+  id: string;
+  name: string;
+  description: string;
+  outcomes: string[];
+  oraclePk: string;
+  minResolutionBlock: number;
+}): Promise<{ event: Event; markets: Market[] }> {
+  await ensureDb();
+  
+  const now = Date.now();
+  const marketIds: string[] = [];
+  const markets: Market[] = [];
+  
+  // Create a market for each outcome
+  for (let i = 0; i < params.outcomes.length; i++) {
+    const outcomeName = params.outcomes[i];
+    const marketId = `${params.id}_outcome_${i}`;
+    const question = `Will "${outcomeName}" happen? (${params.name})`;
+    
+    const market = await createMarket(marketId, question, {
+      eventId: params.id,
+      outcomeIndex: i,
+      outcomeName,
+    });
+    
+    marketIds.push(marketId);
+    markets.push(market);
+  }
+  
+  // Create the event document
+  const eventDoc: EventDoc = {
+    _id: params.id,
+    name: params.name,
+    description: params.description,
+    outcomes: params.outcomes,
+    marketIds,
+    oraclePk: params.oraclePk,
+    minResolutionBlock: params.minResolutionBlock,
+    status: 'pending',
+    winningOutcome: null,
+    contractAddress: null,
+    createdAt: now,
+    activatedAt: null,
+    resolvedAt: null,
+    resolutionTxid: null,
+  };
+  
+  await eventsCollection.insertOne(eventDoc);
+  console.log(`[DB] Created event: ${params.id} with ${params.outcomes.length} outcomes`);
+  
+  return {
+    event: docToEvent(eventDoc),
+    markets,
+  };
+}
+
+export async function getEvent(id: string): Promise<Event | null> {
+  await ensureDb();
+  
+  const doc = await eventsCollection.findOne({ _id: id }) as EventDoc | null;
+  return doc ? docToEvent(doc) : null;
+}
+
+export async function getAllEvents(): Promise<Event[]> {
+  await ensureDb();
+  
+  const docs = await eventsCollection
+    .find({})
+    .sort({ createdAt: -1 })
+    .toArray() as EventDoc[];
+  
+  return docs.map(docToEvent);
+}
+
+export async function getEventsByStatus(status: 'pending' | 'active' | 'resolved'): Promise<Event[]> {
+  await ensureDb();
+  
+  const docs = await eventsCollection
+    .find({ status })
+    .sort({ createdAt: -1 })
+    .toArray() as EventDoc[];
+  
+  return docs.map(docToEvent);
+}
+
+/**
+ * Get all markets belonging to an event
+ */
+export async function getEventMarkets(eventId: string): Promise<Market[]> {
+  await ensureDb();
+  
+  const docs = await marketsCollection
+    .find({ eventId })
+    .sort({ outcomeIndex: 1 })
+    .toArray() as MarketDoc[];
+  
+  return docs.map(docToMarket);
+}
+
+/**
+ * Activate an event and all its markets
+ */
+export async function activateEvent(
+  id: string,
+  contractAddress: string,
+  marketActivations: Array<{
+    marketId: string;
+    yesCategory: string;
+    noCategory: string;
+    yesPrice: number;
+    noPrice: number;
+  }>
+): Promise<Event | null> {
+  await ensureDb();
+  
+  const now = Date.now();
+  
+  // Update each market
+  for (const activation of marketActivations) {
+    await marketsCollection.updateOne(
+      { _id: activation.marketId },
+      {
+        $set: {
+          status: 'active',
+          yesCategory: activation.yesCategory,
+          noCategory: activation.noCategory,
+          contractAddress,
+          lastYesPrice: activation.yesPrice,
+          lastNoPrice: activation.noPrice,
+          activatedAt: now,
+        },
+      }
+    );
+  }
+  
+  // Update the event
+  await eventsCollection.updateOne(
+    { _id: id },
+    {
+      $set: {
+        status: 'active',
+        contractAddress,
+        activatedAt: now,
+      },
+    }
+  );
+  
+  console.log(`[DB] Activated event: ${id} with ${marketActivations.length} markets`);
+  return getEvent(id);
+}
+
+/**
+ * Resolve an event and all its markets atomically
+ */
+export async function resolveEvent(
+  id: string,
+  winningOutcome: number,
+  resolutionTxid: string
+): Promise<Event | null> {
+  await ensureDb();
+  
+  const now = Date.now();
+  const event = await getEvent(id);
+  if (!event) return null;
+  
+  // Update all markets: winner gets outcome=1, losers get outcome=0
+  for (let i = 0; i < event.market_ids.length; i++) {
+    const marketId = event.market_ids[i];
+    const isWinner = i === winningOutcome;
+    
+    await marketsCollection.updateOne(
+      { _id: marketId },
+      {
+        $set: {
+          status: 'resolved',
+          outcome: isWinner ? 1 : 0,
+          resolvedAt: now,
+          resolutionTxid,
+        },
+      }
+    );
+  }
+  
+  // Update the event
+  await eventsCollection.updateOne(
+    { _id: id },
+    {
+      $set: {
+        status: 'resolved',
+        winningOutcome,
+        resolvedAt: now,
+        resolutionTxid,
+      },
+    }
+  );
+  
+  const winnerName = event.outcomes[winningOutcome];
+  console.log(`[DB] Resolved event: ${id} → "${winnerName}" wins (outcome ${winningOutcome})`);
+  return getEvent(id);
+}
+
+/**
+ * Get event with all its markets populated
+ */
+export async function getEventWithMarkets(id: string): Promise<{ event: Event; markets: Market[] } | null> {
+  const event = await getEvent(id);
+  if (!event) return null;
+  
+  const markets = await getEventMarkets(id);
+  return { event, markets };
+}
+
+/**
+ * Calculate implied probabilities for an event
+ * Returns the sum of all YES prices (should be ~1.0 for fair pricing)
+ */
+export async function getEventProbabilities(id: string): Promise<{
+  outcomes: Array<{ name: string; probability: number; marketId: string }>;
+  total: number;
+  arbitrageOpportunity: boolean;
+} | null> {
+  const result = await getEventWithMarkets(id);
+  if (!result) return null;
+  
+  const { event, markets } = result;
+  
+  const outcomes = markets.map((market, i) => ({
+    name: event.outcomes[i],
+    probability: market.last_yes_price ?? 0,
+    marketId: market.id,
+  }));
+  
+  const total = outcomes.reduce((sum, o) => sum + o.probability, 0);
+  
+  // Arbitrage exists if probabilities don't sum to ~1.0 (with 5% tolerance)
+  const arbitrageOpportunity = Math.abs(total - 1.0) > 0.05;
+  
+  return {
+    outcomes,
+    total,
+    arbitrageOpportunity,
+  };
 }
 
 // Initialize on module load

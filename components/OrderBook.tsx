@@ -68,14 +68,14 @@ const OrderBook: React.FC<OrderBookProps> = ({
   const [liveBids, setLiveBids] = useState<OrderBookEntry[]>([]);
   const [liveAsks, setLiveAsks] = useState<OrderBookEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  
+
   // Fetch live order book data
   useEffect(() => {
     if (!useLiveData || !marketId) return;
-    
+
     const fetchData = async () => {
       try {
-        setIsLoading(true);
+    setIsLoading(true);
         const tokenType = selectedSide === OutcomeType.YES ? 'YES' : 'NO';
         const data = await fetchOrderBook(marketId, tokenType);
         
@@ -90,7 +90,7 @@ const OrderBook: React.FC<OrderBookProps> = ({
             total: price * amount, // Total value in MUSD
           };
         });
-        
+
         const convertedAsks: OrderBookEntry[] = (data.asks || []).map((level: any) => {
           const price = parseFloat(level.price) / 100000000;
           const amount = parseFloat(level.quantity) / 100000;
@@ -115,7 +115,7 @@ const OrderBook: React.FC<OrderBookProps> = ({
     const interval = setInterval(fetchData, 5000);
     return () => clearInterval(interval);
   }, [useLiveData, marketId, selectedSide]);
-  
+
   const outcomeName = market.outcomeLabel || market.question;
   const isDraw = outcomeName === 'Draw' || outcomeName.includes('Draw');
   // Only add "Win" suffix for multi-outcome markets with an outcomeLabel (e.g., "Lakers Win")
@@ -188,16 +188,16 @@ const OrderBook: React.FC<OrderBookProps> = ({
           </div>
         ) : (
           <>
-            {/* Asks (Sells) - Render standard top-down (High -> Low) so lowest is at bottom */}
-            <div className="flex flex-col justify-end pb-0.5">
+        {/* Asks (Sells) - Render standard top-down (High -> Low) so lowest is at bottom */}
+        <div className="flex flex-col justify-end pb-0.5">
               {safeAsks.length > 0 ? (
                 safeAsks.map((ask, i) => (
-                  <OrderRow 
-                    key={`ask-${i}`} 
-                    entry={ask} 
-                    type="ask" 
+            <OrderRow 
+              key={`ask-${i}`} 
+              entry={ask} 
+              type="ask" 
                     label={i === safeAsks.length - 1 ? 'ASK' : undefined}
-                  />
+            />
                 ))
               ) : (
                 /* No Asks Empty State */
@@ -205,23 +205,23 @@ const OrderBook: React.FC<OrderBookProps> = ({
                   <p className="text-xs text-slate-500 italic">No sellers yet</p>
                 </div>
               )}
-            </div>
-            
-            {/* Middle Spread */}
-            <div className="w-full py-1 text-center text-[10px] text-slate-500 bg-slate-800/50 border-y border-slate-700/50 font-mono my-0.5">
+        </div>
+        
+        {/* Middle Spread */}
+        <div className="w-full py-1 text-center text-[10px] text-slate-500 bg-slate-800/50 border-y border-slate-700/50 font-mono my-0.5">
                Spread: {spread === '—' ? spread : `$${spread}`}
-            </div>
+        </div>
 
-            {/* Bids (Buys) - Render standard top-down (High -> Low) so highest is at top */}
-            <div className="pt-0.5">
+        {/* Bids (Buys) - Render standard top-down (High -> Low) so highest is at top */}
+        <div className="pt-0.5">
               {safeBids.length > 0 ? (
                 safeBids.map((bid, i) => (
-                  <OrderRow 
-                    key={`bid-${i}`} 
-                    entry={bid} 
-                    type="bid" 
-                    label={i === 0 ? 'BID' : undefined}
-                  />
+            <OrderRow 
+              key={`bid-${i}`} 
+              entry={bid} 
+              type="bid" 
+              label={i === 0 ? 'BID' : undefined}
+            />
                 ))
               ) : (
                 /* No Bids Empty State */
@@ -229,7 +229,7 @@ const OrderBook: React.FC<OrderBookProps> = ({
                   <p className="text-xs text-slate-500 italic">No buyers yet</p>
                 </div>
               )}
-            </div>
+        </div>
           </>
         )}
       </div>

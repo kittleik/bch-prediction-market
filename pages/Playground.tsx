@@ -334,7 +334,7 @@ export default function Playground() {
 
   // TOKEN_SCALE: 100,000 raw units = 1 share
   const TOKEN_SCALE = 100000n;
-  
+
   const formatTokenAmount = (amount: bigint) => {
     // Convert from raw units to shares
     const shares = Number(amount) / Number(TOKEN_SCALE);
@@ -518,55 +518,55 @@ export default function Playground() {
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <div className={`p-2 rounded-lg ${
+                  <div className="flex items-center gap-3">
+                    <div className={`p-2 rounded-lg ${
                         isWinner ? 'bg-amber-500/30' :
                         isLoser ? 'bg-slate-700/50' :
-                        isYes ? 'bg-green-500/20' : isNo ? 'bg-red-500/20' : 'bg-slate-700'
-                      }`}>
+                      isYes ? 'bg-green-500/20' : isNo ? 'bg-red-500/20' : 'bg-slate-700'
+                    }`}>
                         {isWinner ? (
                           <Trophy className="text-amber-400" size={16} />
                         ) : isYes ? (
                           <ThumbsUp className={isLoser ? 'text-slate-500' : 'text-green-400'} size={16} />
-                        ) : isNo ? (
+                      ) : isNo ? (
                           <ThumbsDown className={isLoser ? 'text-slate-500' : 'text-red-400'} size={16} />
-                        ) : (
-                          <Coins className="text-slate-400" size={16} />
-                        )}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className={`font-semibold ${
+                      ) : (
+                        <Coins className="text-slate-400" size={16} />
+                      )}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className={`font-semibold ${
                             isWinner ? 'text-amber-400' :
                             isLoser ? 'text-slate-500' :
-                            isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-slate-300'
-                          }`}>
-                            {holding.type.toUpperCase()}
+                          isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-slate-300'
+                        }`}>
+                          {holding.type.toUpperCase()}
                             {isWinner && ' 🏆'}
                             {isLoser && ' (lost)'}
-                          </span>
-                          {holding.market && (
-                            <span className="text-slate-500 text-xs">•</span>
-                          )}
+                        </span>
+                        {holding.market && (
+                          <span className="text-slate-500 text-xs">•</span>
+                        )}
                           <span className={`text-sm truncate max-w-[200px] ${isLoser ? 'text-slate-500' : 'text-white'}`}>
-                            {holding.market?.question || 'Unknown market'}
-                          </span>
-                        </div>
-                        <code className="text-slate-500 text-xs">
-                          {holding.category.slice(0, 8)}...{holding.category.slice(-4)}
-                        </code>
+                          {holding.market?.question || 'Unknown market'}
+                        </span>
                       </div>
+                      <code className="text-slate-500 text-xs">
+                        {holding.category.slice(0, 8)}...{holding.category.slice(-4)}
+                      </code>
                     </div>
-                    
+                  </div>
+                  
                     <div className="text-right flex items-center gap-3">
                       <div>
-                        <span className={`font-mono font-bold ${
+                    <span className={`font-mono font-bold ${
                           isWinner ? 'text-amber-400' :
                           isLoser ? 'text-slate-500' :
-                          isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-white'
-                        }`}>
-                          {formatTokenAmount(holding.amount)}
-                        </span>
+                      isYes ? 'text-green-400' : isNo ? 'text-red-400' : 'text-white'
+                    }`}>
+                      {formatTokenAmount(holding.amount)}
+                    </span>
                         <span className={`text-xs block ${isLoser ? 'text-slate-600' : 'text-slate-500'}`}>
                           {isLoser ? 'worthless' : 'shares'}
                         </span>
@@ -700,7 +700,7 @@ export default function Playground() {
                     <span className={`px-2 py-0.5 rounded text-xs flex items-center gap-1 ${
                       market.status === 'resolved'
                         ? market.outcome === 'yes'
-                          ? 'bg-green-500/20 text-green-400'
+                        ? 'bg-green-500/20 text-green-400' 
                           : 'bg-red-500/20 text-red-400'
                         : market.status === 'active' 
                           ? 'bg-blue-500/20 text-blue-400' 
@@ -829,12 +829,12 @@ export default function Playground() {
                     <div>
                       <span className="text-slate-500">Contract</span>
                       {market.contractAddress ? (
-                        <div className="flex items-center gap-1 mt-0.5">
-                          <code className="text-slate-400">{market.contractAddress.slice(0, 20)}...</code>
-                          <button onClick={() => copyToClipboard(market.contractAddress)} className="text-slate-500 hover:text-white">
-                            <Copy size={10} />
-                          </button>
-                        </div>
+                      <div className="flex items-center gap-1 mt-0.5">
+                        <code className="text-slate-400">{market.contractAddress.slice(0, 20)}...</code>
+                        <button onClick={() => copyToClipboard(market.contractAddress)} className="text-slate-500 hover:text-white">
+                          <Copy size={10} />
+                        </button>
+                      </div>
                       ) : (
                         <p className="text-slate-500 mt-0.5 italic">Pending activation</p>
                       )}
@@ -853,14 +853,14 @@ export default function Playground() {
                       {new Date(market.createdAt).toLocaleDateString()}
                     </div>
                     {market.contractAddress ? (
-                      <a 
-                        href={`https://chipnet.imaginary.cash/address/${market.contractAddress}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
-                      >
-                        View on Explorer <ExternalLink size={10} />
-                      </a>
+                    <a 
+                      href={`https://chipnet.imaginary.cash/address/${market.contractAddress}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
+                    >
+                      View on Explorer <ExternalLink size={10} />
+                    </a>
                     ) : (
                       <span className="text-xs text-slate-500">Awaiting first trade</span>
                     )}

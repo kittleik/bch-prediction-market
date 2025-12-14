@@ -20,6 +20,7 @@
     "demo:covenant": "npx tsx scripts/demo-covenant-orders.ts",
     "test:secondary": "npx tsx scripts/test-secondary-trading.ts",
     "test:resolution": "npx tsx scripts/test-market-resolution.ts",
+    "test:multi-outcome": "npx tsx scripts/test-multi-outcome.ts",
     "consolidate": "npx tsx scripts/consolidate-utxos.ts",
     "recover-bch": "npx tsx scripts/recover-locked-bch.ts"
   },

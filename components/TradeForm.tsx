@@ -140,7 +140,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  
+
   // Covenant state for secondary trading
   const [covenantInfo, setCovenantInfo] = useState<CovenantInfo | null>(null);
   const [isCreatingCovenant, setIsCreatingCovenant] = useState(false);

@@ -18,8 +18,9 @@ This document outlines the development plan for a decentralized prediction marke
 | 4 | Database & Persistence | ✅ Complete |
 | 5 | Covenant-Locked Orders | ✅ Complete |
 | 6 | Market Resolution | ✅ Complete |
-| 7 | Secondary Trading | 📋 Planned |
-| 8 | Production & Security | 📋 Planned |
+| 7 | Multi-Outcome Markets | ✅ Complete |
+| 8 | Secondary Trading | 📋 Planned |
+| 9 | Production & Security | 📋 Planned |
 
 ---
 
@@ -273,9 +274,125 @@ datasig oracleSig     // Oracle's signature
 
 ---
 
-## Phase 7: Secondary Trading 📋 PLANNED
+## Phase 7: Multi-Outcome Markets ✅ COMPLETE
 
-### 7.1 Post-Activation Trading
+### 7.1 Overview
+
+Multi-outcome markets allow grouping multiple mutually exclusive outcomes under a single event (e.g., football match with Home Win / Draw / Away Win). Key features:
+
+- **Atomic Resolution:** Single oracle signature resolves all outcomes
+- **Probability Sums:** All outcome probabilities should sum to ~100%
+- **Arbitrage Detection:** UI shows when arbitrage opportunities exist
+- **Shared Contract:** One contract holds collateral for all outcomes
+
+### 7.2 Smart Contract ✅
+
+**Contract:** `MultiOutcomeMarket.cash`
+
+**Parameters:**
+- `bytes32 eventId` - Unique event identifier
+- `int numOutcomes` - Number of outcomes (2-10)
+- `pubkey oraclePk` - Oracle public key
+- `int minResolutionBlock` - Minimum block for resolution
+
+**State (38 bytes):**
+- `resolved` (1 byte) - 0x00 = active, 0x01 = resolved
+- `winningOutcome` (1 byte) - Index of winner (0-9)
+- `resolutionBlock` (4 bytes) - Block height when resolved
+- `winningCategory` (32 bytes) - Token category of winner
+
+**Functions:**
+- `deposit(amount)` - Add BCH collateral
+- `resolve(oracleSig, oracleMessage, winningCategory)` - Resolve event
+- `redeem(amount)` - Redeem winning tokens for BCH
+
+### 7.3 Database Schema ✅
+
+**Event Collection:**
+```typescript
+interface Event {
+  id: string;
+  name: string;
+  description: string;
+  outcomes: string[];
+  market_ids: string[];
+  oracle_pk: string;
+  min_resolution_block: number;
+  status: 'pending' | 'active' | 'resolved';
+  winning_outcome: number | null;
+  contract_address: string | null;
+  created_at: number;
+  activated_at: number | null;
+  resolved_at: number | null;
+  resolution_txid: string | null;
+}
+```
+
+**Extended Market Fields:**
+- `event_id` - Reference to parent event
+- `outcome_index` - Position in event (0, 1, 2...)
+- `outcome_name` - Human-readable name
+
+### 7.4 SDK Classes ✅
+
+**Types (`src/sdk/types.ts`):**
+- `EventStatus` - Pending, Active, Resolved
+- `OutcomeDefinition` - Index, name, tokenCategory
+- `PendingEvent` / `ActiveEvent` / `ResolvedEvent`
+- `CreateEventParams` / `OutcomeOrder`
+- `EventProbabilities` - Arbitrage detection
+
+**EventFactory (`src/sdk/EventFactory.ts`):**
+```typescript
+class EventFactory {
+  createEvent(params): PendingEvent;
+  activateEvent(event, orders): Promise<ActiveEvent>;
+  resolveEvent(event, params): Promise<ResolveEventResult>;
+  redeemWinningTokens(event, wallet, amount): Promise<TxResult>;
+  calculateProbabilities(event, prices): EventProbabilities;
+}
+```
+
+### 7.5 API Endpoints ✅
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/events` | Create multi-outcome event |
+| GET | `/events` | List all events |
+| GET | `/events/:id` | Get event details |
+| POST | `/events/:id/activate` | Activate with first trades |
+| POST | `/events/:id/resolve` | Resolve with winning outcome |
+| GET | `/events/:id/probabilities` | Get implied probabilities |
+
+### 7.6 Frontend Components ✅
+
+| Component | Description |
+|-----------|-------------|
+| `EventCard.tsx` | Displays event with all outcomes |
+| `EventDetail.tsx` | Full event view with order books |
+| `CreateEventModal.tsx` | Form to create multi-outcome event |
+| `ProbabilityIndicator.tsx` | Shows probability sum (green/red) |
+
+### 7.7 Testing ✅
+
+**Test Script:** `scripts/test-multi-outcome.ts`
+
+**Test Coverage:**
+1. Create 3-outcome event (Home/Draw/Away)
+2. Activate event with initial orders
+3. Verify token categories created
+4. Check probability calculations
+5. Resolve event with winning outcome
+6. Verify all markets updated
+7. Check contract state on-chain
+
+**Run:** `npm run test:multi-outcome`
+
+---
+
+## Phase 8: Secondary Trading 📋 PLANNED
+
+### 8.1 Post-Activation Trading
 
 **Current State:** Market activation works, but secondary trading (after first trade) is not yet implemented.
 
@@ -285,7 +402,7 @@ datasig oracleSig     // Oracle's signature
 - [ ] Atomic swap settlement
 - [ ] Price discovery continuation
 
-### 7.2 Trade Settlement
+### 8.2 Trade Settlement
 
 **Tasks:**
 - [ ] On-chain trade execution
@@ -295,9 +412,9 @@ datasig oracleSig     // Oracle's signature
 
 ---
 
-## Phase 8: Production & Security 📋 PLANNED
+## Phase 9: Production & Security 📋 PLANNED
 
-### 8.1 Security Audit
+### 9.1 Security Audit
 
 **Tasks:**
 - [ ] Smart contract audit
@@ -305,7 +422,7 @@ datasig oracleSig     // Oracle's signature
 - [ ] Penetration testing
 - [ ] Bug bounty program
 
-### 8.2 Production Deployment
+### 9.2 Production Deployment
 
 **Tasks:**
 - [ ] Mainnet contract deployment
@@ -314,7 +431,7 @@ datasig oracleSig     // Oracle's signature
 - [ ] Monitoring and alerting
 - [ ] Backup and recovery procedures
 
-### 8.3 Documentation
+### 9.3 Documentation
 
 **Tasks:**
 - [ ] API documentation
@@ -490,6 +607,12 @@ const PRICE_SCALE = 100000000;    // 100,000,000 = $1.00
 | Dec 11, 2025 | Resolution test script added (`npm run test:resolution`) |
 | Dec 11, 2025 | Token redemption fully working (8/8 tests passing) |
 | Dec 11, 2025 | Full market lifecycle tested: create → activate → trade → resolve → redeem |
+| Dec 14, 2025 | Multi-outcome markets implemented |
+| Dec 14, 2025 | `MultiOutcomeMarket.cash` smart contract deployed |
+| Dec 14, 2025 | EventFactory SDK class added |
+| Dec 14, 2025 | `/events` API endpoints added to coordinator |
+| Dec 14, 2025 | Frontend components: EventCard, EventDetail, CreateEventModal, ProbabilityIndicator |
+| Dec 14, 2025 | Multi-outcome test script added (`npm run test:multi-outcome`) |
 
 ---
 
@@ -519,4 +642,4 @@ const PRICE_SCALE = 100000000;    // 100,000,000 = $1.00
 
 ---
 
-*Last Updated: December 11, 2025*
+*Last Updated: December 14, 2025*

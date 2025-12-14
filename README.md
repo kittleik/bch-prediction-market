@@ -16,6 +16,8 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **Central Limit Order Book**: Professional-grade CLOB for price discovery
 - **WalletConnect v2**: Connect any compatible BCH wallet
 - **Persistent Orders**: Orders survive server restarts (MongoDB storage)
+- **Multi-Outcome Events**: Support for events with 2-10 mutually exclusive outcomes (e.g., football matches)
+- **Atomic Resolution**: Single oracle signature resolves all outcomes in an event
 
 ## Architecture
 
@@ -67,13 +69,32 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 ### Prerequisites
 
 - Node.js 18+
-- MongoDB running at `mongodb://10.0.0.114:27027/bchpredict`
+- MongoDB (local or remote)
 - BCH wallet with Chipnet funds
 
 ### Installation
 
 ```bash
 npm install
+```
+
+### Start MongoDB
+
+**Option 1: Homebrew (macOS)**
+```bash
+brew tap mongodb/brew
+brew install mongodb-community
+brew services start mongodb-community
+```
+
+**Option 2: Docker**
+```bash
+docker run -d -p 27017:27017 --name mongo-local mongo:latest
+```
+
+By default, the app connects to `mongodb://localhost:27017/bchpredict`. To use a different MongoDB server, set the `MONGO_URI` environment variable:
+```bash
+export MONGO_URI=mongodb://your-server:27017/bchpredict
 ```
 
 ### Start Backend Services
@@ -98,6 +119,9 @@ npm run dev
 ```bash
 # Market resolution test (requires coordinator running)
 npm run test:resolution
+
+# Multi-outcome events test (requires coordinator running)
+npm run test:multi-outcome
 ```
 
 ### Access Points
@@ -113,10 +137,12 @@ npm run test:resolution
 ```
 bch-prediction-market/
 ├── contracts/
-│   └── ConditionalTokensMVP.cash    # CashScript smart contract
+│   ├── ConditionalTokensMVP.cash    # Binary market smart contract
+│   └── MultiOutcomeMarket.cash      # Multi-outcome event contract
 ├── src/
 │   ├── sdk/
 │   │   ├── MarketFactory.ts         # Market creation/activation
+│   │   ├── EventFactory.ts          # Multi-outcome event management
 │   │   └── types.ts                 # TypeScript interfaces
 │   ├── coordinator/
 │   │   └── server.ts                # Coordinator API server
@@ -124,19 +150,25 @@ bch-prediction-market/
 │   │   ├── server.ts                # Order book API server
 │   │   └── OrderBook.ts             # Order book logic
 │   ├── db/
-│   │   └── index.ts                 # MongoDB database module
+│   │   └── index.ts                 # MongoDB (markets, events, orders)
 │   └── wallet/
 │       ├── walletconnect.ts         # WalletConnect v2 integration
 │       └── useOrderSigning.ts       # Order signing React hook
 ├── components/
 │   ├── TradeForm.tsx                # Order placement UI
 │   ├── OrderBook.tsx                # Order book display
-│   └── MarketDetail.tsx             # Market detail view
+│   ├── MarketDetail.tsx             # Market detail view
+│   ├── EventCard.tsx                # Multi-outcome event card
+│   ├── EventDetail.tsx              # Multi-outcome event detail
+│   ├── CreateEventModal.tsx         # Create event form
+│   └── ProbabilityIndicator.tsx     # Probability sum indicator
 ├── pages/
 │   ├── Playground.tsx               # Main testing UI
 │   └── MarketDetailPage.tsx         # Market detail page
 └── scripts/
     ├── start-orderbook.ts           # Start order book server
+    ├── test-market-resolution.ts    # Resolution test suite
+    ├── test-multi-outcome.ts        # Multi-outcome test suite
     └── common.ts                    # Wallet utilities
 ```
 
@@ -144,12 +176,25 @@ bch-prediction-market/
 
 ### Coordinator (port 3002)
 
+**Binary Markets:**
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
 | GET | `/` | Health check & coordinator info |
 | POST | `/markets` | Register new pending market |
 | POST | `/markets/:id/activate` | Activate market (first trade) |
+| POST | `/markets/:id/resolve` | Resolve market with oracle signature |
+| POST | `/markets/:id/redeem` | Redeem winning tokens for BCH |
 | GET | `/markets/:id` | Get market details |
+
+**Multi-Outcome Events:**
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| POST | `/events` | Create multi-outcome event |
+| GET | `/events` | List all events |
+| GET | `/events/:id` | Get event details |
+| POST | `/events/:id/activate` | Activate event with first trades |
+| POST | `/events/:id/resolve` | Resolve event with winning outcome |
+| GET | `/events/:id/probabilities` | Get implied probabilities |
 
 ### Order Book (port 3003)
 
@@ -169,7 +214,8 @@ bch-prediction-market/
 
 ### Collections
 
-- **markets** - Market metadata and status
+- **markets** - Market metadata and status (includes event_id for multi-outcome)
+- **events** - Multi-outcome event metadata
 - **orders** - Persistent order storage (survives restarts)
 - **trades** - Executed trade history
 
@@ -216,16 +262,21 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Market resolution (oracle-signed outcome)
 - Resolution state verification (on-chain)
 - Token redemption (winning tokens → BCH)
+- Multi-outcome events (2-10 outcomes per event)
+- Atomic event resolution (single oracle signature)
+- Arbitrage detection (probability sum indicator)
 
 ### 🔄 In Progress
 - Secondary trading (post-activation)
 - Frontend redemption UI
+- Multi-outcome event UI integration
 
 ### 📋 Planned
 - Production deployment
 - Multiple concurrent markets
 - Price charts
 - Trade history UI
+- Multi-oracle consensus
 
 ## Documentation
 

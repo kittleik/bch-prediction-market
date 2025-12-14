@@ -410,6 +410,355 @@ export interface MarketWallet {
 export type NetworkType = 'mainnet' | 'chipnet';
 
 // =============================================================================
+// Multi-Outcome Event Types
+// =============================================================================
+
+/**
+ * Event status for multi-outcome markets
+ */
+export enum EventStatus {
+  /** Event registered but no tokens created yet */
+  Pending = 'pending',
+  /** Event activated, tokens exist on-chain */
+  Active = 'active',
+  /** Event resolved with a winning outcome */
+  Resolved = 'resolved',
+}
+
+/**
+ * Definition of a single outcome in a multi-outcome event
+ */
+export interface OutcomeDefinition {
+  /** Index of this outcome (0, 1, 2...) */
+  index: number;
+  /** Human-readable name (e.g., "Home Win", "Draw", "Away Win") */
+  name: string;
+  /** Market ID for this outcome (set after creation) */
+  marketId?: string;
+  /** Token category for this outcome (set after activation) */
+  tokenCategory?: TokenCategory;
+  /** Current implied probability (from YES price, 0-1) */
+  impliedProbability?: number;
+}
+
+/**
+ * A pending multi-outcome event (before activation)
+ * 
+ * No on-chain transactions have occurred yet.
+ * Token categories are unknown until activation.
+ */
+export interface PendingEvent {
+  /** Unique event identifier */
+  id: string;
+  /** Event name (e.g., "Team A vs Team B") */
+  name: string;
+  /** Event description */
+  description: string;
+  /** List of possible outcomes */
+  outcomes: OutcomeDefinition[];
+  /** Oracle's public key (33 bytes compressed) */
+  oraclePk: Uint8Array;
+  /** Minimum block height for resolution */
+  minResolutionBlock: number;
+  /** Event status - always 'pending' for this type */
+  status: EventStatus.Pending;
+  /** Creation timestamp */
+  createdAt: Date;
+}
+
+/**
+ * An active multi-outcome event (after activation, tokens exist)
+ * 
+ * First trades have occurred across outcomes:
+ * - Token category created for each outcome
+ * - Shared contract deployed with BCH collateral
+ * - Minting NFTs held by coordinator for future mints
+ */
+export interface ActiveEvent {
+  /** Unique event identifier */
+  id: string;
+  /** Event name */
+  name: string;
+  /** Event description */
+  description: string;
+  /** List of outcomes with token categories */
+  outcomes: OutcomeDefinition[];
+  /** Oracle's public key */
+  oraclePk: Uint8Array;
+  /** Minimum resolution block */
+  minResolutionBlock: number;
+  /** Event status - always 'active' for this type */
+  status: EventStatus.Active;
+  /** Shared contract for all outcomes */
+  contract: Contract;
+  /** Contract address (for receiving BCH) */
+  address: string;
+  /** Contract token address */
+  tokenAddress: string;
+  /** Creation timestamp */
+  createdAt: Date;
+  /** Activation timestamp */
+  activatedAt: Date;
+  /** Genesis transaction ID */
+  genesisTxid: string;
+  /** Individual markets for each outcome */
+  markets: ActiveMarket[];
+  /** Total BCH collateral in contract */
+  totalCollateral: bigint;
+}
+
+/**
+ * A resolved multi-outcome event
+ */
+export interface ResolvedEvent {
+  /** Unique event identifier */
+  id: string;
+  /** Event name */
+  name: string;
+  /** Event description */
+  description: string;
+  /** List of outcomes */
+  outcomes: OutcomeDefinition[];
+  /** Oracle's public key */
+  oraclePk: Uint8Array;
+  /** Minimum resolution block */
+  minResolutionBlock: number;
+  /** Event status - always 'resolved' for this type */
+  status: EventStatus.Resolved;
+  /** Contract instance */
+  contract: Contract;
+  /** Contract address */
+  address: string;
+  /** Contract token address */
+  tokenAddress: string;
+  /** Creation timestamp */
+  createdAt: Date;
+  /** Activation timestamp */
+  activatedAt: Date;
+  /** Resolution timestamp */
+  resolvedAt: Date;
+  /** Genesis transaction ID */
+  genesisTxid: string;
+  /** Resolution transaction ID */
+  resolutionTxid: string;
+  /** Index of winning outcome */
+  winningOutcome: number;
+  /** Individual markets for each outcome */
+  markets: ActiveMarket[];
+}
+
+/**
+ * Union type for any event state
+ */
+export type AnyEvent = PendingEvent | ActiveEvent | ResolvedEvent;
+
+/**
+ * Type guard to check if an event is pending
+ */
+export function isPendingEvent(event: AnyEvent): event is PendingEvent {
+  return event.status === EventStatus.Pending;
+}
+
+/**
+ * Type guard to check if an event is active
+ */
+export function isActiveEvent(event: AnyEvent): event is ActiveEvent {
+  return event.status === EventStatus.Active;
+}
+
+/**
+ * Type guard to check if an event is resolved
+ */
+export function isResolvedEvent(event: AnyEvent): event is ResolvedEvent {
+  return event.status === EventStatus.Resolved;
+}
+
+/**
+ * Parameters for creating a new multi-outcome event
+ */
+export interface CreateEventParams {
+  /** Event name (e.g., "Team A vs Team B") */
+  name: string;
+  /** Event description */
+  description: string;
+  /** List of outcome names (e.g., ["Home Win", "Draw", "Away Win"]) */
+  outcomes: string[];
+  /** Oracle's public key (33 bytes compressed) */
+  oraclePk: Uint8Array;
+  /** Minimum block height for resolution */
+  minResolutionBlock: number;
+}
+
+/**
+ * Order for a specific outcome during event activation
+ */
+export interface OutcomeOrder {
+  /** Index of the outcome (0, 1, 2...) */
+  outcomeIndex: number;
+  /** Wallet providing BCH funding */
+  wallet: {
+    privateKey: Uint8Array;
+    publicKey: Uint8Array;
+    address: string;
+    tokenAddress: string;
+  };
+  /** Amount of tokens to receive */
+  amount: bigint;
+  /** BCH to pay */
+  bchAmount: bigint;
+  /** Override address to receive tokens (optional) */
+  recipientTokenAddress?: string;
+}
+
+/**
+ * Result of event activation
+ */
+export interface ActivateEventResult {
+  /** The now-active event */
+  event: ActiveEvent;
+  /** Pre-genesis transaction IDs for each outcome */
+  preGenesisTxids: string[];
+  /** Combined genesis + distribution transaction ID */
+  genesisTxid: string;
+}
+
+/**
+ * Multi-outcome contract state stored in NFT commitment
+ * Format: resolved (1) + winningOutcome (1) + resolutionBlock (4) + winningCategory (32) = 38 bytes
+ */
+export interface MultiOutcomeContractState {
+  /** Whether the event has been resolved */
+  resolved: boolean;
+  /** Index of winning outcome (only valid if resolved) */
+  winningOutcome: number;
+  /** Block height when resolved (0 if unresolved) */
+  resolutionBlock: number;
+  /** Token category of winning outcome (only valid if resolved) */
+  winningCategory?: string;
+}
+
+/**
+ * Parameters for resolving a multi-outcome event
+ */
+export interface ResolveEventParams {
+  /** Block height of oracle data */
+  blockHeight: number;
+  /** Index of winning outcome (0 to numOutcomes-1) */
+  winningOutcome: number;
+  /** Oracle signature over message (eventId + blockHeight + winningOutcome) */
+  oracleSignature: Uint8Array;
+}
+
+/**
+ * Result of event resolution
+ */
+export interface ResolveEventResult {
+  /** Resolution transaction ID */
+  txid: string;
+  /** Index of winning outcome */
+  winningOutcome: number;
+  /** Name of winning outcome */
+  winningOutcomeName: string;
+  /** Resolution block */
+  resolutionBlock: number;
+}
+
+/**
+ * Event probability summary
+ */
+export interface EventProbabilities {
+  /** Probability for each outcome */
+  outcomes: Array<{
+    index: number;
+    name: string;
+    probability: number;
+    marketId: string;
+  }>;
+  /** Sum of all probabilities (should be ~1.0) */
+  total: number;
+  /** Whether arbitrage opportunity exists (total != ~1.0) */
+  arbitrageOpportunity: boolean;
+  /** Type of arbitrage if exists */
+  arbitrageType?: 'underpriced' | 'overpriced';
+}
+
+/**
+ * Helper to create initial multi-outcome contract state (unresolved event)
+ * Format: resolved (0x00) + winningOutcome (0x00) + resolutionBlock (0x00000000) + padding (32 bytes)
+ */
+export function createInitialMultiOutcomeState(): Uint8Array {
+  // resolved (1) + winningOutcome (1) + resolutionBlock (4) + empty winningCategory (32)
+  return new Uint8Array(38);
+}
+
+/**
+ * Parse multi-outcome contract state from NFT commitment
+ */
+export function parseMultiOutcomeState(commitment: string | Uint8Array): MultiOutcomeContractState {
+  let bytes: Uint8Array;
+  
+  if (typeof commitment === 'string') {
+    const hex = commitment.replace(/^0x/, '');
+    bytes = new Uint8Array(hex.match(/.{1,2}/g)?.map(b => parseInt(b, 16)) || []);
+  } else {
+    bytes = commitment;
+  }
+  
+  if (bytes.length < 6) {
+    return {
+      resolved: false,
+      winningOutcome: 0,
+      resolutionBlock: 0,
+    };
+  }
+  
+  const resolved = bytes[0] === 0x01;
+  const winningOutcome = bytes[1];
+  
+  const view = new DataView(bytes.buffer, bytes.byteOffset + 2, 4);
+  const resolutionBlock = view.getUint32(0, true);
+  
+  let winningCategory: string | undefined;
+  if (resolved && bytes.length >= 38) {
+    winningCategory = Array.from(bytes.slice(6, 38))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  
+  return {
+    resolved,
+    winningOutcome,
+    resolutionBlock,
+    winningCategory,
+  };
+}
+
+/**
+ * Encode multi-outcome contract state to NFT commitment
+ */
+export function encodeMultiOutcomeState(
+  state: MultiOutcomeContractState,
+  winningCategoryHex?: string
+): Uint8Array {
+  const buffer = new ArrayBuffer(38);
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  
+  view.setUint8(0, state.resolved ? 0x01 : 0x00);
+  view.setUint8(1, state.winningOutcome);
+  view.setUint32(2, state.resolutionBlock, true);
+  
+  if (winningCategoryHex) {
+    const categoryBytes = new Uint8Array(
+      winningCategoryHex.match(/.{1,2}/g)?.map(b => parseInt(b, 16)) || []
+    );
+    bytes.set(categoryBytes.slice(0, 32), 6);
+  }
+  
+  return bytes;
+}
+
+// =============================================================================
 // CLOB Secondary Trading Types
 // =============================================================================
 

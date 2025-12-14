@@ -1,0 +1,190 @@
+pragma cashscript ^0.12.0;
+
+/**
+ * Multi-Outcome Market Contract
+ * 
+ * Prediction market supporting N mutually exclusive outcomes (e.g., football match
+ * with Home Win / Draw / Away Win). Each outcome is represented by a fungible token.
+ * Only one outcome can win, and its token holders redeem BCH.
+ * 
+ * Architecture:
+ *   - State NFT (mutable): tracks resolution state and winning outcome
+ *   - N outcome tokens: fungible CashTokens (one per outcome)
+ *   - BCH collateral: locked in contract, released to winners
+ * 
+ * Key differences from binary markets:
+ *   - Supports 2-10 outcomes per event
+ *   - Oracle message includes eventId for cross-market verification
+ *   - Winning outcome is an index (0, 1, 2...) not boolean
+ *   - Winning token category stored in state for redemption verification
+ * 
+ * Contract State (NFT commitment - 38 bytes):
+ *   - bytes1 resolved: 0x00 = active, 0x01 = resolved
+ *   - bytes1 winningOutcome: index of winning outcome (0-9)
+ *   - bytes4 resolutionBlock: block height when resolved
+ *   - bytes32 winningCategory: token category of winning outcome
+ * 
+ * Oracle Message Format (37 bytes):
+ *   - bytes32 eventId: unique event identifier
+ *   - bytes4 blockHeight: resolution block
+ *   - bytes1 winningOutcome: index of winning outcome (0 to numOutcomes-1)
+ */
+contract MultiOutcomeMarket(
+    bytes32 eventId,        // Unique event identifier
+    int numOutcomes,        // Number of outcomes (2-10)
+    pubkey oraclePk,        // Oracle public key
+    int minResolutionBlock  // Minimum block for resolution
+) {
+    /**
+     * Deposit BCH collateral during activation
+     * 
+     * Called when first trades are matched across all outcomes.
+     * Collateral is locked equal to total share pairs sold.
+     * 
+     * Input 0: State UTXO (this contract with state NFT)
+     * Inputs 1+: BCH funding
+     * 
+     * Output 0: State UTXO (BCH collateral increased)
+     * Outputs 1+: Tokens to buyers
+     */
+    function deposit(int amount) {
+        // Must be first input
+        require(this.activeInputIndex == 0, "Not first input");
+        
+        // Check not resolved (first byte of commitment)
+        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];
+        require(resolved == 0x00, "Market resolved");
+        
+        // Contract state continues unchanged
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == tx.inputs[0].nftCommitment,
+            "State unchanged"
+        );
+        
+        // BCH balance must increase by deposit amount
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value + amount,
+            "Deposit BCH"
+        );
+        
+        console.log("Deposited:", amount);
+    }
+    
+    /**
+     * Resolve event with oracle signature
+     * 
+     * Oracle signs: eventId (32) + blockHeight (4) + winningOutcome (1)
+     * The winning token category is provided and stored in state.
+     * 
+     * @param oracleSig - Oracle datasig over message
+     * @param oracleMessage - eventId (32) + blockHeight (4) + winningOutcome (1)
+     * @param winningCategory - Token category of the winning outcome
+     */
+    function resolve(datasig oracleSig, bytes oracleMessage, bytes32 winningCategory) {
+        // Must be first input
+        require(this.activeInputIndex == 0, "Not first input");
+        
+        // Check not already resolved
+        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];
+        require(resolved == 0x00, "Already resolved");
+        
+        // Parse oracle message (37 bytes total)
+        // eventId (32) + blockHeight (4) + winningOutcome (1)
+        bytes32 msgEventId, bytes remaining1 = oracleMessage.split(32);
+        bytes4 blockHeightBin, bytes remaining2 = remaining1.split(4);
+        bytes1 winningOutcomeBin = remaining2.split(1)[0];
+        
+        int blockHeight = int(blockHeightBin);
+        int winningOutcome = int(winningOutcomeBin);
+        
+        // Validate eventId matches this contract
+        require(msgEventId == eventId, "Wrong event");
+        
+        // Validate timing
+        require(blockHeight >= minResolutionBlock, "Too early");
+        require(tx.time >= blockHeight, "Future block");
+        
+        // Validate winning outcome is valid for this event
+        require(winningOutcome >= 0, "Invalid outcome");
+        require(winningOutcome < numOutcomes, "Outcome out of range");
+        
+        // Verify oracle signature
+        require(checkDataSig(oracleSig, oracleMessage, oraclePk), "Bad oracle sig");
+        
+        // Build new state: resolved (1) + winningOutcome (1) + blockHeight (4) + winningCategory (32)
+        bytes newState = 0x01 + winningOutcomeBin + blockHeightBin + winningCategory;
+        
+        // Contract continues with new state
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(tx.outputs[0].nftCommitment == newState, "New state");
+        
+        // Keep BCH in contract (allow small fee for tx)
+        require(tx.outputs[0].value >= tx.inputs[0].value - 1000, "Keep BCH");
+        require(tx.outputs.length == 1, "Only contract output");
+        
+        console.log("Resolved outcome:", winningOutcome);
+    }
+    
+    /**
+     * Redeem winning tokens for BCH after resolution
+     * 
+     * Only holders of the winning outcome's tokens can redeem.
+     * Each token redeems for 1 satoshi (1:1 with collateral).
+     * 
+     * Input 0: State UTXO (this contract)
+     * Input 1: Winning tokens (must match winningCategory in state)
+     * 
+     * Output 0: State UTXO (BCH reduced)
+     * Output 1: BCH to winner
+     */
+    function redeem(int redeemAmount) {
+        // Must be first input
+        require(this.activeInputIndex == 0, "Not first input");
+        
+        // Parse state (38 bytes): resolved (1) + winningOutcome (1) + blockHeight (4) + winningCategory (32)
+        bytes commitment = tx.inputs[0].nftCommitment;
+        bytes1 resolvedByte, bytes rest1 = commitment.split(1);
+        // Skip winningOutcome (1) and blockHeight (4) - not needed for redemption
+        bytes32 winningCategory = bytes32(rest1.split(5)[1]);
+        
+        // Must be resolved
+        require(resolvedByte == 0x01, "Not resolved");
+        
+        // Verify the provided tokens are the winning category
+        require(tx.inputs[1].tokenCategory == winningCategory, "Not winning tokens");
+        require(tx.inputs[1].tokenAmount >= redeemAmount, "Insufficient tokens");
+        
+        // Contract continues with same state
+        require(
+            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
+            "Contract must continue"
+        );
+        require(
+            tx.outputs[0].nftCommitment == commitment,
+            "State unchanged"
+        );
+        
+        // Release BCH (minus fee)
+        int fee = 1000;
+        require(
+            tx.outputs[0].value >= tx.inputs[0].value - redeemAmount - fee,
+            "BCH release"
+        );
+        
+        // BCH to winner (same address that provided tokens)
+        require(
+            tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
+            "BCH to winner"
+        );
+        require(tx.outputs[1].value >= redeemAmount - fee, "Winner payout");
+        
+        console.log("Redeemed:", redeemAmount);
+    }
+}

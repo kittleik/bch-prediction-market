@@ -112,6 +112,7 @@ Oracle resolves the market with signed outcome.
 
 - `blockHeight` ≥ `minResolutionBlock`
 - `outcome`: 0 = NO wins, 1 = YES wins
+- **Important:** Transaction must set `locktime` to `blockHeight` (contract requires `tx.time >= blockHeight`)
 
 ### Contract State (NFT Commitment - 6 bytes)
 
