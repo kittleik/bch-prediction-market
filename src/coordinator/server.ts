@@ -1170,8 +1170,10 @@ app.post('/events', async (c) => {
     if (!outcomes || !Array.isArray(outcomes) || outcomes.length < 2) {
       return c.json({ error: 'outcomes must be an array with at least 2 elements' }, 400);
     }
-    if (outcomes.length > 10) {
-      return c.json({ error: 'Maximum 10 outcomes allowed' }, 400);
+    // Max 256 outcomes because winningOutcome is stored as 1 byte in contract state and oracle message
+    // This supports large events like FIFA World Cup (48 teams), horse races, elections, etc.
+    if (outcomes.length > 256) {
+      return c.json({ error: 'Maximum 256 outcomes allowed (1 byte limit in contract)' }, 400);
     }
     if (minResolutionBlock === undefined || minResolutionBlock === null || typeof minResolutionBlock !== 'number') {
       return c.json({ error: 'minResolutionBlock is required' }, 400);

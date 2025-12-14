@@ -13,7 +13,7 @@ pragma cashscript ^0.12.0;
  *   - BCH collateral: locked in contract, released to winners
  * 
  * Key differences from binary markets:
- *   - Supports 2-10 outcomes per event
+ *   - Supports 2-256 outcomes per event (1 byte for outcome index)
  *   - Oracle message includes eventId for cross-market verification
  *   - Winning outcome is an index (0, 1, 2...) not boolean
  *   - Winning token category stored in state for redemption verification
@@ -31,7 +31,7 @@ pragma cashscript ^0.12.0;
  */
 contract MultiOutcomeMarket(
     bytes32 eventId,        // Unique event identifier
-    int numOutcomes,        // Number of outcomes (2-10)
+    int numOutcomes,        // Number of outcomes (2-256, limited by 1-byte outcome index)
     pubkey oraclePk,        // Oracle public key
     int minResolutionBlock  // Minimum block for resolution
 ) {

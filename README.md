@@ -16,7 +16,7 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **Central Limit Order Book**: Professional-grade CLOB for price discovery
 - **WalletConnect v2**: Connect any compatible BCH wallet
 - **Persistent Orders**: Orders survive server restarts (MongoDB storage)
-- **Multi-Outcome Events**: Support for events with 2-10 mutually exclusive outcomes (e.g., football matches)
+- **Multi-Outcome Events**: Support for events with 2-256 mutually exclusive outcomes (e.g., football matches, World Cup winner, elections)
 - **Atomic Resolution**: Single oracle signature resolves all outcomes in an event
 
 ## Architecture
