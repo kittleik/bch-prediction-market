@@ -1,50 +1,55 @@
 pragma cashscript ^0.12.0;
 
 /**
- * BuyOrder Covenant - Trustless Limit Buy Order
+ * BuyOrder Covenant - Trustless Limit Buy Order (MUSD Version)
  * 
- * Locks BCH in a covenant that can be:
- * 1. Filled by anyone providing the correct tokens
- * 2. Cancelled by the maker to reclaim BCH
+ * Locks MUSD stablecoin tokens in a covenant that can be:
+ * 1. Filled by anyone providing the correct outcome tokens
+ * 2. Cancelled by the maker to reclaim MUSD
  * 
  * This enables trustless order books where buy orders are backed
- * by actual locked BCH, not just signatures.
+ * by actual locked MUSD, not just signatures.
  * 
  * Parameters:
  *   - makerPkh: Hash of maker's public key (for cancel authorization)
- *   - tokenCategory: Required token category (YES or NO token)
- *   - pricePerToken: Price in satoshis per token unit
- *   - makerTokenPkh: Where to send tokens when filled
+ *   - tokenCategory: Required outcome token category (YES or NO token)
+ *   - pricePerToken: Price in MUSD base units per outcome token
+ *   - makerTokenPkh: Where to send outcome tokens when filled
+ *   - musdCategory: MUSD stablecoin token category
  * 
- * BCH locked = amount * pricePerToken (set at creation time)
+ * MUSD locked = amount * pricePerToken (set at creation time)
  * 
- * Partial fills are supported - covenant recreates with remaining BCH.
+ * Note: BCH is still required for dust outputs (~800 sats per token output)
+ * 
+ * Partial fills are supported - covenant recreates with remaining MUSD.
  */
 contract BuyOrder(
     bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
-    bytes32 tokenCategory,   // Token category to buy
-    int pricePerToken,       // Price per token in satoshis
-    bytes20 makerTokenPkh    // Maker's token address (p2pkh hash)
+    bytes32 tokenCategory,   // Outcome token category to buy
+    int pricePerToken,       // Price per token in MUSD base units
+    bytes20 makerTokenPkh,   // Maker's token address (p2pkh hash)
+    bytes32 musdCategory     // MUSD stablecoin token category
 ) {
     /**
-     * Fill the buy order by providing tokens
+     * Fill the buy order by providing outcome tokens
      * 
-     * Anyone can call this to sell tokens to the order maker.
-     * The filler receives BCH, maker receives tokens.
+     * Anyone can call this to sell outcome tokens to the order maker.
+     * The filler receives MUSD, maker receives outcome tokens.
      * 
-     * Input 0: This covenant (BCH locked)
-     * Input 1: Filler's tokens
+     * Input 0: This covenant (MUSD locked)
+     * Input 1: Filler's outcome tokens
+     * Input 2+: BCH for fees/dust (optional)
      * 
      * For full fill:
-     *   Output 0: Tokens to maker
-     *   Output 1: BCH to filler
+     *   Output 0: Outcome tokens to maker
+     *   Output 1: MUSD to filler
      * 
      * For partial fill:
-     *   Output 0: Covenant continues with remaining BCH
-     *   Output 1: Tokens to maker
-     *   Output 2: BCH to filler
+     *   Output 0: Covenant continues with remaining MUSD
+     *   Output 1: Outcome tokens to maker
+     *   Output 2: MUSD to filler
      * 
-     * @param fillAmount - Amount of tokens to fill
+     * @param fillAmount - Amount of outcome tokens to fill
      */
     function fill(int fillAmount) {
         // Must be first input (the covenant)
@@ -53,10 +58,18 @@ contract BuyOrder(
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
         
-        // Calculate BCH amount for this fill
-        int bchAmount = fillAmount * pricePerToken;
+        // Calculate MUSD amount for this fill
+        int musdAmount = fillAmount * pricePerToken;
         
-        // Input 1 must provide the correct tokens
+        // Verify covenant has MUSD tokens
+        require(
+            tx.inputs[0].tokenCategory == musdCategory,
+            "Covenant must hold MUSD"
+        );
+        int covenantMusd = tx.inputs[0].tokenAmount;
+        require(covenantMusd >= musdAmount, "Insufficient MUSD in order");
+        
+        // Input 1 must provide the correct outcome tokens
         require(
             tx.inputs[1].tokenCategory == tokenCategory,
             "Wrong token category"
@@ -66,32 +79,36 @@ contract BuyOrder(
             "Insufficient tokens"
         );
         
-        // Calculate available BCH (covenant's balance)
-        int covenantBch = tx.inputs[0].value;
-        
-        // Allow reasonable fee (0.5% or 1000 sats, whichever is higher)
-        int maxFee = max(bchAmount / 200, 1000);
-        
         // Check if this is a partial or full fill
-        int remainingBch = covenantBch - bchAmount;
+        int remainingMusd = covenantMusd - musdAmount;
         
-        // Build maker's P2PKH locking bytecode for tokens
-        // Format: OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
+        // Build maker's P2PKH locking bytecode for outcome tokens
         bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;
         
-        if (remainingBch > 1000) {
-            // PARTIAL FILL: Covenant continues with remaining BCH
-            // Output 0: Covenant continues
+        // Minimum dust for token outputs
+        int minDust = 800;
+        
+        if (remainingMusd > 0) {
+            // PARTIAL FILL: Covenant continues with remaining MUSD
+            // Output 0: Covenant continues with remaining MUSD
             require(
                 tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
                 "Covenant must continue"
             );
             require(
-                tx.outputs[0].value >= remainingBch - maxFee,
-                "Covenant BCH incorrect"
+                tx.outputs[0].tokenCategory == musdCategory,
+                "Covenant MUSD category"
+            );
+            require(
+                tx.outputs[0].tokenAmount >= remainingMusd,
+                "Covenant MUSD incorrect"
+            );
+            require(
+                tx.outputs[0].value >= minDust,
+                "Covenant dust required"
             );
             
-            // Output 1: Tokens to maker (token-aware P2PKH)
+            // Output 1: Outcome tokens to maker
             require(
                 tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,
                 "Tokens to maker"
@@ -104,21 +121,33 @@ contract BuyOrder(
                 tx.outputs[1].tokenAmount >= fillAmount,
                 "Token amount mismatch"
             );
+            require(
+                tx.outputs[1].value >= minDust,
+                "Token dust required"
+            );
             
-            // Output 2: BCH to filler (from input 1's locking bytecode)
+            // Output 2: MUSD to filler (from input 1's locking bytecode)
             require(
                 tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,
-                "BCH to filler"
+                "MUSD to filler"
             );
             require(
-                tx.outputs[2].value >= bchAmount - maxFee,
-                "BCH amount incorrect"
+                tx.outputs[2].tokenCategory == musdCategory,
+                "Filler MUSD category"
+            );
+            require(
+                tx.outputs[2].tokenAmount >= musdAmount,
+                "MUSD amount incorrect"
+            );
+            require(
+                tx.outputs[2].value >= minDust,
+                "Filler dust required"
             );
             
             console.log(fillAmount);
         } else {
             // FULL FILL: Covenant consumed entirely
-            // Output 0: Tokens to maker
+            // Output 0: Outcome tokens to maker
             require(
                 tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,
                 "Tokens to maker"
@@ -131,15 +160,27 @@ contract BuyOrder(
                 tx.outputs[0].tokenAmount >= fillAmount,
                 "Token amount mismatch"
             );
+            require(
+                tx.outputs[0].value >= minDust,
+                "Token dust required"
+            );
             
-            // Output 1: BCH to filler
+            // Output 1: MUSD to filler
             require(
                 tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
-                "BCH to filler"
+                "MUSD to filler"
             );
             require(
-                tx.outputs[1].value >= bchAmount - maxFee,
-                "BCH amount incorrect"
+                tx.outputs[1].tokenCategory == musdCategory,
+                "Filler MUSD category"
+            );
+            require(
+                tx.outputs[1].tokenAmount >= musdAmount,
+                "MUSD amount incorrect"
+            );
+            require(
+                tx.outputs[1].value >= minDust,
+                "Filler dust required"
             );
             
             console.log(fillAmount);
@@ -153,28 +194,28 @@ contract BuyOrder(
      * Unlike regular fill(), the seller address is passed as parameter since
      * input 0 is a covenant, not a P2PKH wallet.
      * 
-     * Input 0: SellOrder covenant (tokens locked)
-     * Input 1: This BuyOrder covenant (BCH locked)
+     * Input 0: SellOrder covenant (outcome tokens locked)
+     * Input 1: This BuyOrder covenant (MUSD locked)
      * 
-     * Output 0: BCH to seller (SellOrder's maker)
-     * Output 1: Tokens to buyer (this maker)
+     * Output 0: MUSD to seller (SellOrder's maker)
+     * Output 1: Outcome tokens to buyer (this maker)
      * 
      * Only supports full fills - partial atomic swaps not implemented.
      * 
-     * @param fillAmount - Amount of tokens to swap
+     * @param fillAmount - Amount of outcome tokens to swap
      * @param sellerLockingBytecode - P2PKH locking bytecode of seller (25 bytes)
      */
     function atomicFill(int fillAmount, bytes25 sellerLockingBytecode) {
-        // Must be input 1 (BuyOrder provides BCH, SellOrder is input 0)
+        // Must be input 1 (BuyOrder provides MUSD, SellOrder is input 0)
         require(this.activeInputIndex == 1, "Must be input 1");
         
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
         
-        // Calculate BCH amount for this fill
-        int bchAmount = fillAmount * pricePerToken;
+        // Calculate MUSD amount for this fill
+        int musdAmount = fillAmount * pricePerToken;
         
-        // Input 0 (SellOrder covenant) must provide correct tokens
+        // Input 0 (SellOrder covenant) must provide correct outcome tokens
         require(
             tx.inputs[0].tokenCategory == tokenCategory,
             "Wrong token category"
@@ -184,31 +225,43 @@ contract BuyOrder(
             "Insufficient tokens in SellOrder"
         );
         
-        // Verify this covenant has sufficient BCH
-        int covenantBch = tx.inputs[1].value;
-        require(covenantBch >= bchAmount, "Insufficient BCH in order");
+        // Verify this covenant has sufficient MUSD
+        require(
+            tx.inputs[1].tokenCategory == musdCategory,
+            "BuyOrder must hold MUSD"
+        );
+        int covenantMusd = tx.inputs[1].tokenAmount;
+        require(covenantMusd >= musdAmount, "Insufficient MUSD in order");
         
-        // Atomic swaps only support full fills (remaining BCH < dust)
-        int remainingBch = covenantBch - bchAmount;
-        require(remainingBch <= 1000, "Atomic swap requires full fill");
-        
-        // Allow reasonable fee (0.5% or 1000 sats, whichever is higher)
-        int maxFee = max(bchAmount / 200, 1000);
+        // Atomic swaps only support full fills
+        int remainingMusd = covenantMusd - musdAmount;
+        require(remainingMusd == 0, "Atomic swap requires full fill");
         
         // Build maker's P2PKH locking bytecode for tokens
         bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;
         
-        // Output 0: BCH to seller (passed as parameter)
+        // Minimum dust for token outputs
+        int minDust = 800;
+        
+        // Output 0: MUSD to seller (passed as parameter)
         require(
             tx.outputs[0].lockingBytecode == sellerLockingBytecode,
-            "BCH to seller"
+            "MUSD to seller"
         );
         require(
-            tx.outputs[0].value >= bchAmount - maxFee,
-            "BCH amount incorrect"
+            tx.outputs[0].tokenCategory == musdCategory,
+            "Seller MUSD category"
+        );
+        require(
+            tx.outputs[0].tokenAmount >= musdAmount,
+            "MUSD amount incorrect"
+        );
+        require(
+            tx.outputs[0].value >= minDust,
+            "Seller dust required"
         );
         
-        // Output 1: Tokens to buyer (this maker)
+        // Output 1: Outcome tokens to buyer (this maker)
         require(
             tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,
             "Tokens to buyer"
@@ -221,17 +274,21 @@ contract BuyOrder(
             tx.outputs[1].tokenAmount >= fillAmount,
             "Buyer token amount"
         );
+        require(
+            tx.outputs[1].value >= minDust,
+            "Buyer dust required"
+        );
         
         console.log(fillAmount);
     }
     
     /**
-     * Cancel the order and reclaim BCH
+     * Cancel the order and reclaim MUSD
      * 
      * Only the maker can cancel. Requires signature proof.
      * 
-     * Input 0: This covenant
-     * Output 0: BCH returned to maker
+     * Input 0: This covenant (with MUSD)
+     * Output 0: MUSD returned to maker
      * 
      * @param makerPk - Maker's public key (must hash to makerPkh)
      * @param makerSig - Signature over the transaction
@@ -243,17 +300,31 @@ contract BuyOrder(
         // Verify signature (standard SIGHASH_ALL)
         require(checkSig(makerSig, makerPk), "Invalid signature");
         
-        // Build maker's P2PKH locking bytecode for BCH return
+        // Build maker's P2PKH locking bytecode for MUSD return
         bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
         
-        // Output 0: BCH returned to maker (minus fee)
+        // Verify covenant has MUSD
+        require(
+            tx.inputs[0].tokenCategory == musdCategory,
+            "Covenant must hold MUSD"
+        );
+        
+        // Output 0: MUSD returned to maker
         require(
             tx.outputs[0].lockingBytecode == makerLockingBytecode,
-            "BCH to maker"
+            "MUSD to maker"
         );
         require(
-            tx.outputs[0].value >= tx.inputs[0].value - 1000,
-            "Return BCH"
+            tx.outputs[0].tokenCategory == musdCategory,
+            "Return MUSD category"
+        );
+        require(
+            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,
+            "Return all MUSD"
+        );
+        require(
+            tx.outputs[0].value >= 800,
+            "Dust required"
         );
         
         // Only one output allowed (no splitting)

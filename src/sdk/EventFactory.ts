@@ -6,9 +6,14 @@
  * ARCHITECTURE (Multi-Outcome Events):
  * - Events group multiple mutually exclusive outcomes (e.g., football match)
  * - Each outcome has its own token category
- * - Single contract holds collateral for all outcomes
+ * - Contract tracks state via NFT, collateral held by coordinator (escrow)
  * - Oracle resolves with single signature specifying winning outcome
- * - Only winning outcome token holders can redeem BCH
+ * - Only winning outcome token holders can redeem MUSD
+ * 
+ * COLLATERAL MODEL (MUSD):
+ * - Users provide MUSD stablecoin as collateral
+ * - MUSD is held by coordinator (trusted escrow)
+ * - At redemption, coordinator sends MUSD to winners
  * 
  * EXAMPLE:
  * Football match: Team A vs Team B
@@ -31,6 +36,12 @@ import {
   binToHex,
   hexToBin,
 } from '../../scripts/common.js';
+import {
+  MUSD_CATEGORY,
+  MUSD_CATEGORY_TXID,
+  getMusdCategoryBytes,
+  formatMusd,
+} from '../config/musd.js';
 import {
   TokenCategory,
   EventStatus,
@@ -188,6 +199,7 @@ export class EventFactory {
     
     // Step 2: Create contract instance
     console.log('\n[2/3] Creating contract instance...');
+    const musdCategoryBytes = getMusdCategoryBytes();
     
     const contract = new Contract(
       MultiOutcomeMarketArtifact,
@@ -196,29 +208,49 @@ export class EventFactory {
         BigInt(pendingEvent.outcomes.length),
         pendingEvent.oraclePk,
         BigInt(pendingEvent.minResolutionBlock),
+        musdCategoryBytes,
       ],
       { provider: this.provider },
     );
     
     console.log(`Contract Address: ${contract.address}`);
     console.log(`Contract Token Address: ${contract.tokenAddress}`);
+    console.log(`MUSD Category: ${MUSD_CATEGORY_TXID}`);
     
     // Step 3: Build genesis transaction
     console.log('\n[3/3] Building genesis transaction...');
     
     // Calculate total collateral needed
     const totalAmount = orders.reduce((sum, o) => sum + o.amount, 0n);
-    const totalBch = orders.reduce((sum, o) => sum + o.bchAmount, 0n);
+    const totalMusd = orders.reduce((sum, o) => sum + o.musdAmount, 0n);
     
     console.log(`Total tokens per outcome: ${totalAmount}`);
-    console.log(`Total BCH collateral: ${totalBch} sats`);
+    console.log(`Total MUSD collateral: ${formatMusd(totalMusd)}`);
     
-    // Get coordinator UTXOs for funding
+    // Get coordinator UTXOs for funding (BCH for dust outputs)
     const coordinatorUtxos = await this.provider.getUtxos(this.wallet.address);
     const bchOnlyUtxos = coordinatorUtxos.filter(u => !u.token);
     
     if (bchOnlyUtxos.length === 0) {
-      throw new Error('Coordinator has no BCH UTXOs for funding');
+      throw new Error('Coordinator has no BCH UTXOs for dust');
+    }
+    
+    // Get user MUSD UTXOs
+    const userMusdUtxos: Array<{ utxo: any; order: OutcomeOrder; sig: SignatureTemplate }> = [];
+    for (const order of orders) {
+      const userTokenUtxos = await this.provider.getUtxos(order.wallet.tokenAddress);
+      const musdUtxo = userTokenUtxos.find(u =>
+        u.token?.category === MUSD_CATEGORY_TXID &&
+        BigInt(u.token?.amount || 0) >= order.musdAmount
+      );
+      if (!musdUtxo) {
+        throw new Error(`User for outcome ${order.outcomeIndex} needs at least ${formatMusd(order.musdAmount)} MUSD`);
+      }
+      userMusdUtxos.push({
+        utxo: musdUtxo,
+        order,
+        sig: new SignatureTemplate(order.wallet.privateKey),
+      });
     }
     
     // Build the transaction
@@ -241,29 +273,27 @@ export class EventFactory {
       tx = tx.addInput(preGenUtxo, sigTemplate.unlockP2PKH());
     }
     
-    // Add BCH funding inputs
-    let fundingNeeded = totalBch + 50000n; // Extra for fees
-    let fundingAdded = 0n;
-    
-    for (const utxo of bchOnlyUtxos) {
-      if (fundingAdded >= fundingNeeded) break;
-      tx = tx.addInput(utxo, sigTemplate.unlockP2PKH());
-      fundingAdded += utxo.satoshis;
+    // Add BCH funding input for dust
+    const bchForDust = 50000n; // Enough for all dust outputs
+    const bchFundingUtxo = bchOnlyUtxos.find(u => u.satoshis >= bchForDust);
+    if (!bchFundingUtxo) {
+      throw new Error('Coordinator needs at least 50000 sats for dust outputs');
     }
+    tx = tx.addInput(bchFundingUtxo, sigTemplate.unlockP2PKH());
     
-    if (fundingAdded < fundingNeeded) {
-      throw new Error(`Insufficient BCH funding: have ${fundingAdded}, need ${fundingNeeded}`);
+    // Add user MUSD inputs
+    for (const { utxo, sig } of userMusdUtxos) {
+      tx = tx.addInput(utxo, sig.unlockP2PKH());
     }
     
     // Add outputs
-    // Output 0: Contract state with initial state NFT and collateral
-    // We need to pick one category for the state NFT - use first outcome's category
+    // Output 0: Contract state with initial state NFT (dust only, no collateral)
     const stateCategory = outcomeCategories[0].genesisTxid;
     const initialState = createInitialMultiOutcomeState();
     
     tx = tx.addOutput({
       to: contract.tokenAddress,
-      amount: totalBch,
+      amount: 1000n, // Dust for state NFT
       token: {
         category: stateCategory,
         amount: 0n,
@@ -318,13 +348,39 @@ export class EventFactory {
       }
     }
     
-    // Change output
-    const changeAmount = fundingAdded - totalBch - 20000n;
-    if (changeAmount > 546n) {
+    // Output: MUSD collateral to coordinator (escrow)
+    tx = tx.addOutput({
+      to: this.wallet.tokenAddress,
+      amount: 1000n,
+      token: {
+        category: MUSD_CATEGORY_TXID,
+        amount: totalMusd,
+      },
+    });
+    outputIndex++;
+    
+    // BCH change output (coordinator)
+    const bchChangeAmount = bchFundingUtxo.satoshis - (BigInt(pendingEvent.outcomes.length) * 1000n + 1000n + 1000n + 3000n);
+    if (bchChangeAmount > 546n) {
       tx = tx.addOutput({
         to: this.wallet.address,
-        amount: changeAmount,
+        amount: bchChangeAmount,
       });
+    }
+    
+    // MUSD change outputs for users
+    for (const { utxo, order } of userMusdUtxos) {
+      const musdChange = BigInt(utxo.token?.amount || 0) - order.musdAmount;
+      if (musdChange > 0n) {
+        tx = tx.addOutput({
+          to: order.wallet.tokenAddress,
+          amount: 1000n,
+          token: {
+            category: MUSD_CATEGORY_TXID,
+            amount: musdChange,
+          },
+        });
+      }
     }
     
     // Build and broadcast
@@ -381,12 +437,12 @@ export class EventFactory {
       activatedAt: new Date(),
       genesisTxid,
       markets,
-      totalCollateral: totalBch,
+      totalCollateral: totalMusd, // MUSD collateral (held by coordinator)
     };
     
     console.log('\n=== Event Activated Successfully ===');
     console.log(`Contract: ${contract.address}`);
-    console.log(`Total collateral: ${totalBch} sats`);
+    console.log(`Total MUSD collateral: ${formatMusd(totalMusd)}`);
     
     return {
       event: activeEvent,
@@ -493,21 +549,26 @@ export class EventFactory {
   // ===========================================================================
   
   /**
-   * Redeem winning tokens for BCH after event resolution
+   * Redeem winning tokens for MUSD after event resolution
+   * 
+   * MUSD Collateral Model:
+   * - MUSD is held by coordinator (escrow)
+   * - Contract verifies token burn and authorizes payout
+   * - Coordinator must provide MUSD from escrow to pay winner
    * 
    * @param event - The resolved event
    * @param userWallet - Wallet with winning tokens
-   * @param amount - Amount of tokens to redeem
-   * @returns Redemption transaction ID and BCH received
+   * @param amount - Amount of tokens to redeem (equals MUSD payout)
+   * @returns Redemption transaction ID and MUSD received
    */
   async redeemWinningTokens(
     event: ResolvedEvent,
     userWallet: Wallet,
     amount: bigint,
-  ): Promise<{ txid: string; bchReceived: bigint }> {
+  ): Promise<{ txid: string; musdReceived: bigint }> {
     console.log('\n=== Redeeming Winning Tokens ===');
     console.log(`Event: ${event.name}`);
-    console.log(`Amount: ${amount} tokens`);
+    console.log(`Amount: ${amount} tokens (${formatMusd(amount)} MUSD)`);
     
     // Get contract state UTXO
     const contractUtxos = await this.provider.getUtxos(event.tokenAddress);
@@ -531,20 +592,45 @@ export class EventFactory {
       throw new Error('Insufficient winning tokens');
     }
     
-    // Calculate BCH payout (1:1 minus fee)
-    const fee = 1000n;
-    const bchReceived = amount - fee;
+    // Get coordinator's MUSD for payout (escrow)
+    const coordinatorTokenUtxos = await this.provider.getUtxos(this.wallet.tokenAddress);
+    const musdUtxo = coordinatorTokenUtxos.find(u =>
+      u.token?.category === MUSD_CATEGORY_TXID &&
+      BigInt(u.token?.amount || 0) >= amount
+    );
+    
+    if (!musdUtxo) {
+      throw new Error(`Coordinator needs at least ${formatMusd(amount)} MUSD for payout`);
+    }
+    
+    // Get coordinator BCH for fees
+    const coordinatorBchUtxos = await this.provider.getUtxos(this.wallet.address);
+    const feeUtxo = coordinatorBchUtxos.find(u => u.satoshis >= 2000n && !u.token);
+    if (!feeUtxo) {
+      throw new Error('Coordinator needs BCH for fees');
+    }
     
     // Build redemption transaction
     const userSigTemplate = new SignatureTemplate(userWallet.privateKey);
+    const coordinatorSig = new SignatureTemplate(this.wallet.privateKey);
     
-    const tx = new TransactionBuilder({ provider: this.provider })
+    const tx = new TransactionBuilder({ 
+      provider: this.provider,
+      allowImplicitFungibleTokenBurn: true,
+    })
+      // Input 0: Contract state UTXO
       .addInput(stateUtxo, event.contract.unlock.redeem(amount))
+      // Input 1: User's winning tokens
       .addInput(tokenUtxo, userSigTemplate.unlockP2PKH())
+      // Input 2: Coordinator's MUSD (escrow)
+      .addInput(musdUtxo, coordinatorSig.unlockP2PKH())
+      // Input 3: Coordinator BCH for fees
+      .addInput(feeUtxo, coordinatorSig.unlockP2PKH())
+      
       // Output 0: Contract continues
       .addOutput({
         to: event.tokenAddress,
-        amount: stateUtxo.satoshis - amount - fee,
+        amount: 1000n,
         token: {
           category: stateUtxo.token!.category,
           amount: 0n,
@@ -554,10 +640,14 @@ export class EventFactory {
           },
         },
       })
-      // Output 1: BCH to winner
+      // Output 1: MUSD to winner
       .addOutput({
-        to: userWallet.address,
-        amount: bchReceived,
+        to: userWallet.tokenAddress,
+        amount: 800n,
+        token: {
+          category: MUSD_CATEGORY_TXID,
+          amount,
+        },
       });
     
     // Handle change tokens if any
@@ -573,14 +663,34 @@ export class EventFactory {
       });
     }
     
+    // Handle MUSD change
+    const musdAmount = BigInt(musdUtxo.token?.amount || 0);
+    if (musdAmount > amount) {
+      tx.addOutput({
+        to: this.wallet.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: MUSD_CATEGORY_TXID,
+          amount: musdAmount - amount,
+        },
+      });
+    }
+    
+    // BCH change to coordinator
+    const fee = 2000n;
+    const bchChange = feeUtxo.satoshis + stateUtxo.satoshis + tokenUtxo.satoshis + musdUtxo.satoshis - 1000n - 800n - fee;
+    if (bchChange > 546n) {
+      tx.addOutput({ to: this.wallet.address, amount: bchChange });
+    }
+    
     const txHex = await tx.build();
     const txid = await this.provider.sendRawTransaction(txHex);
     
     console.log(`Redemption TX: ${txid}`);
-    console.log(`BCH received: ${bchReceived} sats`);
+    console.log(`MUSD received: ${formatMusd(amount)}`);
     console.log(`Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
     
-    return { txid, bchReceived };
+    return { txid, musdReceived: amount };
   }
   
   // ===========================================================================

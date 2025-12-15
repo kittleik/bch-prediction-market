@@ -75,7 +75,8 @@ export interface PendingMarket {
  * 
  * First complementary trade has occurred:
  * - YES/NO token categories created
- * - Contract deployed with BCH collateral
+ * - Contract deployed with state NFT
+ * - MUSD collateral held by coordinator (escrow)
  * - Minting NFTs held by coordinator for future mints
  */
 export interface ActiveMarket {
@@ -113,6 +114,8 @@ export interface ActiveMarket {
   yesMintedSupply: bigint;
   /** Total NO tokens minted so far */
   noMintedSupply: bigint;
+  /** Total MUSD collateral held by coordinator (escrow) */
+  musdCollateral?: bigint;
 }
 
 /**
@@ -151,7 +154,7 @@ export interface RegisterMarketParams {
  * Represents one side of the complementary match
  */
 export interface ActivationOrder {
-  /** Wallet providing BCH funding and signing (coordinator-controlled for demo) */
+  /** Wallet providing MUSD funding and signing */
   wallet: {
     privateKey: Uint8Array;
     publicKey: Uint8Array;
@@ -162,8 +165,12 @@ export interface ActivationOrder {
   tokenType: OrderTokenType;
   /** Amount of tokens to receive */
   amount: bigint;
-  /** BCH to pay (amount * price per token) */
-  bchAmount: bigint;
+  /** MUSD to pay as collateral (amount * price per token in MUSD) */
+  musdAmount: bigint;
+  /** 
+   * @deprecated Use musdAmount instead. Kept for backwards compatibility.
+   */
+  bchAmount?: bigint;
   /** 
    * Override address to receive tokens (optional)
    * If provided, tokens go here instead of wallet.tokenAddress
@@ -595,7 +602,7 @@ export interface CreateEventParams {
 export interface OutcomeOrder {
   /** Index of the outcome (0, 1, 2...) */
   outcomeIndex: number;
-  /** Wallet providing BCH funding */
+  /** Wallet providing MUSD funding */
   wallet: {
     privateKey: Uint8Array;
     publicKey: Uint8Array;
@@ -604,8 +611,10 @@ export interface OutcomeOrder {
   };
   /** Amount of tokens to receive */
   amount: bigint;
-  /** BCH to pay */
-  bchAmount: bigint;
+  /** MUSD to pay as collateral */
+  musdAmount: bigint;
+  /** @deprecated Use musdAmount instead */
+  bchAmount?: bigint;
   /** Override address to receive tokens (optional) */
   recipientTokenAddress?: string;
 }

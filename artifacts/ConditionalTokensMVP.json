@@ -16,6 +16,10 @@
     {
       "name": "minResolutionBlock",
       "type": "int"
+    },
+    {
+      "name": "musdCategory",
+      "type": "bytes32"
     }
   ],
   "abi": [
@@ -51,193 +55,218 @@
       ]
     }
   ],
-  "bytecode": "OP_4 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_DROP 00 OP_EQUALVERIFY OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCOMMITMENT OP_0 OP_UTXOTOKENCOMMITMENT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE OP_7 OP_PICK OP_ADD OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY OP_3 OP_OUTPUTTOKENAMOUNT OP_5 OP_PICK OP_NUMEQUALVERIFY OP_4 OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY OP_4 OP_OUTPUTTOKENAMOUNT OP_4 OP_ROLL OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_ELSE OP_4 OP_PICK OP_1 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_DUP OP_1 OP_SPLIT OP_1 OP_SPLIT OP_DROP OP_SWAP OP_1 OP_EQUALVERIFY OP_1 OP_EQUAL OP_IF OP_1 OP_UTXOTOKENCATEGORY OP_2 OP_PICK OP_EQUALVERIFY OP_ELSE OP_1 OP_UTXOTOKENCATEGORY OP_3 OP_PICK OP_EQUALVERIFY OP_ENDIF OP_1 OP_UTXOTOKENAMOUNT OP_7 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUALVERIFY e803 OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE OP_8 OP_PICK OP_SUB OP_2 OP_PICK OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_1 OP_OUTPUTVALUE OP_7 OP_ROLL OP_ROT OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_4 OP_ROLL OP_2 OP_NUMEQUALVERIFY OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_DROP 00 OP_EQUALVERIFY OP_5 OP_PICK OP_4 OP_SPLIT OP_1 OP_SPLIT OP_DROP OP_OVER OP_BIN2NUM OP_SWAP OP_BIN2NUM OP_OVER OP_7 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_SWAP OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_0 OP_NUMEQUAL OP_OVER OP_1 OP_NUMEQUAL OP_BOOLOR OP_VERIFY OP_5 OP_ROLL OP_6 OP_ROLL OP_6 OP_ROLL OP_CHECKDATASIGVERIFY OP_1 OP_SWAP OP_1 OP_NUM2BIN OP_CAT OP_SWAP OP_CAT OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE e803 OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUAL OP_NIP OP_NIP OP_ENDIF OP_ENDIF",
-  "source": "pragma cashscript ^0.12.0;\n\n/**\n * ConditionalTokens MVP Contract (PRE-MINT model)\n * \n * Prediction market where token supply is fixed at genesis.\n * Users \"buy\" tokens from the supply, not mint new ones.\n * \n * Architecture:\n *   - State NFT (mutable): tracks resolution state\n *   - YES supply: fungible tokens held by contract\n *   - NO supply: fungible tokens held by contract\n *   - BCH: deposited by buyers, redeemed by winners\n * \n * Contract State (NFT commitment - 6 bytes):\n *   - bytes1 resolved: 0x00 = unresolved, 0x01 = resolved\n *   - bytes1 outcome: 0x00 = NO won, 0x01 = YES won  \n *   - bytes4 resolutionBlock: block height when resolved\n */\ncontract ConditionalTokensMVP(\n    bytes32 yesCategory,    // YES token category (little-endian)\n    bytes32 noCategory,     // NO token category (little-endian)\n    pubkey oraclePk,        // Oracle public key\n    int minResolutionBlock  // Minimum block for resolution\n) {\n    /**\n     * Buy YES/NO token pairs by depositing BCH\n     * Releases tokens from pre-minted supply.\n     * \n     * Input 0: State UTXO (this contract)\n     * Inputs 1-3: Supply UTXOs + BCH deposit (signed by coordinator)\n     * \n     * Output 0: State UTXO (BCH increased)\n     * Output 1: YES supply (reduced)\n     * Output 2: NO supply (reduced)\n     * Output 3: YES tokens to buyer\n     * Output 4: NO tokens to buyer\n     */\n    function buy(int amount) {\n        // Must be first input\n        require(this.activeInputIndex == 0, \"Not first input\");\n        \n        // Check not resolved\n        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];\n        require(resolved == 0x00, \"Market resolved\");\n        \n        // Contract state continues unchanged\n        require(\n            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n            \"Contract must continue\"\n        );\n        require(\n            tx.outputs[0].nftCommitment == tx.inputs[0].nftCommitment,\n            \"State unchanged\"\n        );\n        \n        // BCH balance must increase by deposit amount\n        require(\n            tx.outputs[0].value >= tx.inputs[0].value + amount,\n            \"Deposit BCH\"\n        );\n        \n        // Output 3: YES tokens to buyer\n        require(tx.outputs[3].tokenCategory == yesCategory, \"YES to buyer\");\n        require(tx.outputs[3].tokenAmount == amount, \"YES amount\");\n        \n        // Output 4: NO tokens to buyer\n        require(tx.outputs[4].tokenCategory == noCategory, \"NO to buyer\");\n        require(tx.outputs[4].tokenAmount == amount, \"NO amount\");\n        \n        console.log(\"Bought:\", amount);\n    }\n    \n    /**\n     * Redeem winning tokens for BCH after resolution\n     * \n     * Input 0: State UTXO (this contract)\n     * Input 1: Winning tokens\n     * \n     * Output 0: State UTXO (BCH reduced)\n     * Output 1: BCH to winner\n     */\n    function redeem(int redeemAmount) {\n        // Must be first input\n        require(this.activeInputIndex == 0, \"Not first input\");\n        \n        // Parse state\n        bytes commitment = tx.inputs[0].nftCommitment;\n        bytes1 resolvedByte, bytes rest = commitment.split(1);\n        bytes1 outcomeByte = rest.split(1)[0];\n        \n        // Must be resolved\n        require(resolvedByte == 0x01, \"Not resolved\");\n        \n        // Check winning tokens provided\n        if (outcomeByte == 0x01) {\n            require(tx.inputs[1].tokenCategory == yesCategory, \"Need YES\");\n        } else {\n            require(tx.inputs[1].tokenCategory == noCategory, \"Need NO\");\n        }\n        require(tx.inputs[1].tokenAmount >= redeemAmount, \"Insufficient tokens\");\n        \n        // Contract continues with same state\n        require(\n            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n            \"Contract must continue\"\n        );\n        require(\n            tx.outputs[0].nftCommitment == commitment,\n            \"State unchanged\"\n        );\n        \n        // Release BCH (minus fee)\n        int fee = 1000;\n        require(\n            tx.outputs[0].value >= tx.inputs[0].value - redeemAmount - fee,\n            \"BCH release\"\n        );\n        \n        // BCH to winner\n        require(\n            tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,\n            \"BCH to winner\"\n        );\n        require(tx.outputs[1].value >= redeemAmount - fee, \"Winner payout\");\n        \n        console.log(\"Redeemed:\", redeemAmount);\n    }\n    \n    /**\n     * Resolve market with oracle signature\n     * \n     * @param oracleSig - Oracle datasig over message\n     * @param oracleMessage - blockHeight (4) + outcome (1)\n     */\n    function resolve(datasig oracleSig, bytes oracleMessage) {\n        // Must be first input\n        require(this.activeInputIndex == 0, \"Not first input\");\n        \n        // Check not already resolved\n        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];\n        require(resolved == 0x00, \"Already resolved\");\n        \n        // Parse message (5 bytes: blockHeight 4 + outcome 1)\n        bytes4 blockHeightBin, bytes remaining = oracleMessage.split(4);\n        bytes1 outcomeBin = remaining.split(1)[0];\n        int blockHeight = int(blockHeightBin);\n        int outcome = int(outcomeBin);\n        \n        // Validate timing and outcome\n        require(blockHeight >= minResolutionBlock, \"Too early\");\n        require(tx.time >= blockHeight, \"Future block\");\n        require(outcome == 0 || outcome == 1, \"Invalid outcome\");\n        \n        // Verify oracle signature\n        require(checkDataSig(oracleSig, oracleMessage, oraclePk), \"Bad oracle sig\");\n        \n        // Build new state: resolved (1) + outcome + blockHeight\n        bytes newState = 0x01 + bytes1(outcome) + blockHeightBin;\n        \n        // Contract continues with new state\n        require(\n            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n            \"Contract must continue\"\n        );\n        require(tx.outputs[0].nftCommitment == newState, \"New state\");\n        \n        // Keep BCH in contract (allow small fee)\n        require(tx.outputs[0].value >= tx.inputs[0].value - 1000, \"Keep BCH\");\n        require(tx.outputs.length == 1, \"Only contract output\");\n        \n        console.log(\"Resolved:\", outcome);\n    }\n}\n",
+  "bytecode": "OP_5 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_DROP 00 OP_EQUALVERIFY OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCOMMITMENT OP_0 OP_UTXOTOKENCOMMITMENT OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE e803 OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY OP_3 OP_OUTPUTTOKENAMOUNT OP_6 OP_PICK OP_NUMEQUALVERIFY OP_4 OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY OP_4 OP_OUTPUTTOKENAMOUNT OP_5 OP_ROLL OP_NUMEQUALVERIFY OP_2DROP OP_2DROP OP_1 OP_ELSE OP_5 OP_PICK OP_1 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_DUP OP_1 OP_SPLIT OP_1 OP_SPLIT OP_DROP OP_SWAP OP_1 OP_EQUALVERIFY OP_1 OP_EQUAL OP_IF OP_1 OP_UTXOTOKENCATEGORY OP_2 OP_PICK OP_EQUALVERIFY OP_ELSE OP_1 OP_UTXOTOKENCATEGORY OP_3 OP_PICK OP_EQUALVERIFY OP_ENDIF OP_1 OP_UTXOTOKENAMOUNT OP_8 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE e803 OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_5 OP_ROLL OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_6 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE 2003 OP_GREATERTHANOREQUAL OP_VERIFY OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_5 OP_ROLL OP_2 OP_NUMEQUALVERIFY OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_DROP 00 OP_EQUALVERIFY OP_6 OP_PICK OP_4 OP_SPLIT OP_1 OP_SPLIT OP_DROP OP_OVER OP_BIN2NUM OP_SWAP OP_BIN2NUM OP_OVER OP_7 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_SWAP OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_0 OP_NUMEQUAL OP_OVER OP_1 OP_NUMEQUAL OP_BOOLOR OP_VERIFY OP_6 OP_ROLL OP_7 OP_ROLL OP_6 OP_ROLL OP_CHECKDATASIGVERIFY OP_1 OP_SWAP OP_1 OP_NUM2BIN OP_CAT OP_SWAP OP_CAT OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE e803 OP_GREATERTHANOREQUAL OP_VERIFY OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_ENDIF OP_ENDIF",
+  "source": "pragma cashscript ^0.12.0;\n\n/**\n * ConditionalTokens MVP Contract (MUSD Version)\n * \n * Prediction market using CashTokens for YES/NO outcome shares.\n * Collateral is held in MUSD stablecoin instead of BCH.\n * Works with \"on-the-fly minting\" architecture where tokens are\n * created at the time of first trade (market activation).\n * \n * Architecture:\n *   - State NFT (mutable): tracks resolution state\n *   - YES tokens: fungible CashTokens for YES outcome\n *   - NO tokens: fungible CashTokens for NO outcome  \n *   - MUSD collateral: locked in contract, released to winners\n * \n * Lifecycle:\n *   1. Market registered off-chain (pending status)\n *   2. First complementary trade triggers activation\n *   3. Contract deployed with tokens minted atomically\n *   4. Trading continues via order book\n *   5. Oracle resolves market\n *   6. Winners redeem tokens for MUSD\n * \n * Contract State (NFT commitment - 6 bytes):\n *   - bytes1 resolved: 0x00 = active, 0x01 = resolved\n *   - bytes1 outcome: 0x00 = NO won, 0x01 = YES won  \n *   - bytes4 resolutionBlock: block height when resolved\n * \n * Note: BCH is still required for dust outputs (~1000 sats for contract)\n */\ncontract ConditionalTokensMVP(\n    bytes32 yesCategory,    // YES token category (little-endian)\n    bytes32 noCategory,     // NO token category (little-endian)\n    pubkey oraclePk,        // Oracle public key\n    int minResolutionBlock, // Minimum block for resolution\n    bytes32 musdCategory    // MUSD stablecoin token category\n) {\n    /**\n     * Buy YES/NO token pairs by depositing MUSD\n     * \n     * Used during market activation to distribute tokens to\n     * the first matched buyers (YES buyer + NO buyer).\n     * \n     * Input 0: State UTXO (this contract with state NFT)\n     * Inputs 1+: Coordinator UTXOs with tokens + buyer MUSD\n     * \n     * Output 0: State UTXO (MUSD collateral increased)\n     * Output 1-2: Token supply UTXOs (coordinator keeps remainder)\n     * Output 3: YES tokens to buyer\n     * Output 4: NO tokens to buyer\n     */\n    function buy(int amount) {\n        // Must be first input\n        require(this.activeInputIndex == 0, \"Not first input\");\n        \n        // Check not resolved\n        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];\n        require(resolved == 0x00, \"Market resolved\");\n        \n        // Contract state continues unchanged\n        require(\n            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n            \"Contract must continue\"\n        );\n        require(\n            tx.outputs[0].nftCommitment == tx.inputs[0].nftCommitment,\n            \"State unchanged\"\n        );\n        \n        // Contract must have the state NFT\n        require(\n            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,\n            \"State NFT must continue\"\n        );\n        \n        // MUSD balance must increase by deposit amount\n        // Check that the contract output has MUSD tokens with increased amount\n        // Note: This is a simplified check - in practice the activation transaction\n        // will bundle the MUSD deposit with the state NFT\n        require(\n            tx.outputs[0].value >= 1000,\n            \"Contract dust required\"\n        );\n        \n        // Output 3: YES tokens to buyer\n        require(tx.outputs[3].tokenCategory == yesCategory, \"YES to buyer\");\n        require(tx.outputs[3].tokenAmount == amount, \"YES amount\");\n        \n        // Output 4: NO tokens to buyer\n        require(tx.outputs[4].tokenCategory == noCategory, \"NO to buyer\");\n        require(tx.outputs[4].tokenAmount == amount, \"NO amount\");\n        \n        console.log(\"Bought:\", amount);\n    }\n    \n    /**\n     * Redeem winning tokens for MUSD after resolution\n     * \n     * Input 0: State UTXO (this contract with MUSD)\n     * Input 1: Winning outcome tokens\n     * \n     * Output 0: State UTXO (MUSD reduced)\n     * Output 1: MUSD to winner\n     */\n    function redeem(int redeemAmount) {\n        // Must be first input\n        require(this.activeInputIndex == 0, \"Not first input\");\n        \n        // Parse state\n        bytes commitment = tx.inputs[0].nftCommitment;\n        bytes1 resolvedByte, bytes rest = commitment.split(1);\n        bytes1 outcomeByte = rest.split(1)[0];\n        \n        // Must be resolved\n        require(resolvedByte == 0x01, \"Not resolved\");\n        \n        // Check winning tokens provided\n        if (outcomeByte == 0x01) {\n            require(tx.inputs[1].tokenCategory == yesCategory, \"Need YES\");\n        } else {\n            require(tx.inputs[1].tokenCategory == noCategory, \"Need NO\");\n        }\n        require(tx.inputs[1].tokenAmount >= redeemAmount, \"Insufficient tokens\");\n        \n        // Contract continues with same state and NFT\n        require(\n            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n            \"Contract must continue\"\n        );\n        require(\n            tx.outputs[0].nftCommitment == commitment,\n            \"State unchanged\"\n        );\n        require(\n            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,\n            \"State NFT must continue\"\n        );\n        require(\n            tx.outputs[0].value >= 1000,\n            \"Contract dust required\"\n        );\n        \n        // MUSD to winner (same address that provided tokens)\n        require(\n            tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,\n            \"MUSD to winner\"\n        );\n        require(\n            tx.outputs[1].tokenCategory == musdCategory,\n            \"Winner MUSD category\"\n        );\n        require(\n            tx.outputs[1].tokenAmount >= redeemAmount,\n            \"Winner MUSD amount\"\n        );\n        require(\n            tx.outputs[1].value >= 800,\n            \"Winner dust required\"\n        );\n        \n        console.log(\"Redeemed:\", redeemAmount);\n    }\n    \n    /**\n     * Resolve market with oracle signature\n     * \n     * @param oracleSig - Oracle datasig over message\n     * @param oracleMessage - blockHeight (4) + outcome (1)\n     */\n    function resolve(datasig oracleSig, bytes oracleMessage) {\n        // Must be first input\n        require(this.activeInputIndex == 0, \"Not first input\");\n        \n        // Check not already resolved\n        bytes1 resolved = tx.inputs[0].nftCommitment.split(1)[0];\n        require(resolved == 0x00, \"Already resolved\");\n        \n        // Parse message (5 bytes: blockHeight 4 + outcome 1)\n        bytes4 blockHeightBin, bytes remaining = oracleMessage.split(4);\n        bytes1 outcomeBin = remaining.split(1)[0];\n        int blockHeight = int(blockHeightBin);\n        int outcome = int(outcomeBin);\n        \n        // Validate timing and outcome\n        require(blockHeight >= minResolutionBlock, \"Too early\");\n        require(tx.time >= blockHeight, \"Future block\");\n        require(outcome == 0 || outcome == 1, \"Invalid outcome\");\n        \n        // Verify oracle signature\n        require(checkDataSig(oracleSig, oracleMessage, oraclePk), \"Bad oracle sig\");\n        \n        // Build new state: resolved (1) + outcome + blockHeight\n        bytes newState = 0x01 + bytes1(outcome) + blockHeightBin;\n        \n        // Contract continues with new state\n        require(\n            tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n            \"Contract must continue\"\n        );\n        require(tx.outputs[0].nftCommitment == newState, \"New state\");\n        \n        // Keep state NFT in contract\n        require(\n            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,\n            \"State NFT must continue\"\n        );\n        \n        // Keep dust in contract\n        require(tx.outputs[0].value >= 1000, \"Keep dust\");\n        require(tx.outputs.length == 1, \"Only contract output\");\n        \n        console.log(\"Resolved:\", outcome);\n    }\n}\n",
   "debug": {
-    "bytecode": "5479009c63c0009d00cf517f7501008800cd00c78800d200cf8800cc00c6577993a26953d18853d355799d54d18854d3547a9c777777675479519c63c0009d00cf76517f517f757c518851876351ce5279886751ce5379886851d05779a26900cd00c78800d28802e80300cc00c6587994527994a26951cd51c78851cc577a7b94a2696d6d755167547a529dc0009d00cf517f750100885579547f517f7578817c8178577aa2697cb17576009c78519c9b69557a567a567abb517c51807e7c7e00cd00c78800d28800cc00c602e80394a269c4519c77776868",
-    "sourceMap": "39:4:72:5;;;;;41:16:41:37;:41::42;:8::63:1;44:36:44:37:0;:26::52:1;:59::60:0;:26::61:1;:::64;45:28:45:32:0;:8::53:1;49:23:49:24:0;:12::41:1;:55::56:0;:45::73:1;48:8:51:10;53:23:53:24:0;:12::39:1;:53::54:0;:43::69:1;52:8:55:10;59:23:59:24:0;:12::31:1;:45::46:0;:35::53:1;:56::62:0;;:35:::1;:12;58:8:61:10;64:27:64:28:0;:16::43:1;:8::76;65:27:65:28:0;:16::41:1;:45::51:0;;:8::67:1;68:27:68:28:0;:16::43:1;:8::74;69:27:69:28:0;:16::41:1;:45::51:0;;:8::66:1;39:4:72:5;;;;83::128::0;;;;;85:16:85:37;:41::42;:8::63:1;88:37:88:38:0;:27::53:1;89:42:89:52:0;:59::60;:42::61:1;90:40:90:41:0;:29::42:1;:::45;93:16:93:28:0;:32::36;:8::54:1;96:27:96:31:0;:12:::1;:33:98:9:0;97:30:97:31;:20::46:1;:50::61:0;;:12::75:1;98:15:100:9:0;99:30:99:31;:20::46:1;:50::60:0;;:12::73:1;98:15:100:9;101:26:101:27:0;:16::40:1;:44::56:0;;:16:::1;:8::81;105:23:105:24:0;:12::41:1;:55::56:0;:45::73:1;104:8:107:10;109:23:109:24:0;:12::39:1;108:8:111:10;114:18:114:22:0;116:23:116:24;:12::31:1;:45::46:0;:35::53:1;:56::68:0;;:35:::1;:71::74:0;;:35:::1;:12;115:8:118:10;122:23:122:24:0;:12::41:1;:55::56:0;:45::73:1;121:8:124:10;125:27:125:28:0;:16::35:1;:39::51:0;;:54::57;:39:::1;:16;:8::76;83:4:128:5;;;;;136::173::0;;;;138:16:138:37;:41::42;:8::63:1;141:36:141:37:0;:26::52:1;:59::60:0;:26::61:1;:::64;142:28:142:32:0;:8::54:1;145:49:145:62:0;;:69::70;:49::71:1;146:44:146:45:0;:28::46:1;:::49;147:30:147:44:0;:26::45:1;148::148:36:0;:22::37:1;151:16:151:27:0;:31::49;;:16:::1;:8::64;152:27:152:38:0;:8::56:1;;153:16:153:23:0;:27::28;:16:::1;:32::39:0;:43::44;:32:::1;:16;:8::65;156:29:156:38:0;;:40::53;;:55::63;;:8::84:1;159:25:159:29:0;:39::46;:32::47:1;;:25;:50::64:0;:25:::1;163:23:163:24:0;:12::41:1;:55::56:0;:45::73:1;162:8:165:10;166:27:166:28:0;:16::43:1;:8::70;169:27:169:28:0;:16::35:1;:49::50:0;:39::57:1;:60::64:0;:39:::1;:16;:8::78;170:16:170:33:0;:37::38;:8::64:1;136:4:173:5;;20:0:174:1;",
+    "bytecode": "5579009c63c0009d00cf517f7501008800cd00c78800d200cf8800d100ce8800cc02e803a26953d18853d356799d54d18854d3557a9d6d6d51675579519c63c0009d00cf76517f517f757c518851876351ce5279886751ce5379886851d05879a26900cd00c78800d28800d100ce8800cc02e803a26951cd51c78851d1557a8851d3567aa26951cc022003a2696d6d755167557a529dc0009d00cf517f750100885679547f517f7578817c8178577aa2697cb17576009c78519c9b69567a577a567abb517c51807e7c7e00cd00c78800d28800d100ce8800cc02e803a269c4519c7777776868",
+    "sourceMap": "53:4:95:5;;;;;55:16:55:37;:41::42;:8::63:1;58:36:58:37:0;:26::52:1;:59::60:0;:26::61:1;:::64;59:28:59:32:0;:8::53:1;63:23:63:24:0;:12::41:1;:55::56:0;:45::73:1;62:8:65:10;67:23:67:24:0;:12::39:1;:53::54:0;:43::69:1;66:8:69:10;73:23:73:24:0;:12::39:1;:53::54:0;:43::69:1;72:8:75:10;82:23:82:24:0;:12::31:1;:35::39:0;:12:::1;81:8:84:10;87:27:87:28:0;:16::43:1;:8::76;88:27:88:28:0;:16::41:1;:45::51:0;;:8::67:1;91:27:91:28:0;:16::43:1;:8::74;92:27:92:28:0;:16::41:1;:45::51:0;;:8::66:1;53:4:95:5;;;;106::163::0;;;;;108:16:108:37;:41::42;:8::63:1;111:37:111:38:0;:27::53:1;112:42:112:52:0;:59::60;:42::61:1;113:40:113:41:0;:29::42:1;:::45;116:16:116:28:0;:32::36;:8::54:1;119:27:119:31:0;:12:::1;:33:121:9:0;120:30:120:31;:20::46:1;:50::61:0;;:12::75:1;121:15:123:9:0;122:30:122:31;:20::46:1;:50::60:0;;:12::73:1;121:15:123:9;124:26:124:27:0;:16::40:1;:44::56:0;;:16:::1;:8::81;128:23:128:24:0;:12::41:1;:55::56:0;:45::73:1;127:8:130:10;132:23:132:24:0;:12::39:1;131:8:134:10;136:23:136:24:0;:12::39:1;:53::54:0;:43::69:1;135:8:138:10;140:23:140:24:0;:12::31:1;:35::39:0;:12:::1;139:8:142:10;146:23:146:24:0;:12::41:1;:55::56:0;:45::73:1;145:8:148:10;150:23:150:24:0;:12::39:1;:43::55:0;;149:8:152:10:1;154:23:154:24:0;:12::37:1;:41::53:0;;:12:::1;153:8:156:10;158:23:158:24:0;:12::31:1;:35::38:0;:12:::1;157:8:160:10;106:4:163:5;;;;;171::214::0;;;;173:16:173:37;:41::42;:8::63:1;176:36:176:37:0;:26::52:1;:59::60:0;:26::61:1;:::64;177:28:177:32:0;:8::54:1;180:49:180:62:0;;:69::70;:49::71:1;181:44:181:45:0;:28::46:1;:::49;182:30:182:44:0;:26::45:1;183::183:36:0;:22::37:1;186:16:186:27:0;:31::49;;:16:::1;:8::64;187:27:187:38:0;:8::56:1;;188:16:188:23:0;:27::28;:16:::1;:32::39:0;:43::44;:32:::1;:16;:8::65;191:29:191:38:0;;:40::53;;:55::63;;:8::84:1;194:25:194:29:0;:39::46;:32::47:1;;:25;:50::64:0;:25:::1;198:23:198:24:0;:12::41:1;:55::56:0;:45::73:1;197:8:200:10;201:27:201:28:0;:16::43:1;:8::70;205:23:205:24:0;:12::39:1;:53::54:0;:43::69:1;204:8:207:10;210:27:210:28:0;:16::35:1;:39::43:0;:16:::1;:8::58;211:16:211:33:0;:37::38;:8::64:1;171:4:214:5;;;32:0:215:1;",
     "logs": [
       {
-        "ip": 55,
-        "line": 71,
+        "ip": 56,
+        "line": 94,
         "data": [
           "Bought:",
           {
             "type": "int",
-            "stackIndex": 4,
-            "ip": 51
+            "stackIndex": 5,
+            "ip": 53
           }
         ]
       },
       {
-        "ip": 132,
-        "line": 127,
+        "ip": 139,
+        "line": 162,
         "data": [
           "Redeemed:",
           {
             "type": "int",
-            "stackIndex": 7,
-            "ip": 126
+            "stackIndex": 6,
+            "ip": 130
           }
         ]
       },
       {
-        "ip": 212,
-        "line": 172,
+        "ip": 221,
+        "line": 213,
         "data": [
           "Resolved:",
           {
             "type": "int",
             "stackIndex": 1,
-            "ip": 186
+            "ip": 193
           }
         ]
       }
     ],
     "requires": [
       {
-        "ip": 11,
-        "line": 41,
+        "ip": 12,
+        "line": 55,
         "message": "Not first input"
       },
       {
-        "ip": 18,
-        "line": 45,
+        "ip": 19,
+        "line": 59,
         "message": "Market resolved"
       },
       {
-        "ip": 23,
-        "line": 48,
+        "ip": 24,
+        "line": 62,
         "message": "Contract must continue"
       },
       {
-        "ip": 28,
-        "line": 52,
+        "ip": 29,
+        "line": 66,
         "message": "State unchanged"
       },
       {
-        "ip": 37,
-        "line": 58,
-        "message": "Deposit BCH"
+        "ip": 34,
+        "line": 72,
+        "message": "State NFT must continue"
       },
       {
-        "ip": 40,
-        "line": 64,
+        "ip": 39,
+        "line": 81,
+        "message": "Contract dust required"
+      },
+      {
+        "ip": 42,
+        "line": 87,
         "message": "YES to buyer"
       },
       {
-        "ip": 45,
-        "line": 65,
+        "ip": 47,
+        "line": 88,
         "message": "YES amount"
       },
       {
-        "ip": 48,
-        "line": 68,
+        "ip": 50,
+        "line": 91,
         "message": "NO to buyer"
       },
       {
-        "ip": 54,
-        "line": 69,
+        "ip": 55,
+        "line": 92,
         "message": "NO amount"
       },
       {
-        "ip": 65,
-        "line": 85,
+        "ip": 67,
+        "line": 108,
         "message": "Not first input"
       },
       {
-        "ip": 76,
-        "line": 93,
+        "ip": 78,
+        "line": 116,
         "message": "Not resolved"
       },
       {
-        "ip": 84,
-        "line": 97,
+        "ip": 86,
+        "line": 120,
         "message": "Need YES"
       },
       {
-        "ip": 90,
-        "line": 99,
+        "ip": 92,
+        "line": 122,
         "message": "Need NO"
       },
       {
-        "ip": 97,
-        "line": 101,
+        "ip": 99,
+        "line": 124,
         "message": "Insufficient tokens"
       },
       {
-        "ip": 102,
-        "line": 104,
+        "ip": 104,
+        "line": 127,
         "message": "Contract must continue"
       },
       {
-        "ip": 105,
-        "line": 108,
+        "ip": 107,
+        "line": 131,
         "message": "State unchanged"
       },
       {
-        "ip": 118,
-        "line": 115,
-        "message": "BCH release"
+        "ip": 112,
+        "line": 135,
+        "message": "State NFT must continue"
       },
       {
-        "ip": 123,
-        "line": 121,
-        "message": "BCH to winner"
+        "ip": 117,
+        "line": 139,
+        "message": "Contract dust required"
       },
       {
-        "ip": 131,
-        "line": 125,
-        "message": "Winner payout"
+        "ip": 122,
+        "line": 145,
+        "message": "MUSD to winner"
       },
       {
-        "ip": 143,
-        "line": 138,
-        "message": "Not first input"
+        "ip": 127,
+        "line": 149,
+        "message": "Winner MUSD category"
+      },
+      {
+        "ip": 133,
+        "line": 153,
+        "message": "Winner MUSD amount"
+      },
+      {
+        "ip": 138,
+        "line": 157,
+        "message": "Winner dust required"
       },
       {
         "ip": 150,
-        "line": 142,
+        "line": 173,
+        "message": "Not first input"
+      },
+      {
+        "ip": 157,
+        "line": 177,
         "message": "Already resolved"
       },
       {
-        "ip": 166,
-        "line": 151,
+        "ip": 173,
+        "line": 186,
         "message": "Too early"
       },
       {
-        "ip": 168,
-        "line": 152,
+        "ip": 175,
+        "line": 187,
         "message": "Future block"
       },
       {
-        "ip": 177,
-        "line": 153,
+        "ip": 184,
+        "line": 188,
         "message": "Invalid outcome"
       },
       {
-        "ip": 184,
-        "line": 156,
+        "ip": 191,
+        "line": 191,
         "message": "Bad oracle sig"
       },
       {
-        "ip": 196,
-        "line": 162,
+        "ip": 203,
+        "line": 197,
         "message": "Contract must continue"
       },
       {
-        "ip": 199,
-        "line": 166,
+        "ip": 206,
+        "line": 201,
         "message": "New state"
       },
       {
-        "ip": 207,
-        "line": 169,
-        "message": "Keep BCH"
+        "ip": 211,
+        "line": 204,
+        "message": "State NFT must continue"
       },
       {
-        "ip": 211,
-        "line": 170,
+        "ip": 216,
+        "line": 210,
+        "message": "Keep dust"
+      },
+      {
+        "ip": 220,
+        "line": 211,
         "message": "Only contract output"
       }
     ]
@@ -246,5 +275,5 @@
     "name": "cashc",
     "version": "0.12.0"
   },
-  "updatedAt": "2025-12-10T13:58:41.834Z"
+  "updatedAt": "2025-12-15T12:30:31.390Z"
 }

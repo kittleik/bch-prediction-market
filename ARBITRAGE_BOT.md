@@ -39,21 +39,21 @@ The BCH Prediction Market is a decentralized prediction market platform built on
 │                    BCH Prediction Market                        │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐      │
-│  │  Frontend    │    │  Order Book  │    │  Coordinator │      │
-│  │  (React)     │◄──►│  Server      │◄──►│  Server      │      │
-│  │              │    │  Port 3003   │    │  Port 3002   │      │
-│  └──────────────┘    └──────────────┘    └──────────────┘      │
+│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐       │
+│  │  Frontend    │    │  Order Book  │    │  Coordinator │       │
+│  │  (React)     │◄──►│  Server      │◄──►│  Server      │       │
+│  │              │    │  Port 3003   │    │  Port 3002   │       │
+│  └──────────────┘    └──────────────┘    └──────────────┘       │
 │         │                   │                    │              │
 │         │                   │                    │              │
 │         ▼                   ▼                    ▼              │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │                   BCH Network (Chipnet)                  │   │
-│  │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐      │   │
-│  │  │ BuyOrder    │  │ SellOrder   │  │ Conditional │      │   │
-│  │  │ Covenants   │  │ Covenants   │  │ Tokens      │      │   │
-│  │  └─────────────┘  └─────────────┘  └─────────────┘      │   │
-│  └─────────────────────────────────────────────────────────┘   │
+│  ┌─────────────────────────────────────────────────────────┐    │
+│  │                   BCH Network (Chipnet)                 │    │
+│  │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐      │    │
+│  │  │ BuyOrder    │  │ SellOrder   │  │ Conditional │      │    │
+│  │  │ Covenants   │  │ Covenants   │  │ Tokens      │      │    │
+│  │  └─────────────┘  └─────────────┘  └─────────────┘      │    │
+│  └─────────────────────────────────────────────────────────┘    │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -274,7 +274,7 @@ New Market Lifecycle:
 │    └─ No fees, no liquidity                                     │
 │                                                                 │
 │ 2. First Limit Orders Placed                                    │
-│    └─ All orders are "maker" (no one to match with)            │
+│    └─ All orders are "maker" (no one to match with)             │
 │    └─ Zero fees for initial liquidity providers                 │
 │                                                                 │
 │ 3. Complementary Orders Matched (Minting)                       │

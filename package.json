@@ -23,7 +23,11 @@
     "test:resolution": "npx tsx scripts/test-market-resolution.ts",
     "test:multi-outcome": "npx tsx scripts/test-multi-outcome.ts",
     "consolidate": "npx tsx scripts/consolidate-utxos.ts",
-    "recover-bch": "npx tsx scripts/recover-locked-bch.ts"
+    "recover-bch": "npx tsx scripts/recover-locked-bch.ts",
+    "mint:tmusd": "npx tsx scripts/mint-tmusd.ts",
+    "test:musd-orders": "npx tsx scripts/test-musd-orders.ts",
+    "test:musd-binary": "npx tsx scripts/test-musd-binary-market.ts",
+    "test:musd-multi": "npx tsx scripts/test-musd-multi-outcome.ts"
   },
   "dependencies": {
     "@bitauth/libauth": "^3.1.0-next.8",

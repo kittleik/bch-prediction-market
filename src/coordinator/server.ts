@@ -27,6 +27,12 @@ import {
 } from '@bitauth/libauth';
 import { coordinator, oracle, hexToBin, alice, bob } from '../../scripts/common.js';
 import { MarketFactory, createMarketFactory } from '../sdk/MarketFactory.js';
+import {
+  MUSD_CATEGORY,
+  MUSD_CATEGORY_TXID,
+  formatMusd,
+  getMusdCategoryBytes,
+} from '../config/musd.js';
 import { 
   MarketActivationStatus, 
   PendingMarket, 
@@ -341,7 +347,7 @@ app.post('/markets/:id/activate', async (c) => {
             walletAddress: 'string (BCH address)',
             tokenAddress: 'string (token address)',
             amount: 'number (token amount)',
-            bchAmount: 'number (satoshis)',
+            musdAmount: 'number (MUSD raw units, 6 decimals)',
             // Optional covenant fields for trustless mode
             lockTxid: 'string? (covenant lock txid)',
             lockVout: 'number? (covenant UTXO index)',
@@ -351,13 +357,14 @@ app.post('/markets/:id/activate', async (c) => {
             walletAddress: 'string (BCH address)', 
             tokenAddress: 'string (token address)',
             amount: 'number (token amount)',
-            bchAmount: 'number (satoshis)',
+            musdAmount: 'number (MUSD raw units, 6 decimals)',
             // Optional covenant fields for trustless mode
             lockTxid: 'string? (covenant lock txid)',
             lockVout: 'number? (covenant UTXO index)',
             covenantAddress: 'string? (covenant address)',
           },
         },
+        musdCategory: MUSD_CATEGORY_TXID,
       }, 400);
     }
     
@@ -418,11 +425,19 @@ app.post('/markets/:id/activate', async (c) => {
     const noWallet = bob;    // Funding wallet (has BCH, can sign)
     
     // Build activation orders with user's actual addresses as recipients
+    // Note: musdAmount can be provided or we fall back to deprecated bchAmount for compatibility
+    const yesMusdAmount = BigInt(yesOrder.musdAmount ?? yesOrder.bchAmount ?? 0);
+    const noMusdAmount = BigInt(noOrder.musdAmount ?? noOrder.bchAmount ?? 0);
+    
+    console.log(`[Coordinator] MUSD collateral:`);
+    console.log(`  YES: ${formatMusd(yesMusdAmount)} MUSD`);
+    console.log(`  NO: ${formatMusd(noMusdAmount)} MUSD`);
+    
     const yesActivationOrder: ActivationOrder = {
       wallet: yesWallet,
       tokenType: OrderTokenType.YES,
       amount: BigInt(yesOrder.amount),
-      bchAmount: BigInt(yesOrder.bchAmount),
+      musdAmount: yesMusdAmount,
       recipientTokenAddress: yesRecipientTokenAddr, // User's token-aware address!
     };
     
@@ -430,7 +445,7 @@ app.post('/markets/:id/activate', async (c) => {
       wallet: noWallet,
       tokenType: OrderTokenType.NO,
       amount: BigInt(noOrder.amount),
-      bchAmount: BigInt(noOrder.bchAmount),
+      musdAmount: noMusdAmount,
       recipientTokenAddress: noRecipientTokenAddr, // User's token-aware address!
     };
     
@@ -695,10 +710,11 @@ app.post('/markets/:id/resolve', async (c) => {
     // Reconstruct the contract instance
     const yesCategoryBytes = hexToBin(storedMarket.yesCategory);
     const noCategoryBytes = hexToBin(storedMarket.noCategory);
+    const musdCategoryBytes = getMusdCategoryBytes();
     
     const contract = new Contract(
       ConditionalTokensArtifact,
-      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock)],
+      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock), musdCategoryBytes],
       { provider },
     );
     
@@ -823,10 +839,11 @@ app.post('/markets/:id/redeem', async (c) => {
     // Reconstruct the contract instance
     const yesCategoryBytes = hexToBin(storedMarket.yesCategory!);
     const noCategoryBytes = hexToBin(storedMarket.noCategory!);
+    const musdCategoryBytes = getMusdCategoryBytes();
     
     const contract = new Contract(
       ConditionalTokensArtifact,
-      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock)],
+      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock), musdCategoryBytes],
       { provider },
     );
     
@@ -886,23 +903,26 @@ app.post('/markets/:id/redeem', async (c) => {
     }
     
     // Call the SDK to redeem tokens
+    // userAddress might be a BCH address, so convert to token address for MUSD payout
+    const recipientTokenAddress = toTokenAddress(userAddress);
+    
     const result = await factory.redeemTokens(
       activeMarket,
       tokenUtxo,
       BigInt(amount),
       winningWallet,  // For demo, use alice/bob - in production, user would sign
-      userAddress,
+      recipientTokenAddress,  // Send MUSD to token address
     );
     
     console.log(`[Coordinator] Redemption successful!`);
     console.log(`TX: ${result.txid}`);
-    console.log(`BCH received: ${result.bchReceived} sats`);
+    console.log(`MUSD received: ${result.musdReceived} base units`);
     
     return c.json({
       success: true,
       marketId: id,
       txid: result.txid,
-      bchReceived: result.bchReceived.toString(),
+      musdReceived: result.musdReceived.toString(),
       explorerUrl: `https://chipnet.imaginary.cash/tx/${result.txid}`,
     });
     
@@ -1295,7 +1315,7 @@ app.get('/events/:id', async (c) => {
  * Activate a pending event
  * 
  * POST /events/:id/activate
- * Body: { orders: [{ outcomeIndex, amount, bchAmount, walletAddress, tokenAddress }] }
+ * Body: { orders: [{ outcomeIndex, amount, musdAmount, walletAddress, tokenAddress }] }
  */
 app.post('/events/:id/activate', async (c) => {
   try {
@@ -1315,19 +1335,22 @@ app.post('/events/:id/activate', async (c) => {
     if (!orders || !Array.isArray(orders) || orders.length === 0) {
       return c.json({ 
         error: 'orders array is required',
-        example: [{ outcomeIndex: 0, amount: '100000', bchAmount: '50000' }],
+        example: [{ outcomeIndex: 0, amount: '100000', musdAmount: '500000' }],
+        musdCategory: MUSD_CATEGORY_TXID,
       }, 400);
     }
     
     console.log(`\n[Coordinator] Activating event: ${event.name}`);
     console.log(`  Orders for ${orders.length} outcomes`);
+    console.log(`  MUSD Category: ${MUSD_CATEGORY_TXID}`);
     
     // Convert eventId to bytes32
     const eventIdBytes = new TextEncoder().encode(id);
     const eventIdPadded = new Uint8Array(32);
     eventIdPadded.set(eventIdBytes.slice(0, 32));
     
-    // Create contract instance
+    // Create contract instance with MUSD category
+    const musdCategoryBytes = getMusdCategoryBytes();
     const contract = new Contract(
       MultiOutcomeMarketArtifact,
       [
@@ -1335,6 +1358,7 @@ app.post('/events/:id/activate', async (c) => {
         BigInt(event.outcomes.length),
         hexToBin(event.oraclePk),
         BigInt(event.minResolutionBlock),
+        musdCategoryBytes,
       ],
       { provider },
     );
@@ -1382,16 +1406,18 @@ app.post('/events/:id/activate', async (c) => {
     // Build genesis transaction
     console.log('  Building genesis transaction...');
     
-    // Calculate totals
-    let totalCollateral = 0n;
+    // Calculate MUSD collateral totals (note: musdAmount or fallback to bchAmount for compatibility)
+    let totalMusdCollateral = 0n;
     for (const order of orders) {
-      totalCollateral += BigInt(order.bchAmount || 0);
+      totalMusdCollateral += BigInt(order.musdAmount ?? order.bchAmount ?? 0);
     }
+    console.log(`  Total MUSD collateral: ${formatMusd(totalMusdCollateral)}`);
     
     // Get coordinator UTXOs
     let allUtxos = await provider.getUtxos(coordinator.address);
+    let allTokenUtxos = await provider.getUtxos(coordinator.tokenAddress);
     
-    // Find pre-genesis UTXOs and BCH funding
+    // Find pre-genesis UTXOs
     const preGenesisUtxos: any[] = [];
     for (const txid of preGenesisTxids) {
       const utxo = allUtxos.find(u => u.txid === txid && u.vout === 0);
@@ -1401,25 +1427,43 @@ app.post('/events/:id/activate', async (c) => {
       preGenesisUtxos.push(utxo);
     }
     
-    // Get BCH funding
+    // Get BCH funding for dust outputs (still need BCH for dust)
+    // Note: Only exclude vout 0 of pre-genesis txids (the actual pre-genesis UTXOs)
+    // Change outputs (vout 1) from pre-genesis transactions can be used for funding
     const bchUtxos = allUtxos.filter(u => 
       !u.token && 
-      !preGenesisTxids.includes(u.txid)
+      !(preGenesisTxids.includes(u.txid) && u.vout === 0)
     );
     
+    const bchNeeded = 50000n; // For dust outputs and fees
     let fundingTotal = 0n;
     const fundingUtxos: any[] = [];
     for (const utxo of bchUtxos) {
-      if (fundingTotal >= totalCollateral + 50000n) break;
+      if (fundingTotal >= bchNeeded) break;
       fundingUtxos.push(utxo);
       fundingTotal += utxo.satoshis;
     }
     
-    if (fundingTotal < totalCollateral + 20000n) {
+    if (fundingTotal < bchNeeded) {
       return c.json({ 
-        error: 'Insufficient BCH funding',
-        required: (totalCollateral + 20000n).toString(),
+        error: 'Insufficient BCH funding for dust outputs',
+        required: bchNeeded.toString(),
         available: fundingTotal.toString(),
+      }, 500);
+    }
+    
+    // Get coordinator's MUSD for collateral
+    const musdUtxos = allTokenUtxos.filter(u => 
+      u.token?.category === MUSD_CATEGORY_TXID
+    );
+    let musdTotal = musdUtxos.reduce((sum, u) => sum + BigInt(u.token?.amount || 0), 0n);
+    
+    if (musdTotal < totalMusdCollateral) {
+      return c.json({
+        error: 'Insufficient MUSD balance',
+        required: formatMusd(totalMusdCollateral),
+        available: formatMusd(musdTotal),
+        musdCategory: MUSD_CATEGORY_TXID,
       }, 500);
     }
     
@@ -1442,7 +1486,7 @@ app.post('/events/:id/activate', async (c) => {
     
     tx = tx.addOutput({
       to: contract.tokenAddress,
-      amount: totalCollateral > 0n ? totalCollateral : 10000n,
+      amount: 10000n, // Dust for state NFT output (MUSD held by coordinator in escrow model)
       token: {
         category: stateCategory,
         amount: 0n,
@@ -1500,10 +1544,10 @@ app.post('/events/:id/activate', async (c) => {
       }
     }
     
-    // Change output
+    // Change output (no collateral in contract under escrow model - just dust for outputs)
     const inputTotal = preGenesisUtxos.reduce((s, u) => s + u.satoshis, 0n) + fundingTotal;
     const outputCount = BigInt(1 + event.outcomes.length * 2); // state + (minting + tokens) per outcome
-    const changeAmount = inputTotal - totalCollateral - (outputCount * 1000n) - 5000n;
+    const changeAmount = inputTotal - (outputCount * 1000n) - 10000n - 5000n; // 10000n for state NFT
     
     if (changeAmount > 546n) {
       tx = tx.addOutput({ to: coordinator.address, amount: changeAmount });
@@ -1534,7 +1578,7 @@ app.post('/events/:id/activate', async (c) => {
     event.outcomeCategories = outcomeCategories;
     event.activatedAt = new Date().toISOString();
     event.genesisTxid = genesisTxid;
-    event.totalCollateral = totalCollateral.toString();
+    event.totalCollateral = totalMusdCollateral.toString();
     
     eventRegistry.set(id, event);
     
@@ -1628,7 +1672,8 @@ app.post('/events/:id/resolve', async (c) => {
     resolvedState.set(blockHeightBytes, 2);
     resolvedState.set(winningCategoryBytes.slice(0, 32), 6);
     
-    // Create contract instance
+    // Create contract instance (with MUSD category)
+    const musdCategoryBytes = getMusdCategoryBytes();
     const contract = new Contract(
       MultiOutcomeMarketArtifact,
       [
@@ -1636,6 +1681,7 @@ app.post('/events/:id/resolve', async (c) => {
         BigInt(event.outcomes.length),
         hexToBin(event.oraclePk),
         BigInt(event.minResolutionBlock),
+        musdCategoryBytes,
       ],
       { provider },
     );
@@ -1692,6 +1738,225 @@ app.post('/events/:id/resolve', async (c) => {
     
   } catch (error: any) {
     console.error('[Coordinator] Event resolution failed:', error);
+    return c.json({ error: error.message, stack: error.stack }, 500);
+  }
+});
+
+/**
+ * Redeem winning tokens for a resolved multi-outcome event
+ * 
+ * POST /events/:id/redeem
+ * Body: {
+ *   userAddress: string,        // User's BCH address (for return dust)
+ *   userTokenAddress: string,   // User's token address (for MUSD payout)
+ *   tokenUtxoTxid: string,      // TXID of user's winning token UTXO
+ *   tokenUtxoVout: number,      // Vout of user's winning token UTXO
+ *   amount: string              // Amount of tokens to redeem (equals MUSD payout)
+ * }
+ */
+app.post('/events/:id/redeem', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { userAddress, userTokenAddress, tokenUtxoTxid, tokenUtxoVout, amount } = body;
+    
+    const event = eventRegistry.get(id);
+    if (!event) {
+      return c.json({ error: 'Event not found' }, 404);
+    }
+    
+    if (event.status !== 'resolved') {
+      return c.json({ 
+        error: 'Event must be resolved before redemption',
+        currentStatus: event.status,
+      }, 400);
+    }
+    
+    if (!userAddress || !userTokenAddress || !tokenUtxoTxid || tokenUtxoVout === undefined || !amount) {
+      return c.json({
+        error: 'Missing required fields',
+        required: ['userAddress', 'userTokenAddress', 'tokenUtxoTxid', 'tokenUtxoVout', 'amount'],
+      }, 400);
+    }
+    
+    console.log(`\n[Coordinator] Processing event redemption for event: ${event.name}`);
+    console.log(`  Winning outcome: ${event.winningOutcome} (${event.outcomes[event.winningOutcome!]})`);
+    console.log(`  Amount: ${amount} tokens`);
+    
+    // Find the winning category
+    const winningOutcome = event.outcomeCategories?.find(oc => oc.index === event.winningOutcome);
+    if (!winningOutcome) {
+      return c.json({ error: 'Winning outcome category not found' }, 500);
+    }
+    
+    // Verify the user's token UTXO contains winning tokens
+    const utxos = await provider.getUtxos(userTokenAddress);
+    const tokenUtxo = utxos.find(u =>
+      u.txid === tokenUtxoTxid &&
+      u.vout === tokenUtxoVout &&
+      u.token?.category === winningOutcome.categoryTxid &&
+      BigInt(u.token?.amount || 0) >= BigInt(amount)
+    );
+    
+    if (!tokenUtxo) {
+      return c.json({
+        error: 'Invalid token UTXO',
+        message: 'Could not find the specified UTXO with enough winning tokens',
+        expectedCategory: winningOutcome.categoryTxid,
+      }, 400);
+    }
+    
+    console.log(`  Token UTXO found: ${tokenUtxo.satoshis} sats, ${tokenUtxo.token?.amount} tokens`);
+    
+    // Get coordinator's MUSD balance for payout
+    const coordinatorMusdUtxos = await provider.getUtxos(coordinator.tokenAddress);
+    const musdUtxo = coordinatorMusdUtxos.find(u =>
+      u.token?.category === MUSD_CATEGORY_TXID &&
+      BigInt(u.token?.amount || 0) >= BigInt(amount)
+    );
+    
+    if (!musdUtxo) {
+      const totalMusd = coordinatorMusdUtxos
+        .filter(u => u.token?.category === MUSD_CATEGORY_TXID)
+        .reduce((sum, u) => sum + BigInt(u.token?.amount || 0), 0n);
+      return c.json({
+        error: 'Insufficient MUSD balance',
+        required: formatMusd(BigInt(amount)),
+        available: formatMusd(totalMusd),
+      }, 500);
+    }
+    
+    // Get the contract state UTXO
+    const contractUtxos = await provider.getUtxos(event.tokenAddress!);
+    const stateUtxo = contractUtxos.find(u => u.token?.nft?.capability === 'mutable');
+    if (!stateUtxo) {
+      return c.json({ error: 'Contract state UTXO not found' }, 500);
+    }
+    
+    // For demo purposes, determine which wallet holds the winning tokens
+    // In production, the user would sign directly
+    const aliceTokenUtxos = await provider.getUtxos(alice.tokenAddress);
+    const bobTokenUtxos = await provider.getUtxos(bob.tokenAddress);
+    
+    let userWallet: typeof alice;
+    if (aliceTokenUtxos.some(u => u.txid === tokenUtxoTxid && u.vout === tokenUtxoVout)) {
+      userWallet = alice;
+    } else if (bobTokenUtxos.some(u => u.txid === tokenUtxoTxid && u.vout === tokenUtxoVout)) {
+      userWallet = bob;
+    } else {
+      return c.json({ error: 'Could not determine token owner for signing' }, 400);
+    }
+    
+    console.log(`  Signer: ${userWallet === alice ? 'Alice' : 'Bob'}`);
+    
+    // Recreate the contract for redemption
+    const musdCategoryBytes = getMusdCategoryBytes();
+    const eventIdBytes = new TextEncoder().encode(event.id);
+    const eventIdPadded = new Uint8Array(32);
+    eventIdPadded.set(eventIdBytes.slice(0, 32));
+    
+    const contract = new Contract(
+      MultiOutcomeMarketArtifact,
+      [
+        eventIdPadded,
+        BigInt(event.outcomes.length),
+        hexToBin(event.oraclePk),
+        BigInt(event.minResolutionBlock),
+        musdCategoryBytes,
+      ],
+      { provider },
+    );
+    
+    const coordinatorSig = new SignatureTemplate(coordinator.privateKey);
+    const userSig = new SignatureTemplate(userWallet.privateKey);
+    
+    // Get coordinator BCH for fees
+    const coordinatorBchUtxos = await provider.getUtxos(coordinator.address);
+    const feeUtxo = coordinatorBchUtxos.find(u => u.satoshis >= 5000n && !u.token);
+    if (!feeUtxo) {
+      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+    }
+    
+    // Build redemption transaction
+    // Allow implicit token burn - winning tokens are intentionally burned when redeemed for MUSD
+    const tx = new TransactionBuilder({ provider, allowImplicitFungibleTokenBurn: true })
+      .addInput(stateUtxo, contract.unlock.redeem(BigInt(amount)))
+      .addInput(tokenUtxo, userSig.unlockP2PKH())
+      .addInput(musdUtxo, coordinatorSig.unlockP2PKH())
+      .addInput(feeUtxo, coordinatorSig.unlockP2PKH()) // Fee UTXO
+      // Output 0: Contract state (unchanged)
+      .addOutput({
+        to: event.tokenAddress!,
+        amount: stateUtxo.satoshis,
+        token: {
+          category: stateUtxo.token!.category,
+          amount: 0n,
+          nft: stateUtxo.token!.nft,
+        },
+      })
+      // Output 1: MUSD to user
+      .addOutput({
+        to: userTokenAddress,
+        amount: 800n,
+        token: {
+          category: MUSD_CATEGORY_TXID,
+          amount: BigInt(amount),
+        },
+      });
+    
+    // Handle remaining winning tokens (change back to user)
+    const tokenChange = BigInt(tokenUtxo.token!.amount) - BigInt(amount);
+    if (tokenChange > 0n) {
+      tx.addOutput({
+        to: userTokenAddress,
+        amount: 800n,
+        token: {
+          category: winningOutcome.categoryTxid,
+          amount: tokenChange,
+        },
+      });
+    }
+    
+    // Handle MUSD change (back to coordinator)
+    const musdChange = BigInt(musdUtxo.token!.amount) - BigInt(amount);
+    if (musdChange > 0n) {
+      tx.addOutput({
+        to: coordinator.tokenAddress,
+        amount: 800n,
+        token: {
+          category: MUSD_CATEGORY_TXID,
+          amount: musdChange,
+        },
+      });
+    }
+    
+    // Calculate fee (estimate ~2000 sats for this transaction size)
+    const FEE = 2000n;
+    
+    // BCH change: fee UTXO + MUSD UTXO BCH - outputs dust - fee
+    const outputDust = 800n + (tokenChange > 0n ? 800n : 0n) + (musdChange > 0n ? 800n : 0n);
+    const bchChange = feeUtxo.satoshis + musdUtxo.satoshis - stateUtxo.satoshis - outputDust - FEE;
+    if (bchChange > 546n) {
+      tx.addOutput({ to: coordinator.address, amount: bchChange });
+    }
+    
+    const txHex = await tx.build();
+    const redeemTxid = await provider.sendRawTransaction(txHex);
+    
+    console.log(`[Coordinator] Event redemption successful!`);
+    console.log(`  TX: ${redeemTxid}`);
+    console.log(`  MUSD received: ${formatMusd(BigInt(amount))}`);
+    
+    return c.json({
+      success: true,
+      eventId: id,
+      txid: redeemTxid,
+      musdReceived: amount,
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${redeemTxid}`,
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Event redemption failed:', error);
     return c.json({ error: error.message, stack: error.stack }, 500);
   }
 });
@@ -1860,6 +2125,7 @@ console.log('  POST /events              - Create new multi-outcome event');
 console.log('  GET  /events/:id          - Get event details');
 console.log('  POST /events/:id/activate - Activate event (first trades)');
 console.log('  POST /events/:id/resolve  - Resolve event with winning outcome');
+console.log('  POST /events/:id/redeem   - Redeem winning tokens for MUSD');
 console.log('  GET  /events/:id/probabilities - Get implied probabilities');
 console.log('\n  Admin:');
 console.log('  GET  /coordinator          - Coordinator info');

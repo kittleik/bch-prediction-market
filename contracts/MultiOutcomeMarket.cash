@@ -1,16 +1,16 @@
 pragma cashscript ^0.12.0;
 
 /**
- * Multi-Outcome Market Contract
+ * Multi-Outcome Market Contract (MUSD Version)
  * 
  * Prediction market supporting N mutually exclusive outcomes (e.g., football match
  * with Home Win / Draw / Away Win). Each outcome is represented by a fungible token.
- * Only one outcome can win, and its token holders redeem BCH.
+ * Only one outcome can win, and its token holders redeem MUSD.
  * 
  * Architecture:
  *   - State NFT (mutable): tracks resolution state and winning outcome
  *   - N outcome tokens: fungible CashTokens (one per outcome)
- *   - BCH collateral: locked in contract, released to winners
+ *   - MUSD collateral: locked in contract, released to winners
  * 
  * Key differences from binary markets:
  *   - Supports 2-256 outcomes per event (1 byte for outcome index)
@@ -20,7 +20,7 @@ pragma cashscript ^0.12.0;
  * 
  * Contract State (NFT commitment - 38 bytes):
  *   - bytes1 resolved: 0x00 = active, 0x01 = resolved
- *   - bytes1 winningOutcome: index of winning outcome (0-9)
+ *   - bytes1 winningOutcome: index of winning outcome (0-255)
  *   - bytes4 resolutionBlock: block height when resolved
  *   - bytes32 winningCategory: token category of winning outcome
  * 
@@ -28,23 +28,26 @@ pragma cashscript ^0.12.0;
  *   - bytes32 eventId: unique event identifier
  *   - bytes4 blockHeight: resolution block
  *   - bytes1 winningOutcome: index of winning outcome (0 to numOutcomes-1)
+ * 
+ * Note: BCH is still required for dust outputs (~1000 sats for contract)
  */
 contract MultiOutcomeMarket(
     bytes32 eventId,        // Unique event identifier
     int numOutcomes,        // Number of outcomes (2-256, limited by 1-byte outcome index)
     pubkey oraclePk,        // Oracle public key
-    int minResolutionBlock  // Minimum block for resolution
+    int minResolutionBlock, // Minimum block for resolution
+    bytes32 musdCategory    // MUSD stablecoin token category
 ) {
     /**
-     * Deposit BCH collateral during activation
+     * Deposit MUSD collateral during activation
      * 
      * Called when first trades are matched across all outcomes.
      * Collateral is locked equal to total share pairs sold.
      * 
      * Input 0: State UTXO (this contract with state NFT)
-     * Inputs 1+: BCH funding
+     * Inputs 1+: MUSD funding
      * 
-     * Output 0: State UTXO (BCH collateral increased)
+     * Output 0: State UTXO (MUSD collateral increased)
      * Outputs 1+: Tokens to buyers
      */
     function deposit(int amount) {
@@ -65,10 +68,16 @@ contract MultiOutcomeMarket(
             "State unchanged"
         );
         
-        // BCH balance must increase by deposit amount
+        // Contract must have the state NFT
         require(
-            tx.outputs[0].value >= tx.inputs[0].value + amount,
-            "Deposit BCH"
+            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,
+            "State NFT must continue"
+        );
+        
+        // Keep dust in contract
+        require(
+            tx.outputs[0].value >= 1000,
+            "Contract dust required"
         );
         
         console.log("Deposited:", amount);
@@ -125,24 +134,30 @@ contract MultiOutcomeMarket(
         );
         require(tx.outputs[0].nftCommitment == newState, "New state");
         
-        // Keep BCH in contract (allow small fee for tx)
-        require(tx.outputs[0].value >= tx.inputs[0].value - 1000, "Keep BCH");
+        // Keep state NFT in contract
+        require(
+            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,
+            "State NFT must continue"
+        );
+        
+        // Keep dust in contract
+        require(tx.outputs[0].value >= 1000, "Keep dust");
         require(tx.outputs.length == 1, "Only contract output");
         
         console.log("Resolved outcome:", winningOutcome);
     }
     
     /**
-     * Redeem winning tokens for BCH after resolution
+     * Redeem winning tokens for MUSD after resolution
      * 
      * Only holders of the winning outcome's tokens can redeem.
-     * Each token redeems for 1 satoshi (1:1 with collateral).
+     * Each token redeems for 1 MUSD base unit (1:1 with collateral).
      * 
      * Input 0: State UTXO (this contract)
      * Input 1: Winning tokens (must match winningCategory in state)
      * 
-     * Output 0: State UTXO (BCH reduced)
-     * Output 1: BCH to winner
+     * Output 0: State UTXO (continues)
+     * Output 1: MUSD to winner
      */
     function redeem(int redeemAmount) {
         // Must be first input
@@ -161,7 +176,7 @@ contract MultiOutcomeMarket(
         require(tx.inputs[1].tokenCategory == winningCategory, "Not winning tokens");
         require(tx.inputs[1].tokenAmount >= redeemAmount, "Insufficient tokens");
         
-        // Contract continues with same state
+        // Contract continues with same state and NFT
         require(
             tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
             "Contract must continue"
@@ -170,20 +185,32 @@ contract MultiOutcomeMarket(
             tx.outputs[0].nftCommitment == commitment,
             "State unchanged"
         );
-        
-        // Release BCH (minus fee)
-        int fee = 1000;
         require(
-            tx.outputs[0].value >= tx.inputs[0].value - redeemAmount - fee,
-            "BCH release"
+            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,
+            "State NFT must continue"
+        );
+        require(
+            tx.outputs[0].value >= 1000,
+            "Contract dust required"
         );
         
-        // BCH to winner (same address that provided tokens)
+        // MUSD to winner (same address that provided tokens)
         require(
             tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
-            "BCH to winner"
+            "MUSD to winner"
         );
-        require(tx.outputs[1].value >= redeemAmount - fee, "Winner payout");
+        require(
+            tx.outputs[1].tokenCategory == musdCategory,
+            "Winner MUSD category"
+        );
+        require(
+            tx.outputs[1].tokenAmount >= redeemAmount,
+            "Winner MUSD amount"
+        );
+        require(
+            tx.outputs[1].value >= 800,
+            "Winner dust required"
+        );
         
         console.log("Redeemed:", redeemAmount);
     }

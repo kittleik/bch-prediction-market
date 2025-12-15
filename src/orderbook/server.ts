@@ -63,6 +63,9 @@ const COORDINATOR_URL = 'http://localhost:3002';
 import { ElectrumNetworkProvider } from 'cashscript';
 const provider = new ElectrumNetworkProvider('chipnet');
 
+// MUSD configuration for order validation
+import { MUSD_CATEGORY_TXID } from '../config/musd.js';
+
 // =============================================================================
 // Server State
 // =============================================================================
@@ -526,7 +529,7 @@ app.post('/orders', async (c) => {
     if (REQUIRE_COVENANT_LOCK && !hasCovenant) {
       return c.json<ApiError>({
         code: 'COVENANT_REQUIRED',
-        message: 'Limit orders require covenant-locked funds. Please lock BCH/tokens first.',
+        message: 'Limit orders require covenant-locked funds. Please lock MUSD (for buy) or outcome tokens (for sell) first.',
       }, 400);
     }
     
@@ -566,19 +569,33 @@ app.post('/orders', async (c) => {
         
         console.log(`[Orders] ✅ Sell order validated: ${covenantUtxo.token.amount} tokens locked`);
       } else {
-        // For buy orders, verify BCH is present
+        // For buy orders, verify MUSD tokens are present
         const orderAmount = stringToBigInt(body.amount);
         const orderPrice = stringToBigInt(body.price);
-        const requiredBch = (orderAmount * orderPrice) / 100000n; // price is per 100k tokens
+        const requiredMusd = orderAmount * orderPrice; // price is MUSD per token
         
-        if (covenantUtxo.satoshis < requiredBch) {
+        if (!covenantUtxo.token) {
           return c.json<ApiError>({
-            code: 'INSUFFICIENT_BCH',
-            message: `Covenant has ${covenantUtxo.satoshis} sats, order needs ${requiredBch}`,
+            code: 'NO_MUSD_IN_COVENANT',
+            message: 'Buy order covenant must contain MUSD tokens',
           }, 400);
         }
         
-        console.log(`[Orders] ✅ Buy order validated: ${covenantUtxo.satoshis} sats locked`);
+        if (covenantUtxo.token.category !== MUSD_CATEGORY_TXID) {
+          return c.json<ApiError>({
+            code: 'WRONG_TOKEN_CATEGORY',
+            message: `Buy order covenant must contain MUSD (expected ${MUSD_CATEGORY_TXID}, got ${covenantUtxo.token.category})`,
+          }, 400);
+        }
+        
+        if (covenantUtxo.token.amount < requiredMusd) {
+          return c.json<ApiError>({
+            code: 'INSUFFICIENT_MUSD',
+            message: `Covenant has ${covenantUtxo.token.amount} MUSD, order needs ${requiredMusd}`,
+          }, 400);
+        }
+        
+        console.log(`[Orders] ✅ Buy order validated: ${covenantUtxo.token.amount} MUSD locked`);
       }
     } else {
       console.log('[Orders] ⚠️ Order without covenant lock (legacy mode)');

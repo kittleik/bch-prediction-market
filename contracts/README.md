@@ -3,21 +3,54 @@
 This directory contains CashScript smart contracts for the Bitcoin Cash prediction market platform.
 
 **Status:** ✅ Working on Chipnet (December 2025)  
-**Architecture:** On-the-fly minting (tokens created at first trade)
+**Architecture:** On-the-fly minting (tokens created at first trade)  
+**Payment:** MUSD stablecoin (CashToken) instead of BCH
 
 ## Overview
 
-| Contract | Opcodes | Bytes | Purpose | Status |
-|----------|---------|-------|---------|--------|
-| `ConditionalTokensMVP.cash` | 141 | 217 | Core prediction market | ✅ In Use |
-| `BuyOrder.cash` | 120 | 175 | Covenant-locked buy orders | ✅ Tested |
-| `SellOrder.cash` | 120 | 175 | Covenant-locked sell orders | ✅ Tested |
-| `TradeSettlement.cash` | ~180 | ~280 | Atomic trade settlement | ✅ Reference |
-| `OracleDemo.cash` | 42 | 60 | Oracle signature pattern | ✅ Reference |
-| `SimpleToken.cash` | 130 | 194 | CashTokens demo | ✅ Reference |
-| `ConditionalTokens.cash` | 207 | 319 | Full version (over limit) | ⚠️ Reference |
+| Contract | Bytes | Purpose | Status |
+|----------|-------|---------|--------|
+| `ConditionalTokensMVP.cash` | 1166 | Core binary prediction market (MUSD) | ✅ In Use |
+| `MultiOutcomeMarket.cash` | 1039 | Multi-outcome events (2-256 outcomes) | ✅ In Use |
+| `BuyOrder.cash` | 1617 | Covenant buy orders (MUSD locked) | ✅ Tested |
+| `SellOrder.cash` | 1583 | Covenant sell orders (tokens locked) | ✅ Tested |
+| `TradeSettlement.cash` | 986 | Atomic trade settlement | ✅ Reference |
+| `OracleDemo.cash` | 254 | Oracle signature pattern | ✅ Reference |
+| `SimpleToken.cash` | 1022 | CashTokens demo | ✅ Reference |
 
-**Demo:** Run `npm run demo:covenant` to test covenant-locked orders on chipnet.
+**Demo:** Run `npm run test:musd-orders` to test MUSD-based covenant orders on chipnet.
+
+---
+
+## MUSD Stablecoin Integration
+
+All contracts now use **MUSD stablecoin** (a CashToken) instead of BCH for:
+- Order payments (BuyOrder/SellOrder)
+- Collateral deposits (ConditionalTokensMVP/MultiOutcomeMarket)
+- Winner redemptions
+
+BCH is still required for:
+- Transaction fees (paid to miners)
+- Dust outputs (~800 sats per token output)
+
+### tMUSD for Testing
+
+On chipnet, we use **tMUSD** (test MUSD) for development:
+
+```bash
+# Mint tMUSD and distribute to test wallets
+npm run mint:tmusd
+
+# Test MUSD-based orders
+npm run test:musd-orders
+```
+
+### MUSD Category
+
+| Network | Category ID (txid format) |
+|---------|---------------------------|
+| Mainnet | `b38a33f750f84c5c169a6f23cb873e6e79605021585d4f3408789689ed87f366` |
+| Chipnet | See `scripts/tmusd-config.json` after running `mint:tmusd` |
 
 ---
 
@@ -25,42 +58,10 @@ This directory contains CashScript smart contracts for the Bitcoin Cash predicti
 
 ### Purpose
 
-The main smart contract for prediction markets. Manages:
+The main smart contract for binary prediction markets. Manages:
 - Market state via mutable NFT commitment
-- BCH collateral locking
+- MUSD collateral locking
 - Token redemption after resolution
-
-### On-the-Fly Minting Architecture
-
-Unlike traditional pre-minting, our architecture creates tokens at the time of first trade:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  1. MARKET REGISTRATION (Off-chain)                              │
-│     - Market registered with coordinator (pending status)        │
-│     - Order book collects YES/NO buy orders                      │
-│     - NO tokens exist yet                                        │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼ First complementary match
-┌─────────────────────────────────────────────────────────────────┐
-│  2. MARKET ACTIVATION (Single atomic transaction)                │
-│     a) Create YES token category (genesis)                       │
-│     b) Create NO token category (genesis)                        │
-│     c) Deploy contract with state NFT                            │
-│     d) Mint exact amount of YES/NO tokens needed                 │
-│     e) Distribute tokens to matched buyers                       │
-│     f) Lock combined BCH collateral in contract                  │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  3. TRADING & RESOLUTION                                         │
-│     - Additional trades via order book                           │
-│     - Oracle resolves market with signed outcome                 │
-│     - Winners redeem tokens for BCH                              │
-└─────────────────────────────────────────────────────────────────┘
-```
 
 ### Constructor Parameters
 
@@ -69,34 +70,35 @@ contract ConditionalTokensMVP(
     bytes32 yesCategory,       // YES token category (little-endian)
     bytes32 noCategory,        // NO token category (little-endian)
     pubkey oraclePk,           // Oracle's public key for resolution
-    int minResolutionBlock     // Earliest block for resolution (0 = any)
+    int minResolutionBlock,    // Earliest block for resolution (0 = any)
+    bytes32 musdCategory       // MUSD stablecoin token category
 )
 ```
 
 ### Functions
 
 #### `buy(int amount)`
-Deposit BCH to receive YES/NO token pairs.
+Deposit MUSD to receive YES/NO token pairs.
 
 **Inputs:**
 - Input 0: Contract state UTXO
-- Inputs 1+: Supply UTXOs + BCH deposit
+- Inputs 1+: Supply UTXOs + MUSD deposit
 
 **Outputs:**
-- Output 0: Contract state (BCH increased)
+- Output 0: Contract state (MUSD collateral increased)
 - Output 3: YES tokens to buyer
 - Output 4: NO tokens to buyer
 
 #### `redeem(int redeemAmount)`
-Exchange winning tokens for BCH after resolution.
+Exchange winning tokens for MUSD after resolution.
 
 **Inputs:**
 - Input 0: Contract state UTXO
 - Input 1: Winning tokens
 
 **Outputs:**
-- Output 0: Contract state (BCH reduced)
-- Output 1: BCH payout to winner
+- Output 0: Contract state (continues)
+- Output 1: MUSD payout to winner
 
 #### `resolve(datasig oracleSig, bytes oracleMessage)`
 Oracle resolves the market with signed outcome.
@@ -124,118 +126,137 @@ Oracle resolves the market with signed outcome.
 └──────────┴─────────┴──────────────────┘
 ```
 
-- `resolved`: 0x00 = active, 0x01 = resolved
-- `outcome`: 0x00 = NO won, 0x01 = YES won
-- `resolutionBlock`: Block height when resolved
+---
+
+## Multi-Outcome Markets: MultiOutcomeMarket
+
+### Purpose
+
+Supports events with 2-256 mutually exclusive outcomes (e.g., "World Cup Winner"). Each outcome is represented by a unique token category.
+
+### Constructor Parameters
+
+```solidity
+contract MultiOutcomeMarket(
+    bytes32 eventId,           // Unique event identifier
+    int numOutcomes,           // Number of outcomes (2-256)
+    pubkey oraclePk,           // Oracle public key
+    int minResolutionBlock,    // Minimum block for resolution
+    bytes32 musdCategory       // MUSD stablecoin token category
+)
+```
+
+### Functions
+
+#### `deposit(int amount)`
+Deposit MUSD collateral during market activation.
+
+#### `resolve(datasig oracleSig, bytes oracleMessage, bytes32 winningCategory)`
+Oracle resolves with the winning outcome.
+
+**Oracle Message Format (37 bytes):**
+```
+┌──────────────────┬─────────────────┬─────────────────┐
+│     Event ID     │  Block Height   │ Winning Outcome │
+│    (32 bytes)    │   (4 bytes)     │    (1 byte)     │
+└──────────────────┴─────────────────┴─────────────────┘
+```
+
+#### `redeem(int redeemAmount)`
+Exchange winning outcome tokens for MUSD.
+
+### Contract State (NFT Commitment - 38 bytes)
+
+```
+┌──────────┬─────────────────┬──────────────────┬───────────────────┐
+│ Resolved │ Winning Outcome │ Resolution Block │ Winning Category  │
+│ (1 byte) │    (1 byte)     │    (4 bytes)     │    (32 bytes)     │
+└──────────┴─────────────────┴──────────────────┴───────────────────┘
+```
 
 ---
 
-## Covenant-Locked Orders
+## Covenant-Locked Orders (MUSD Version)
 
 ### BuyOrder.cash
 
-Locks BCH in a covenant that accepts tokens at a specified price. Enables trustless limit buy orders.
+Locks **MUSD** in a covenant that accepts outcome tokens at a specified price. Enables trustless limit buy orders.
 
 ```solidity
 contract BuyOrder(
     bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
-    bytes32 tokenCategory,   // Required token category (YES or NO)
-    int pricePerToken,       // Price per token in satoshis
-    bytes20 makerTokenPkh    // Where to send tokens when filled
+    bytes32 tokenCategory,   // Outcome token category to buy
+    int pricePerToken,       // Price per token in MUSD base units
+    bytes20 makerTokenPkh,   // Where to send outcome tokens when filled
+    bytes32 musdCategory     // MUSD stablecoin token category
 )
 ```
 
 **Functions:**
 
 #### `fill(int fillAmount)`
-Anyone can fill by providing tokens.
+Anyone can fill by providing outcome tokens.
 
 **Inputs:**
-- Input 0: Covenant UTXO (locked BCH)
-- Input 1: Filler's tokens
+- Input 0: Covenant UTXO (locked MUSD)
+- Input 1: Filler's outcome tokens
+- Input 2+: BCH for fees/dust
 
 **Outputs (partial fill):**
-- Output 0: Covenant continues with remaining BCH
-- Output 1: Tokens to maker
-- Output 2: BCH to filler
+- Output 0: Covenant continues with remaining MUSD
+- Output 1: Outcome tokens to maker
+- Output 2: MUSD to filler
 
 **Outputs (full fill):**
-- Output 0: Tokens to maker
-- Output 1: BCH to filler
+- Output 0: Outcome tokens to maker
+- Output 1: MUSD to filler
+
+#### `atomicFill(int fillAmount, bytes25 sellerLockingBytecode)`
+For covenant-to-covenant atomic swaps (see below).
 
 #### `cancel(pubkey makerPk, sig makerSig)`
-Only the maker can cancel and reclaim BCH.
-
-**Outputs:**
-- Output 0: BCH returned to maker
+Only the maker can cancel and reclaim MUSD.
 
 ---
 
 ### SellOrder.cash
 
-Locks tokens in a covenant that accepts BCH at a specified price. Enables trustless limit sell orders.
+Locks **outcome tokens** in a covenant that accepts MUSD at a specified price. Enables trustless limit sell orders.
 
 ```solidity
 contract SellOrder(
     bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
-    bytes32 tokenCategory,   // Token category being sold
-    int pricePerToken,       // Price per token in satoshis
-    bytes20 makerBchPkh      // Where to send BCH when filled
+    bytes32 tokenCategory,   // Outcome token category being sold
+    int pricePerToken,       // Price per token in MUSD base units
+    bytes20 makerMusdPkh,    // Where to send MUSD when filled
+    bytes32 musdCategory     // MUSD stablecoin token category
 )
 ```
 
 **Functions:**
 
 #### `fill(int fillAmount)`
-Anyone can fill by providing BCH.
+Anyone can fill by providing MUSD.
 
 **Inputs:**
-- Input 0: Covenant UTXO (locked tokens)
-- Input 1: Filler's BCH
+- Input 0: Covenant UTXO (locked outcome tokens)
+- Input 1: Filler's MUSD tokens
+- Input 2+: BCH for fees/dust
 
 **Outputs (partial fill):**
 - Output 0: Covenant continues with remaining tokens
-- Output 1: BCH to maker
-- Output 2: Tokens to filler
+- Output 1: MUSD to maker
+- Output 2: Outcome tokens to filler
 
 **Outputs (full fill):**
-- Output 0: BCH to maker
-- Output 1: Tokens to filler
+- Output 0: MUSD to maker
+- Output 1: Outcome tokens to filler
+
+#### `atomicFill(int fillAmount, bytes25 buyerLockingBytecode)`
+For covenant-to-covenant atomic swaps.
 
 #### `cancel(pubkey makerPk, sig makerSig)`
 Only the maker can cancel and reclaim tokens.
-
-**Outputs:**
-- Output 0: Tokens returned to maker
-
----
-
-### Covenant Order Flow
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  1. CREATE ORDER                                                 │
-│     - User locks BCH (buy) or tokens (sell) in covenant         │
-│     - Lock transaction creates covenant UTXO                     │
-│     - Order registered in orderbook with lockTxid               │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼ Match found
-┌─────────────────────────────────────────────────────────────────┐
-│  2. FILL ORDER                                                   │
-│     - Taker provides counterparty asset (tokens or BCH)         │
-│     - Fill transaction executes atomic swap                      │
-│     - Partial fills recreate covenant with remainder            │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼ OR
-┌─────────────────────────────────────────────────────────────────┐
-│  3. CANCEL ORDER (optional)                                      │
-│     - Maker signs cancel transaction                             │
-│     - Funds returned to maker                                    │
-│     - Order removed from orderbook                               │
-└─────────────────────────────────────────────────────────────────┘
-```
 
 ---
 
@@ -243,140 +264,89 @@ Only the maker can cancel and reclaim tokens.
 
 Both `BuyOrder` and `SellOrder` contracts include an `atomicFill()` function for direct covenant-to-covenant swaps. This enables trustless peer-to-peer trading without any intermediary.
 
-#### `atomicFill(int fillAmount, bytes25 recipientLockingBytecode)`
-
-Unlike the regular `fill()` function (which derives the counterparty from input 1's locking bytecode), `atomicFill()` takes the recipient address as a parameter. This allows two covenants to trade directly.
-
-**Transaction Structure:**
+#### Transaction Structure
 
 ```
 Inputs:
-  [0] SellOrder covenant (has tokens)
-  [1] BuyOrder covenant (has BCH)
+  [0] SellOrder covenant (has outcome tokens)
+  [1] BuyOrder covenant (has MUSD)
+  [2] Fee UTXO (BCH for dust/fees)
 
 Outputs:
-  [0] BCH to seller (SellOrder maker)
-  [1] Tokens to buyer (BuyOrder maker)
+  [0] MUSD to seller (SellOrder maker)
+  [1] Outcome tokens to buyer (BuyOrder maker)
+  [2] BCH change (optional)
 ```
 
-**SellOrder.atomicFill():**
-- Must be input 0
-- Takes `buyerLockingBytecode` (where tokens go)
-- Validates output 0 = BCH to seller, output 1 = tokens to buyer
-- Full fills only (covenant balance must equal fillAmount)
+#### Key Points
 
-**BuyOrder.atomicFill():**
-- Must be input 1
-- Takes `sellerLockingBytecode` (where BCH goes)
-- Validates same output ordering as SellOrder
-- Full fills only (remaining BCH <= dust)
+- **SellOrder.atomicFill()** must be input 0, validates MUSD → seller
+- **BuyOrder.atomicFill()** must be input 1, validates tokens → buyer
+- Both require full fills (no partial atomic swaps)
+- Dust outputs (800 sats) required for all token outputs
 
-**Why Two Functions?**
-
-The regular `fill()` expects input 1 to be a P2PKH wallet, deriving the recipient from `tx.inputs[1].lockingBytecode`. In atomic swaps, both inputs are covenants, so we pass addresses explicitly.
-
-**SDK Usage:**
+#### Example (from test script)
 
 ```typescript
-import { OrderCovenant } from './src/sdk/OrderCovenant.js';
+// Build locking bytecodes (25 bytes P2PKH)
+const sellerLocking = new Uint8Array([
+  0x76, 0xa9, 0x14, // OP_DUP OP_HASH160 OP_PUSHBYTES_20
+  ...seller.publicKeyHash,
+  0x88, 0xac, // OP_EQUALVERIFY OP_CHECKSIG
+]);
 
-const sdk = new OrderCovenant(provider);
+const swapTx = new TransactionBuilder({ provider });
 
-await sdk.executeAtomicSwap({
-  sellCovenantUtxo,
-  sellContract,
-  buyCovenantUtxo,
-  buyContract,
-  fillAmount: 10000n,
-  sellerBchAddress: 'bchtest:qz...',
-  buyerTokenAddress: 'bchtest:zq...',
-  pricePerToken: 1n,
-  tokenCategory: 'abc123...',
+// Input 0: SellOrder releases tokens
+swapTx.addInput(sellUtxo, sellContract.unlock.atomicFill(amount, buyerLocking));
+
+// Input 1: BuyOrder releases MUSD
+swapTx.addInput(buyUtxo, buyContract.unlock.atomicFill(amount, sellerLocking));
+
+// Input 2: Fee UTXO
+swapTx.addInput(feeUtxo, sigTemplate.unlockP2PKH());
+
+// Output 0: MUSD to seller
+swapTx.addOutput({
+  to: seller.tokenAddress,
+  amount: 800n,
+  token: { category: musdCategory, amount: musdAmount },
 });
+
+// Output 1: Tokens to buyer
+swapTx.addOutput({
+  to: buyer.tokenAddress,
+  amount: 800n,
+  token: { category: outcomeCategory, amount: tokenAmount },
+});
+
+await swapTx.send();
 ```
 
 ---
 
-## Reference Contracts
+## Economic Model (MUSD)
 
-### OracleDemo.cash
+With MUSD stablecoin, the economic model is simplified:
 
-Demonstrates the oracle signature pattern using `datasig` and `checkDataSig()`.
+**Constants:**
+- 1 MUSD = $1.00 USD (stablecoin)
+- MUSD has 6 decimals (1,000,000 base units = 1 MUSD)
+- TOKEN_SCALE = 1 token = 1 MUSD at redemption
 
-```solidity
-contract OracleDemo(
-    pubkey ownerPk,       // Owner who can spend
-    pubkey oraclePk,      // Oracle's public key
-    int minBlock,         // Anti-replay protection
-    int targetOutcome     // Required outcome (0 or 1)
-)
-```
+**Example:**
+- Buy 1000 YES @ 0.50 MUSD = 500 MUSD
+- Buy 1000 NO @ 0.50 MUSD = 500 MUSD
+- Total collateral: 1000 MUSD
 
-**Functions:**
-- `spend(sig, datasig, bytes)` - Spend when oracle confirms outcome
-- `refund(sig)` - Emergency refund after timeout
+**Resolution:**
+- YES wins → YES holders redeem 1 MUSD/token
+- NO wins → NO holders redeem 1 MUSD/token
 
-### SimpleToken.cash
-
-Demonstrates CashTokens minting/redemption patterns.
-
-```solidity
-contract SimpleToken(
-    bytes32 tokenCategory,  // Token category ID
-    pubkey adminPk          // Admin public key
-)
-```
-
-**Functions:**
-- `mint(int)` - Deposit BCH, receive tokens
-- `redeem(int)` - Burn tokens, receive BCH
-- `adminWithdraw(sig, int)` - Admin withdrawal
-
-### TradeSettlement.cash (Planned)
-
-For secondary market trading (peer-to-peer token swaps). Not yet integrated.
-
----
-
-## Key Concepts
-
-### `datasig` vs `sig`
-
-| Type | Purpose | Use Case |
-|------|---------|----------|
-| `sig` | Transaction authorization | User signing a spend |
-| `datasig` | Data attestation | Oracle signing outcomes |
-
-```solidity
-// Transaction signature
-require(checkSig(userSig, userPk));
-
-// Data signature (oracle)
-require(checkDataSig(oracleSig, oracleMessage, oraclePk));
-```
-
-### CashTokens
-
-| Capability | Meaning |
-|------------|---------|
-| (none) | Immutable NFT |
-| mutable (`0x01`) | NFT commitment can change |
-| minting (`0x02`) | Can create new fungible tokens |
-
-**Important:** Fungible token amounts are set at genesis. The "minting" capability creates new NFTs of the same category, not more fungible tokens.
-
-### Introspection
-
-```solidity
-tx.inputs[i].tokenCategory     // Token category + capability
-tx.inputs[i].nftCommitment     // NFT data (up to 40 bytes)
-tx.inputs[i].tokenAmount       // Fungible token amount
-tx.inputs[i].value             // BCH satoshis
-tx.inputs[i].lockingBytecode   // Script hash
-tx.outputs[i].*                // Same for outputs
-tx.time                        // Block height (locktime)
-this.activeInputIndex          // Current input being evaluated
-```
+**Advantages over BCH:**
+- No BCH/USD conversion needed
+- Prices stable in USD terms
+- Users don't need to worry about BCH volatility
 
 ---
 
@@ -385,40 +355,26 @@ this.activeInputIndex          // Current input being evaluated
 ### Compile Contracts
 
 ```bash
-# Compile all to JSON
-npm run compile
-
-# Compile specific contract with stats
-cashc contracts/ConditionalTokensMVP.cash -c -s
+# Compile all contracts individually
+cashc contracts/BuyOrder.cash -o artifacts/BuyOrder.json
+cashc contracts/SellOrder.cash -o artifacts/SellOrder.json
+cashc contracts/ConditionalTokensMVP.cash -o artifacts/ConditionalTokensMVP.json
+cashc contracts/MultiOutcomeMarket.cash -o artifacts/MultiOutcomeMarket.json
 ```
 
 ### Run Tests
 
 ```bash
+# Test MUSD-based covenant orders (requires tMUSD)
+npm run mint:tmusd      # First time only
+npm run test:musd-orders
+
 # All contract tests
 npm run test:contracts
 
-# Specific test
-npm test -- --testPathPatterns=ConditionalTokens
+# Multi-outcome market tests
+npm run test:multi-outcome
 ```
-
----
-
-## Economic Model
-
-**Constants (Chipnet testing):**
-- 1 BCH = $500 USD
-- TOKEN_SCALE = 100,000 (raw units per share)
-- PRICE_SCALE = 100,000,000 ($1.00)
-
-**Example:**
-- Buy 10 YES @ $0.65 = $6.50 = 1,300,000 sats
-- Buy 10 NO @ $0.35 = $3.50 = 700,000 sats
-- Total collateral: 2,000,000 sats
-
-**Resolution:**
-- YES wins → YES holders redeem $1.00/share
-- NO wins → NO holders redeem $1.00/share
 
 ---
 
@@ -427,27 +383,27 @@ npm test -- --testPathPatterns=ConditionalTokens
 ```
 contracts/
 ├── README.md                  # This file
-├── ConditionalTokensMVP.cash  # ✅ Production contract (141 opcodes)
-├── BuyOrder.cash              # ✅ Covenant buy orders (120 opcodes)
-├── SellOrder.cash             # ✅ Covenant sell orders (120 opcodes)
+├── ConditionalTokensMVP.cash  # ✅ Binary markets (MUSD collateral)
+├── MultiOutcomeMarket.cash    # ✅ Multi-outcome events (MUSD collateral)
+├── BuyOrder.cash              # ✅ Covenant buy orders (MUSD locked)
+├── SellOrder.cash             # ✅ Covenant sell orders (tokens locked)
 ├── OracleDemo.cash            # Reference: oracle pattern
 ├── SimpleToken.cash           # Reference: CashTokens pattern
-├── ConditionalTokens.cash     # Reference: full version (207 opcodes)
-└── TradeSettlement.cash       # 📋 Planned: secondary trading
+├── ConditionalTokens.cash     # Reference: legacy BCH version
+└── TradeSettlement.cash       # Reference: atomic settlement
 
 artifacts/
-├── ConditionalTokensMVP.json  # Compiled artifact
-├── BuyOrder.json              # Compiled BuyOrder
-├── SellOrder.json             # Compiled SellOrder
+├── BuyOrder.json              # Compiled BuyOrder (MUSD version)
+├── SellOrder.json             # Compiled SellOrder (MUSD version)
+├── ConditionalTokensMVP.json  # Compiled binary market
+├── MultiOutcomeMarket.json    # Compiled multi-outcome market
 └── ...
 
-src/sdk/
-├── MarketFactory.ts           # SDK for market operations
-├── OrderCovenant.ts           # SDK for covenant order operations
-└── types.ts                   # TypeScript interfaces
-
 scripts/
-└── demo-covenant-orders.ts    # Demo: test covenant orders on chipnet
+├── mint-tmusd.ts              # Mint test MUSD on chipnet
+├── test-musd-orders.ts        # Test MUSD-based orders
+├── tmusd-config.json          # tMUSD configuration (auto-generated)
+└── ...
 ```
 
 ---
@@ -460,4 +416,4 @@ scripts/
 
 ---
 
-*Last Updated: December 14, 2025*
+*Last Updated: December 15, 2025*

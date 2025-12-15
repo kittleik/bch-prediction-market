@@ -1,0 +1,9 @@
+{
+  "category": "92f17be79f05aea61444569ad24832b31400705de7553b15058529dfa64a63b1",
+  "categoryTxid": "b1634aa6df298505153b55e75d700014b33248d29a564414a6ae059fe77bf192",
+  "genesisTxid": "0e3eb643d6d96175b453d2ea9a0ab25819197316d699987ac50ed6647a280148",
+  "decimals": 6,
+  "name": "Test MUSD",
+  "symbol": "tMUSD",
+  "createdAt": "2025-12-15T12:12:33.634Z"
+}

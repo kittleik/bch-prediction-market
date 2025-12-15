@@ -4,12 +4,14 @@ A decentralized prediction market platform built on Bitcoin Cash using CashToken
 
 ## Overview
 
-BCH Prediction Market enables users to trade on the outcomes of events using YES/NO shares backed by BCH collateral. The platform uses Bitcoin Cash's native CashTokens for tokenized positions and CashScript smart contracts for trustless settlement.
+BCH Prediction Market enables users to trade on the outcomes of events using YES/NO shares backed by **MUSD stablecoin** collateral. The platform uses Bitcoin Cash's native CashTokens for tokenized positions and CashScript smart contracts for trustless settlement.
 
-**Status:** 🚧 In Development - Core functionality working on Chipnet (testnet)
+**Status:** 🚧 In Development - Core functionality working on Chipnet (testnet)  
+**Payment:** MUSD stablecoin (CashToken) - stable $1 USD pricing
 
 ## Key Features
 
+- **MUSD Stablecoin Payments**: All collateral and payouts in MUSD (stable $1 USD) - no BCH price volatility
 - **On-the-Fly Minting**: Tokens are created dynamically when the first complementary trade occurs (no pre-minting)
 - **CashTokens Integration**: Native BCH fungible tokens for YES/NO positions
 - **Smart Contract Settlement**: CashScript contracts hold collateral and enable trustless redemption
@@ -51,19 +53,24 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-## Economic Model (Chipnet Testing)
+## Economic Model (MUSD Stablecoin)
 
 | Parameter | Value |
 |-----------|-------|
-| BCH/USD Rate | 1 BCH = $500 USD (hardcoded) |
-| Share Value | 1 share = $1 max payout |
-| Token Scale | 100,000 raw units = 1 share |
-| Price Scale | 100,000,000 = $1.00 |
+| MUSD Value | 1 MUSD = $1.00 USD (stablecoin) |
+| MUSD Decimals | 6 (1,000,000 base units = 1 MUSD) |
+| Share Value | 1 token = 1 MUSD max payout |
+| Token Scale | 1 token = 1 MUSD at redemption |
 
 **Example Trade:**
-- Buy 10 YES shares @ $0.65 = $6.50 = 1,300,000 sats
-- Buy 10 NO shares @ $0.35 = $3.50 = 700,000 sats
-- Total collateral: $10 per 10 shares
+- Buy 1000 YES @ $0.65 = 650 MUSD
+- Buy 1000 NO @ $0.35 = 350 MUSD
+- Total collateral: 1000 MUSD
+
+**Advantages of MUSD:**
+- No BCH/USD conversion needed
+- Prices stable in USD terms
+- No exposure to BCH volatility
 
 ## Getting Started
 
@@ -118,11 +125,17 @@ npm run dev
 ### Run Tests
 
 ```bash
-# Market resolution test (requires coordinator running)
-npm run test:resolution
+# Mint test MUSD tokens (first time setup)
+npm run mint:tmusd
 
-# Multi-outcome events test (requires coordinator running)
-npm run test:multi-outcome
+# MUSD binary market test (requires coordinator running)
+npm run test:musd-binary
+
+# MUSD multi-outcome test (requires coordinator running)
+npm run test:musd-multi
+
+# MUSD covenant orders test
+npm run test:musd-orders
 
 # Secondary trading test (requires coordinator + orderbook running)
 npm run test:secondary-full
@@ -172,11 +185,16 @@ bch-prediction-market/
 ├── pages/
 │   ├── Playground.tsx               # Main testing UI
 │   └── MarketDetailPage.tsx         # Market detail page
+├── src/
+│   └── config/
+│       └── musd.ts                  # MUSD token configuration
 └── scripts/
-    ├── start-orderbook.ts           # Start order book server
-    ├── test-market-resolution.ts    # Resolution test suite
-    ├── test-multi-outcome.ts        # Multi-outcome test suite
+    ├── mint-tmusd.ts                # Mint test MUSD on chipnet
+    ├── test-musd-binary-market.ts   # MUSD binary market test
+    ├── test-musd-multi-outcome.ts   # MUSD multi-outcome test
+    ├── test-musd-orders.ts          # MUSD covenant orders test
     ├── test-secondary-full.ts       # Secondary trading test suite
+    ├── tmusd-config.json            # tMUSD configuration (auto-generated)
     └── common.ts                    # Wallet utilities
 ```
 
@@ -189,9 +207,9 @@ bch-prediction-market/
 |--------|----------|---------|
 | GET | `/` | Health check & coordinator info |
 | POST | `/markets` | Register new pending market |
-| POST | `/markets/:id/activate` | Activate market (first trade) |
+| POST | `/markets/:id/activate` | Activate market with MUSD collateral |
 | POST | `/markets/:id/resolve` | Resolve market with oracle signature |
-| POST | `/markets/:id/redeem` | Redeem winning tokens for BCH |
+| POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD |
 | GET | `/markets/:id` | Get market details |
 
 **Multi-Outcome Events:**
@@ -200,8 +218,9 @@ bch-prediction-market/
 | POST | `/events` | Create multi-outcome event |
 | GET | `/events` | List all events |
 | GET | `/events/:id` | Get event details |
-| POST | `/events/:id/activate` | Activate event with first trades |
+| POST | `/events/:id/activate` | Activate event with MUSD collateral |
 | POST | `/events/:id/resolve` | Resolve event with winning outcome |
+| POST | `/events/:id/redeem` | Redeem winning tokens for MUSD |
 | GET | `/events/:id/probabilities` | Get implied probabilities |
 
 ### Order Book (port 3003)
@@ -248,7 +267,8 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 ### Blockchain
 - **Bitcoin Cash** - Base layer
 - **CashTokens** - Fungible tokens for YES/NO shares
-- **Chipnet** - Testnet for development
+- **MUSD Stablecoin** - USD-pegged CashToken for collateral
+- **Chipnet** - Testnet for development (uses tMUSD)
 
 ## Test Wallets (Chipnet)
 
@@ -262,20 +282,22 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 ## Development Status
 
 ### ✅ Working
+- **MUSD Stablecoin Integration** - All contracts use MUSD for collateral/payouts
 - Market registration (pending status)
 - Order submission and storage
 - First complementary trade detection
-- Market activation (token genesis)
+- Market activation with MUSD collateral (token genesis)
 - Order book display
 - Price tracking
 - MongoDB persistence
 - Market resolution (oracle-signed outcome)
 - Resolution state verification (on-chain)
-- Token redemption (winning tokens → BCH)
+- Token redemption (winning tokens → MUSD)
 - Multi-outcome events (2-256 outcomes per event)
 - Atomic event resolution (single oracle signature)
 - Arbitrage detection (probability sum indicator)
 - Secondary trading with covenant-locked orders and atomic swaps
+- MUSD-based covenant orders (BuyOrder/SellOrder)
 
 ### 🔄 In Progress
 - Frontend redemption UI
@@ -283,7 +305,7 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Frontend secondary trading integration
 
 ### 📋 Planned
-- Production deployment
+- Production deployment with mainnet MUSD
 - Multiple concurrent markets
 - Price charts
 - Trade history UI
