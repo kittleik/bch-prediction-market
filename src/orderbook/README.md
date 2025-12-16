@@ -222,6 +222,8 @@ Connect to `ws://localhost:3000` and send/receive JSON messages.
 
 ## Matching Rules
 
+### Active Markets (Secondary Trading)
+
 Orders are matched using **price-time priority**:
 
 1. **Price Priority**: Best price wins
@@ -230,6 +232,20 @@ Orders are matched using **price-time priority**:
 
 2. **Time Priority**: For same price, earlier order wins
    - Based on `nonce` (timestamp in microseconds)
+
+### Pending Markets (Initial Activation)
+
+For markets awaiting their first trade (activation), complementary orders must satisfy:
+
+1. **Equal Token Amounts**: YES and NO orders must be for the same quantity
+2. **Prices Sum to 1 MUSD**: `yesPrice + noPrice = 1,000,000` (1 MUSD in raw units)
+
+```
+✅ Match: 1000 YES @ 650,000 + 1000 NO @ 350,000 = 1,000,000 per token
+❌ No Match: 1000 YES @ 600,000 + 1000 NO @ 600,000 = 1,200,000 (rejected)
+```
+
+This ensures **1:1 collateral** - every winning token can be redeemed for exactly 1 MUSD.
 
 ### Example
 

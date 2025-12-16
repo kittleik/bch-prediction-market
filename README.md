@@ -18,8 +18,8 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **Central Limit Order Book**: Professional-grade CLOB for price discovery
 - **WalletConnect v2**: Connect any compatible BCH wallet
 - **Persistent Orders**: Orders survive server restarts (MongoDB storage)
-- **Multi-Outcome Events**: Support for events with 2-256 mutually exclusive outcomes (e.g., football matches, World Cup winner, elections)
-- **Atomic Resolution**: Single oracle signature resolves all outcomes in an event
+- **Multi-Outcome Events**: Support for events with multiple mutually exclusive outcomes via **linked binary markets**
+- **Linked Binary Markets**: Multi-outcome events use multiple linked YES/NO markets (simpler, arbitrage-balanced)
 - **Atomic Swaps**: Trustless covenant-to-covenant order matching for secondary trading
 
 ## Architecture
@@ -62,15 +62,75 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 | Share Value | 1 token = 1 MUSD max payout |
 | Token Scale | 1 token = 1 MUSD at redemption |
 
+**Price Sum Validation (1:1 Collateral Guarantee):**
+
+Markets only activate when YES + NO prices sum to exactly 1 MUSD per token:
+
+```
+✅ Valid:   YES @ $0.65 + NO @ $0.35 = $1.00 (1:1 ratio)
+✅ Valid:   YES @ $0.40 + NO @ $0.60 = $1.00 (1:1 ratio)
+❌ Invalid: YES @ $0.60 + NO @ $0.60 = $1.20 (over-funded)
+❌ Invalid: YES @ $0.40 + NO @ $0.40 = $0.80 (under-funded)
+```
+
+This validation is enforced at:
+1. **Order Book**: When matching complementary buy orders for activation
+2. **MarketFactory**: As a double-check during market activation
+
 **Example Trade:**
 - Buy 1000 YES @ $0.65 = 650 MUSD
 - Buy 1000 NO @ $0.35 = 350 MUSD
-- Total collateral: 1000 MUSD
+- Total collateral: 1000 MUSD = 1000 tokens (guaranteed 1:1)
 
 **Advantages of MUSD:**
 - No BCH/USD conversion needed
 - Prices stable in USD terms
 - No exposure to BCH volatility
+- **Guaranteed 1 MUSD payout per winning token**
+
+## Multi-Outcome Events (Linked Binary Markets)
+
+For events with multiple mutually exclusive outcomes (elections, World Cup, etc.), we use **linked binary markets** instead of a complex multi-outcome contract.
+
+```
+"Who wins the 2024 Election?" (4 candidates)
+
+                    ┌─────────────────────────────────────┐
+                    │       LINKED MARKETS GROUP          │
+                    │                                     │
+     ┌──────────────┼──────────────┐                     │
+     │              │              │                     │
+     ▼              ▼              ▼                     ▼
+┌─────────┐   ┌─────────┐   ┌─────────┐   ┌─────────────────┐
+│Market A │   │Market B │   │Market C │   │    Market D     │
+│"A wins?"│   │"B wins?"│   │"C wins?"│   │   "D wins?"     │
+│ YES/NO  │   │ YES/NO  │   │ YES/NO  │   │    YES/NO       │
+│  1000   │   │  1000   │   │  1000   │   │     1000        │
+│  MUSD   │   │  MUSD   │   │  MUSD   │   │     MUSD        │
+└─────────┘   └─────────┘   └─────────┘   └─────────────────┘
+
+Resolution: If B wins → Market B: YES wins, Markets A/C/D: NO wins
+```
+
+**Benefits:**
+- ✅ Reuses proven `ConditionalTokensMVP` contract (no new contract needed)
+- ✅ Each market has independent 1:1 MUSD collateral (guaranteed redemption)
+- ✅ Arbitrage opportunities naturally balance prices (sum → 1.0)
+- ✅ No complex multi-outcome validation required
+- ✅ Markets can be activated independently
+
+**How Arbitrage Works:**
+```
+If prices are mispriced (sum ≠ 1.0):
+  A YES: 0.20, B YES: 0.30, C YES: 0.15, D YES: 0.10 = 0.75 total
+
+Arbitrageur buys all 4 YES tokens for 0.75 MUSD
+→ One MUST win (mutually exclusive)
+→ Guaranteed 1.0 MUSD return
+→ Risk-free 0.25 MUSD profit
+
+This buying pressure raises YES prices until they sum to ~1.0
+```
 
 ## Getting Started
 
@@ -131,8 +191,11 @@ npm run mint:tmusd
 # MUSD binary market test (requires coordinator running)
 npm run test:musd-binary
 
-# MUSD multi-outcome test (requires coordinator running)
+# MUSD multi-outcome test (legacy, requires coordinator running)
 npm run test:musd-multi
+
+# Linked binary markets test (NEW - preferred for multi-outcome)
+npm run test:linked-markets
 
 # MUSD covenant orders test
 npm run test:musd-orders
@@ -191,7 +254,8 @@ bch-prediction-market/
 └── scripts/
     ├── mint-tmusd.ts                # Mint test MUSD on chipnet
     ├── test-musd-binary-market.ts   # MUSD binary market test
-    ├── test-musd-multi-outcome.ts   # MUSD multi-outcome test
+    ├── test-musd-multi-outcome.ts   # MUSD multi-outcome test (legacy)
+    ├── test-linked-markets.ts       # Linked binary markets test (NEW)
     ├── test-musd-orders.ts          # MUSD covenant orders test
     ├── test-secondary-full.ts       # Secondary trading test suite
     ├── tmusd-config.json            # tMUSD configuration (auto-generated)
@@ -212,16 +276,23 @@ bch-prediction-market/
 | POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD |
 | GET | `/markets/:id` | Get market details |
 
-**Multi-Outcome Events:**
+**Linked Binary Markets (Multi-Outcome):**
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| POST | `/linked-markets` | Create linked binary markets group |
+| GET | `/linked-markets` | List all linked market groups |
+| GET | `/linked-markets/:id` | Get linked markets details |
+| POST | `/linked-markets/:id/resolve` | Resolve all markets (one winner) |
+| GET | `/linked-markets/:id/prices` | Get current prices |
+
+*Note: Each outcome becomes its own binary market, activated via `/markets/:id/activate`*
+
+**Legacy Multi-Outcome Events (deprecated):**
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
 | POST | `/events` | Create multi-outcome event |
-| GET | `/events` | List all events |
-| GET | `/events/:id` | Get event details |
-| POST | `/events/:id/activate` | Activate event with MUSD collateral |
-| POST | `/events/:id/resolve` | Resolve event with winning outcome |
-| POST | `/events/:id/redeem` | Redeem winning tokens for MUSD |
-| GET | `/events/:id/probabilities` | Get implied probabilities |
+| POST | `/events/:id/activate` | Activate event |
+| POST | `/events/:id/resolve` | Resolve event |
 
 ### Order Book (port 3003)
 

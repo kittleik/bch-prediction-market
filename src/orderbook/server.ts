@@ -780,16 +780,36 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
   console.log(`[OrderBook] Added ${body.tokenType} order for pending market. YES: ${pending.yesOrders.length}, NO: ${pending.noOrders.length}`);
   
   // Check for complementary match
-  // We need a YES BUY order and a NO BUY order with equal amounts
+  // We need a YES BUY order and a NO BUY order with:
+  // 1. Equal token amounts
+  // 2. Prices that sum to 1 MUSD (1,000,000 raw units with 6 decimals)
   const yesBuys = pending.yesOrders.filter(o => o.side === OrderSide.Buy);
   const noBuys = pending.noOrders.filter(o => o.side === OrderSide.Buy);
   
+  // 1 MUSD = 1,000,000 raw units (6 decimals)
+  const ONE_MUSD = 1_000_000n;
+  
   if (yesBuys.length > 0 && noBuys.length > 0) {
-    // Find matching amounts
+    // Find matching amounts AND prices that sum to 1 MUSD
     for (const yesOrder of yesBuys) {
       for (const noOrder of noBuys) {
-        if (yesOrder.amount === noOrder.amount) {
-          console.log(`[OrderBook] 🎯 Found complementary match! Triggering activation...`);
+        // Check equal token amounts
+        if (yesOrder.amount !== noOrder.amount) {
+          continue;
+        }
+        
+        // Check prices sum to 1 MUSD per token
+        const priceSum = yesOrder.price + noOrder.price;
+        if (priceSum !== ONE_MUSD) {
+          console.log(`[OrderBook] ⚠️ Prices don't sum to 1 MUSD: YES ${yesOrder.price} + NO ${noOrder.price} = ${priceSum} (need ${ONE_MUSD})`);
+          continue;
+        }
+        
+        console.log(`[OrderBook] 🎯 Found complementary match!`);
+        console.log(`[OrderBook]   YES: ${yesOrder.amount} tokens @ ${yesOrder.price} raw MUSD (${Number(yesOrder.price) / 1_000_000} MUSD)`);
+        console.log(`[OrderBook]   NO:  ${noOrder.amount} tokens @ ${noOrder.price} raw MUSD (${Number(noOrder.price) / 1_000_000} MUSD)`);
+        console.log(`[OrderBook]   Sum: ${priceSum} = ${Number(priceSum) / 1_000_000} MUSD ✓`);
+        console.log(`[OrderBook] Triggering activation...`);
           
           // Trigger activation via coordinator
           const activationResult = await triggerMarketActivation(

@@ -27,7 +27,8 @@
     "mint:tmusd": "npx tsx scripts/mint-tmusd.ts",
     "test:musd-orders": "npx tsx scripts/test-musd-orders.ts",
     "test:musd-binary": "npx tsx scripts/test-musd-binary-market.ts",
-    "test:musd-multi": "npx tsx scripts/test-musd-multi-outcome.ts"
+    "test:musd-multi": "npx tsx scripts/test-musd-multi-outcome.ts",
+    "test:linked-markets": "npx tsx scripts/test-linked-markets.ts"
   },
   "dependencies": {
     "@bitauth/libauth": "^3.1.0-next.8",

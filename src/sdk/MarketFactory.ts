@@ -204,6 +204,28 @@ export class MarketFactory {
       throw new Error('Complementary orders must have equal token amounts');
     }
     
+    // Validate prices sum to 1 MUSD per token (guarantees 1:1 collateral)
+    // This ensures every winning token can be redeemed for exactly 1 MUSD
+    // MUSD has 6 decimals, so 1 MUSD = 1,000,000 raw units
+    const ONE_MUSD = 1_000_000n;
+    const totalMusdCollateral = yesOrder.musdAmount + noOrder.musdAmount;
+    const expectedCollateral = yesOrder.amount * ONE_MUSD; // 1 MUSD per token
+    
+    if (totalMusdCollateral !== expectedCollateral) {
+      throw new Error(
+        `Prices must sum to 1 MUSD per token. ` +
+        `Got ${Number(totalMusdCollateral) / 1_000_000} MUSD for ${yesOrder.amount} tokens ` +
+        `(expected ${Number(expectedCollateral) / 1_000_000} MUSD). ` +
+        `YES: ${Number(yesOrder.musdAmount) / 1_000_000} MUSD, NO: ${Number(noOrder.musdAmount) / 1_000_000} MUSD`
+      );
+    }
+    
+    console.log(`[MarketFactory] ✅ Price validation passed (1:1 collateral):`);
+    console.log(`  YES: ${Number(yesOrder.musdAmount) / 1_000_000} MUSD for ${yesOrder.amount} tokens`);
+    console.log(`  NO:  ${Number(noOrder.musdAmount) / 1_000_000} MUSD for ${noOrder.amount} tokens`);
+    console.log(`  Total: ${Number(totalMusdCollateral) / 1_000_000} MUSD = ${yesOrder.amount} tokens (1:1 ratio)`);
+
+    
     // Step 1: Create pre-genesis UTXOs (for YES, NO, and State NFT)
     console.log('\n[1/4] Creating pre-genesis UTXOs...');
     const yesPreGenesis = await this.createPreGenesisUtxo('YES');
@@ -250,8 +272,7 @@ export class MarketFactory {
     console.log(`Contract Address: ${contract.address}`);
     console.log(`Contract Token Address: ${contract.tokenAddress}`);
     
-    // Build active market object
-    const totalMusdCollateral = yesOrder.musdAmount + noOrder.musdAmount;
+    // Build active market object (totalMusdCollateral already calculated above for validation)
     const activeMarket: ActiveMarket = {
       id: pendingMarket.id,
       question: pendingMarket.question,
