@@ -235,14 +235,39 @@ Orders are matched using **price-time priority**:
 
 ### Pending Markets (Initial Activation)
 
-For markets awaiting their first trade (activation), complementary orders must satisfy:
+For markets awaiting their first trade (activation), complementary orders must have prices that sum to $1.00:
 
-1. **Equal Token Amounts**: YES and NO orders must be for the same quantity
-2. **Prices Sum to 1 MUSD**: `yesPrice + noPrice = 1,000,000` (1 MUSD in raw units)
+**Matching Rules:**
+1. **Prices Sum to $1.00**: `yesPrice + noPrice = 100,000,000` (PRICE_SCALE)
+2. **Partial Fills Supported**: Orders don't need equal amounts - matches use the minimum available
+3. **Multi-Order Aggregation**: Multiple orders at the same price level are combined
 
 ```
-✅ Match: 1000 YES @ 650,000 + 1000 NO @ 350,000 = 1,000,000 per token
-❌ No Match: 1000 YES @ 600,000 + 1000 NO @ 600,000 = 1,200,000 (rejected)
+✅ Match: YES @ $0.65 + NO @ $0.35 = $1.00 per share
+❌ No Match: YES @ $0.60 + NO @ $0.60 = $1.20 (rejected)
+```
+
+**Partial Fill Example:**
+```
+Orders:
+  YES buy: 200 shares @ $0.60
+  NO buy:  100 shares @ $0.40
+
+Match: 100 shares (minimum of both sides)
+  → 100 YES + 100 NO tokens minted and distributed
+  → Remaining: YES buy: 100 shares @ $0.60 (migrated to active market)
+```
+
+**Multi-Order Aggregation Example:**
+```
+Orders:
+  YES buy: 2 orders × 100 shares @ $0.60 (200 total)
+  NO buy:  1 order × 150 shares @ $0.40
+
+Match: 150 shares (aggregated YES = 200, NO = 150, min = 150)
+  → 150 YES + 150 NO tokens minted and distributed
+  → Order fills (FIFO): YES order 1 fully, YES order 2 partial (50 filled)
+  → Remaining: YES buy: 50 shares @ $0.60 (migrated to active market)
 ```
 
 This ensures **1:1 collateral** - every winning token can be redeemed for exactly 1 MUSD.
@@ -344,4 +369,7 @@ for (const match of result.matches) {
 - [x] MongoDB persistence
 - [x] Covenant-locked order support
 - [x] Secondary trading with atomic swaps
+- [x] Partial fills for market activation
+- [x] Multi-order aggregation at same price level
+- [x] Automatic order migration post-activation
 

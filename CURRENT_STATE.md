@@ -371,6 +371,9 @@ npm run mint:tmusd
 - [x] Linked binary markets (multi-outcome via linked YES/NO)
 - [x] MongoDB persistence
 - [x] Order book with matching engine
+- [x] Partial fills for market activation (different amounts supported)
+- [x] Multi-order aggregation at same price level
+- [x] Automatic order migration to active market post-activation
 
 ### 🚧 In Progress
 - [ ] Linked markets test script fixes (pending market object issue)
@@ -392,6 +395,10 @@ npm run mint:tmusd
 4. **Atomic Swaps** - Trustless covenant-to-covenant trading
 5. **tMUSD Minting** - Script to create test MUSD on chipnet
 6. **Coordinator Escrow** - MUSD held by coordinator during market lifecycle
+7. **Enhanced Order Matching** - Partial fills, multi-order aggregation, automatic migration:
+   - Orders no longer require exact amount matching for activation
+   - Multiple orders at same price level are aggregated
+   - Remaining orders automatically migrate to active market orderbook
 
 ---
 

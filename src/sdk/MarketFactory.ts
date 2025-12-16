@@ -206,24 +206,26 @@ export class MarketFactory {
     
     // Validate prices sum to 1 MUSD per token (guarantees 1:1 collateral)
     // This ensures every winning token can be redeemed for exactly 1 MUSD
-    // MUSD has 6 decimals, so 1 MUSD = 1,000,000 raw units
+    // - amount is in TOKEN_SCALE units (100,000 = 1 token)
+    // - musdAmount is in raw MUSD units (1,000,000 = 1 MUSD)
     const ONE_MUSD = 1_000_000n;
     const totalMusdCollateral = yesOrder.musdAmount + noOrder.musdAmount;
-    const expectedCollateral = yesOrder.amount * ONE_MUSD; // 1 MUSD per token
+    const numTokens = yesOrder.amount / TOKEN_SCALE; // Convert from raw units to tokens
+    const expectedCollateral = numTokens * ONE_MUSD; // 1 MUSD per token
     
     if (totalMusdCollateral !== expectedCollateral) {
       throw new Error(
         `Prices must sum to 1 MUSD per token. ` +
-        `Got ${Number(totalMusdCollateral) / 1_000_000} MUSD for ${yesOrder.amount} tokens ` +
+        `Got ${Number(totalMusdCollateral) / 1_000_000} MUSD for ${numTokens} tokens ` +
         `(expected ${Number(expectedCollateral) / 1_000_000} MUSD). ` +
         `YES: ${Number(yesOrder.musdAmount) / 1_000_000} MUSD, NO: ${Number(noOrder.musdAmount) / 1_000_000} MUSD`
       );
     }
     
     console.log(`[MarketFactory] ✅ Price validation passed (1:1 collateral):`);
-    console.log(`  YES: ${Number(yesOrder.musdAmount) / 1_000_000} MUSD for ${yesOrder.amount} tokens`);
-    console.log(`  NO:  ${Number(noOrder.musdAmount) / 1_000_000} MUSD for ${noOrder.amount} tokens`);
-    console.log(`  Total: ${Number(totalMusdCollateral) / 1_000_000} MUSD = ${yesOrder.amount} tokens (1:1 ratio)`);
+    console.log(`  YES: ${Number(yesOrder.musdAmount) / 1_000_000} MUSD for ${numTokens} tokens`);
+    console.log(`  NO:  ${Number(noOrder.musdAmount) / 1_000_000} MUSD for ${numTokens} tokens`);
+    console.log(`  Total: ${Number(totalMusdCollateral) / 1_000_000} MUSD = ${numTokens} tokens (1:1 ratio)`);
 
     
     // Step 1: Create pre-genesis UTXOs (for YES, NO, and State NFT)

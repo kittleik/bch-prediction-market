@@ -780,69 +780,117 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
   console.log(`[OrderBook] Added ${body.tokenType} order for pending market. YES: ${pending.yesOrders.length}, NO: ${pending.noOrders.length}`);
   
   // Check for complementary match
-  // We need a YES BUY order and a NO BUY order with:
-  // 1. Equal token amounts
-  // 2. Prices that sum to 1 MUSD (1,000,000 raw units with 6 decimals)
+  // We need a YES BUY order and a NO BUY order with prices that sum to $1.00 (PRICE_SCALE)
+  // Amounts don't need to match exactly - we'll use partial fills
   const yesBuys = pending.yesOrders.filter(o => o.side === OrderSide.Buy);
   const noBuys = pending.noOrders.filter(o => o.side === OrderSide.Buy);
   
-  // 1 MUSD = 1,000,000 raw units (6 decimals)
-  const ONE_MUSD = 1_000_000n;
+  // PRICE_SCALE: 100,000,000 = $1.00 (matches frontend TradeForm.tsx)
+  const PRICE_SCALE = 100_000_000n;
   
   if (yesBuys.length > 0 && noBuys.length > 0) {
-    // Find matching amounts AND prices that sum to 1 MUSD
-    for (const yesOrder of yesBuys) {
-      for (const noOrder of noBuys) {
-        // Check equal token amounts
-        if (yesOrder.amount !== noOrder.amount) {
-          continue;
-        }
+    // Find complementary price matches and calculate total matchable amount
+    const matchResult = findComplementaryMatch(yesBuys, noBuys, PRICE_SCALE);
+    
+    if (matchResult) {
+      console.log(`[OrderBook] 🎯 Found complementary match!`);
+      console.log(`[OrderBook]   YES side: ${matchResult.yesOrders.length} order(s) totaling ${matchResult.totalYesAmount} raw units @ $${Number(matchResult.yesPrice) / 100_000_000}`);
+      console.log(`[OrderBook]   NO side:  ${matchResult.noOrders.length} order(s) totaling ${matchResult.totalNoAmount} raw units @ $${Number(matchResult.noPrice) / 100_000_000}`);
+      console.log(`[OrderBook]   Match amount: ${matchResult.matchAmount} raw units (${Number(matchResult.matchAmount) / 100000} shares)`);
+      console.log(`[OrderBook]   Sum: $${Number(matchResult.yesPrice + matchResult.noPrice) / 100_000_000} ✓`);
+      console.log(`[OrderBook] Triggering activation...`);
+      
+      // Create aggregated orders for activation (with the match amount)
+      const aggregatedYesOrder: BookOrder = {
+        ...matchResult.yesOrders[0],
+        id: `agg_yes_${Date.now()}`,
+        amount: matchResult.matchAmount,
+      };
+      const aggregatedNoOrder: BookOrder = {
+        ...matchResult.noOrders[0],
+        id: `agg_no_${Date.now()}`,
+        amount: matchResult.matchAmount,
+      };
+      
+      // Trigger activation via coordinator
+      const activationResult = await triggerMarketActivation(
+        body.marketId,
+        aggregatedYesOrder,
+        aggregatedNoOrder,
+      );
+      
+      if (activationResult.success) {
+        // Process fills and create residual orders
+        const { residualOrders, filledOrders } = processPartialFills(
+          matchResult.yesOrders,
+          matchResult.noOrders,
+          matchResult.matchAmount,
+        );
         
-        // Check prices sum to 1 MUSD per token
-        const priceSum = yesOrder.price + noOrder.price;
-        if (priceSum !== ONE_MUSD) {
-          console.log(`[OrderBook] ⚠️ Prices don't sum to 1 MUSD: YES ${yesOrder.price} + NO ${noOrder.price} = ${priceSum} (need ${ONE_MUSD})`);
-          continue;
-        }
+        // Remove fully filled orders from pending (in-memory)
+        const filledIds = new Set(filledOrders.map(o => o.id));
+        pending.yesOrders = pending.yesOrders.filter(o => !filledIds.has(o.id));
+        pending.noOrders = pending.noOrders.filter(o => !filledIds.has(o.id));
         
-        console.log(`[OrderBook] 🎯 Found complementary match!`);
-        console.log(`[OrderBook]   YES: ${yesOrder.amount} tokens @ ${yesOrder.price} raw MUSD (${Number(yesOrder.price) / 1_000_000} MUSD)`);
-        console.log(`[OrderBook]   NO:  ${noOrder.amount} tokens @ ${noOrder.price} raw MUSD (${Number(noOrder.price) / 1_000_000} MUSD)`);
-        console.log(`[OrderBook]   Sum: ${priceSum} = ${Number(priceSum) / 1_000_000} MUSD ✓`);
-        console.log(`[OrderBook] Triggering activation...`);
-          
-          // Trigger activation via coordinator
-          const activationResult = await triggerMarketActivation(
-            body.marketId,
-            yesOrder,
-            noOrder,
-          );
-          
-          if (activationResult.success) {
-            // Remove matched orders from pending (in-memory)
-            pending.yesOrders = pending.yesOrders.filter(o => o.id !== yesOrder.id);
-            pending.noOrders = pending.noOrders.filter(o => o.id !== noOrder.id);
-            pendingMarketOrders.set(body.marketId, pending);
-            
-            // Mark orders as filled in MongoDB
-            await db.updateOrderStatus(yesOrder.id, 'filled', yesOrder.amount.toString());
-            await db.updateOrderStatus(noOrder.id, 'filled', noOrder.amount.toString());
-            
-            return c.json({
-              orderId,
-              status: 'activation_triggered',
-              message: 'Market activated! First trade completed.',
-              activation: activationResult,
-            });
+        // Update partially filled orders - only update filledAmount, keep original amount
+        // Migration logic uses (amount - filledAmount) to get remaining
+        for (const residual of residualOrders) {
+          if (residual.tokenType === OrderTokenType.YES) {
+            const idx = pending.yesOrders.findIndex(o => o.id === residual.originalId);
+            if (idx >= 0) {
+              pending.yesOrders[idx].filledAmount = (pending.yesOrders[idx].filledAmount || 0n) + residual.filledAmount;
+            }
           } else {
-            return c.json({
-              orderId,
-              status: OrderStatus.Open,
-              message: 'Order stored. Activation failed - will retry.',
-              activationError: activationResult.error,
-            });
+            const idx = pending.noOrders.findIndex(o => o.id === residual.originalId);
+            if (idx >= 0) {
+              pending.noOrders[idx].filledAmount = (pending.noOrders[idx].filledAmount || 0n) + residual.filledAmount;
+            }
           }
         }
+        
+        pendingMarketOrders.set(body.marketId, pending);
+        
+        // Update MongoDB for filled orders
+        for (const order of filledOrders) {
+          await db.updateOrderStatus(order.id, 'filled', order.amount.toString());
+        }
+        
+        // Update MongoDB for partial fills
+        for (const residual of residualOrders) {
+          await db.updateOrderStatus(
+            residual.originalId!,
+            'partial',
+            residual.filledAmount.toString(),
+          );
+        }
+        
+        // Migrate remaining pending orders to the active market's orderbook
+        if (activationResult.market) {
+          await migrateRemainingOrdersToActiveMarket(
+            body.marketId,
+            pending,
+            activationResult.market,
+          );
+        }
+        
+        return c.json({
+          orderId,
+          status: 'activation_triggered',
+          message: 'Market activated! First trade completed.',
+          activation: activationResult,
+          matchDetails: {
+            matchedShares: Number(matchResult.matchAmount) / 100000,
+            filledOrders: filledOrders.length,
+            residualOrders: residualOrders.length,
+          },
+        });
+      } else {
+        return c.json({
+          orderId,
+          status: OrderStatus.Open,
+          message: 'Order stored. Activation failed - will retry.',
+          activationError: activationResult.error,
+        });
       }
     }
   }
@@ -865,27 +913,31 @@ async function triggerMarketActivation(
   marketId: string,
   yesOrder: BookOrder,
   noOrder: BookOrder,
-): Promise<{ success: boolean; error?: string; txid?: string }> {
+): Promise<{ 
+  success: boolean; 
+  error?: string; 
+  txid?: string;
+  market?: { yesCategory: string; noCategory: string; contractAddress: string };
+}> {
   try {
     console.log(`[OrderBook] Calling coordinator to activate market ${marketId}`);
     
-    // Calculate BCH amounts with proper USD conversion:
-    // - 1 BCH = $500 USD (hardcoded for chipnet)
-    // - 1 token/share = $1 max payout
-    // - amount is in smallest token units (100,000 = 1 token)
-    // - price is in "USD cents" where 100,000,000 = $1.00
+    // Calculate MUSD amounts for collateral:
+    // - amount is in TOKEN_SCALE units (100,000 = 1 token)
+    // - price is in PRICE_SCALE units (100,000,000 = $1.00)
+    // - musdAmount is in raw MUSD units (1,000,000 = 1 MUSD = $1.00)
     // 
-    // Formula: BCH = (tokens × price_usd) / BCH_price_usd
-    //        = (amount/TOKEN_SCALE × price/PRICE_SCALE) / 500
-    //        = amount × price / (TOKEN_SCALE × 500) [in BCH]
-    //        = amount × price / 50,000,000 [in sats]
+    // Formula: musdAmount = tokens × price_usd × MUSD_per_dollar
+    //        = (amount/TOKEN_SCALE) × (price/PRICE_SCALE) × MUSD_SCALE
+    //        = amount × price × MUSD_SCALE / (TOKEN_SCALE × PRICE_SCALE)
+    //        = amount × price / 10,000,000,000
     const TOKEN_SCALE = 100000n;
     const PRICE_SCALE = 100000000n;
-    const BCH_PRICE_USD = 500n;
-    const DIVISOR = TOKEN_SCALE * BCH_PRICE_USD; // 50,000,000
+    const MUSD_SCALE = 1000000n; // 6 decimals: 1,000,000 = 1 MUSD
+    const DIVISOR = (TOKEN_SCALE * PRICE_SCALE) / MUSD_SCALE; // 10,000,000,000
     
-    const yesBchAmount = (yesOrder.amount * yesOrder.price) / DIVISOR;
-    const noBchAmount = (noOrder.amount * noOrder.price) / DIVISOR;
+    const yesMusdAmount = (yesOrder.amount * yesOrder.price) / DIVISOR;
+    const noMusdAmount = (noOrder.amount * noOrder.price) / DIVISOR;
     
     const yesTokens = yesOrder.amount / TOKEN_SCALE;
     const noTokens = noOrder.amount / TOKEN_SCALE;
@@ -894,8 +946,9 @@ async function triggerMarketActivation(
     const yesUsdTotal = Number(yesTokens) * yesPriceUsd;
     const noUsdTotal = Number(noTokens) * noPriceUsd;
     
-    console.log(`[OrderBook] YES order: ${yesTokens} tokens @ $${yesPriceUsd.toFixed(2)} = $${yesUsdTotal.toFixed(2)} USD = ${yesBchAmount} sats (${Number(yesBchAmount) / 100000000} BCH)`);
-    console.log(`[OrderBook] NO order: ${noTokens} tokens @ $${noPriceUsd.toFixed(2)} = $${noUsdTotal.toFixed(2)} USD = ${noBchAmount} sats (${Number(noBchAmount) / 100000000} BCH)`);
+    console.log(`[OrderBook] YES order: ${yesTokens} tokens @ $${yesPriceUsd.toFixed(2)} = $${yesUsdTotal.toFixed(2)} USD = ${yesMusdAmount} raw MUSD (${Number(yesMusdAmount) / 1000000} MUSD)`);
+    console.log(`[OrderBook] NO order: ${noTokens} tokens @ $${noPriceUsd.toFixed(2)} = $${noUsdTotal.toFixed(2)} USD = ${noMusdAmount} raw MUSD (${Number(noMusdAmount) / 1000000} MUSD)`);
+    console.log(`[OrderBook] Total collateral: ${Number(yesMusdAmount + noMusdAmount) / 1000000} MUSD for ${yesTokens} tokens (1 MUSD per token)`);
     
     const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/activate`, {
       method: 'POST',
@@ -905,13 +958,13 @@ async function triggerMarketActivation(
           walletAddress: yesOrder.maker,
           tokenAddress: yesOrder.maker, // For demo, same address
           amount: yesOrder.amount.toString(),
-          bchAmount: yesBchAmount.toString(),
+          musdAmount: yesMusdAmount.toString(), // MUSD collateral in raw units
         },
         noOrder: {
           walletAddress: noOrder.maker,
           tokenAddress: noOrder.maker,
           amount: noOrder.amount.toString(),
-          bchAmount: noBchAmount.toString(),
+          musdAmount: noMusdAmount.toString(), // MUSD collateral in raw units
         },
       }),
     });
@@ -970,6 +1023,11 @@ async function triggerMarketActivation(
     return { 
       success: true, 
       txid: result.transactions?.genesis,
+      market: result.market ? {
+        yesCategory: result.market.yesCategory,
+        noCategory: result.market.noCategory,
+        contractAddress: result.market.contractAddress,
+      } : undefined,
     };
   } catch (err: any) {
     console.error(`[OrderBook] Activation error: ${err.message}`);
@@ -1676,6 +1734,231 @@ app.get('/health', (c) => {
 
 async function validateOrderSignature(order: Order): Promise<boolean> {
   return !!order.signature && order.signature.length > 0;
+}
+
+// =============================================================================
+// Complementary Order Matching (Partial Fills + Multi-Order Aggregation)
+// =============================================================================
+
+interface ComplementaryMatchResult {
+  yesOrders: BookOrder[];
+  noOrders: BookOrder[];
+  yesPrice: bigint;
+  noPrice: bigint;
+  totalYesAmount: bigint;
+  totalNoAmount: bigint;
+  matchAmount: bigint; // The actual amount that can be matched (min of both sides)
+}
+
+interface ResidualOrder {
+  originalId: string;
+  tokenType: OrderTokenType;
+  remainingAmount: bigint;
+  filledAmount: bigint;
+}
+
+/**
+ * Find complementary YES and NO buy orders where prices sum to $1.00
+ * Supports partial fills (different amounts) and multi-order aggregation
+ * 
+ * Returns the best match (highest total liquidity) if multiple price pairs exist
+ */
+function findComplementaryMatch(
+  yesBuys: BookOrder[],
+  noBuys: BookOrder[],
+  priceScale: bigint,
+): ComplementaryMatchResult | null {
+  // Group orders by price
+  const yesByPrice = new Map<bigint, BookOrder[]>();
+  const noByPrice = new Map<bigint, BookOrder[]>();
+  
+  for (const order of yesBuys) {
+    const orders = yesByPrice.get(order.price) || [];
+    orders.push(order);
+    yesByPrice.set(order.price, orders);
+  }
+  
+  for (const order of noBuys) {
+    const orders = noByPrice.get(order.price) || [];
+    orders.push(order);
+    noByPrice.set(order.price, orders);
+  }
+  
+  let bestMatch: ComplementaryMatchResult | null = null;
+  let bestMatchAmount = 0n;
+  
+  // Find price pairs that sum to $1.00
+  for (const [yesPrice, yesOrders] of yesByPrice) {
+    const complementaryNoPrice = priceScale - yesPrice;
+    
+    // Skip if complementary price is invalid (negative or zero)
+    if (complementaryNoPrice <= 0n || complementaryNoPrice >= priceScale) {
+      continue;
+    }
+    
+    const noOrders = noByPrice.get(complementaryNoPrice);
+    if (!noOrders || noOrders.length === 0) {
+      continue;
+    }
+    
+    // Calculate total amounts at this price level
+    const totalYesAmount = yesOrders.reduce((sum, o) => sum + (o.amount - (o.filledAmount || 0n)), 0n);
+    const totalNoAmount = noOrders.reduce((sum, o) => sum + (o.amount - (o.filledAmount || 0n)), 0n);
+    
+    // Match amount is the minimum of both sides
+    const matchAmount = totalYesAmount < totalNoAmount ? totalYesAmount : totalNoAmount;
+    
+    if (matchAmount > 0n && matchAmount > bestMatchAmount) {
+      bestMatch = {
+        yesOrders,
+        noOrders,
+        yesPrice,
+        noPrice: complementaryNoPrice,
+        totalYesAmount,
+        totalNoAmount,
+        matchAmount,
+      };
+      bestMatchAmount = matchAmount;
+    }
+  }
+  
+  return bestMatch;
+}
+
+/**
+ * Process partial fills: determine which orders are fully filled and which have residuals
+ */
+function processPartialFills(
+  yesOrders: BookOrder[],
+  noOrders: BookOrder[],
+  matchAmount: bigint,
+): { residualOrders: ResidualOrder[]; filledOrders: BookOrder[] } {
+  const residualOrders: ResidualOrder[] = [];
+  const filledOrders: BookOrder[] = [];
+  
+  // Process YES orders (FIFO - oldest first)
+  let remainingYes = matchAmount;
+  const sortedYes = [...yesOrders].sort((a, b) => 
+    (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0)
+  );
+  
+  for (const order of sortedYes) {
+    const available = order.amount - (order.filledAmount || 0n);
+    
+    if (remainingYes >= available) {
+      // Fully fill this order
+      filledOrders.push(order);
+      remainingYes -= available;
+    } else if (remainingYes > 0n) {
+      // Partially fill this order
+      residualOrders.push({
+        originalId: order.id,
+        tokenType: OrderTokenType.YES,
+        remainingAmount: available - remainingYes,
+        filledAmount: remainingYes,
+      });
+      remainingYes = 0n;
+    }
+    
+    if (remainingYes === 0n) break;
+  }
+  
+  // Process NO orders (FIFO - oldest first)
+  let remainingNo = matchAmount;
+  const sortedNo = [...noOrders].sort((a, b) => 
+    (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0)
+  );
+  
+  for (const order of sortedNo) {
+    const available = order.amount - (order.filledAmount || 0n);
+    
+    if (remainingNo >= available) {
+      // Fully fill this order
+      filledOrders.push(order);
+      remainingNo -= available;
+    } else if (remainingNo > 0n) {
+      // Partially fill this order
+      residualOrders.push({
+        originalId: order.id,
+        tokenType: OrderTokenType.NO,
+        remainingAmount: available - remainingNo,
+        filledAmount: remainingNo,
+      });
+      remainingNo = 0n;
+    }
+    
+    if (remainingNo === 0n) break;
+  }
+  
+  return { residualOrders, filledOrders };
+}
+
+/**
+ * Migrate remaining pending orders to the active market's orderbook
+ * This is called after market activation to move unfilled/partially filled orders
+ */
+async function migrateRemainingOrdersToActiveMarket(
+  marketId: string,
+  pending: { yesOrders: BookOrder[]; noOrders: BookOrder[] },
+  activatedMarket: { yesCategory: string; noCategory: string; contractAddress: string },
+): Promise<void> {
+  console.log(`[OrderBook] Migrating remaining orders to active market ${marketId}...`);
+  
+  // Get the market from orderbook manager
+  const market = orderBookManager.getMarket(marketId);
+  if (!market) {
+    console.log(`[OrderBook] ⚠️ Market not found in orderbook manager, skipping migration`);
+    return;
+  }
+  
+  let migratedCount = 0;
+  
+  // Migrate YES orders
+  for (const order of pending.yesOrders) {
+    const remaining = order.amount - (order.filledAmount || 0n);
+    if (remaining <= 0n) continue;
+    
+    const migratedOrder: BookOrder = {
+      ...order,
+      tokenCategory: activatedMarket.yesCategory,
+      amount: remaining,
+      filledAmount: 0n, // Reset for active market
+    };
+    
+    try {
+      orderBookManager.submitOrder(marketId, migratedOrder);
+      migratedCount++;
+      console.log(`[OrderBook]   Migrated YES order ${order.id}: ${remaining} tokens @ ${order.price}`);
+    } catch (err: any) {
+      console.error(`[OrderBook]   Failed to migrate YES order ${order.id}: ${err.message}`);
+    }
+  }
+  
+  // Migrate NO orders
+  for (const order of pending.noOrders) {
+    const remaining = order.amount - (order.filledAmount || 0n);
+    if (remaining <= 0n) continue;
+    
+    const migratedOrder: BookOrder = {
+      ...order,
+      tokenCategory: activatedMarket.noCategory,
+      amount: remaining,
+      filledAmount: 0n, // Reset for active market
+    };
+    
+    try {
+      orderBookManager.submitOrder(marketId, migratedOrder);
+      migratedCount++;
+      console.log(`[OrderBook]   Migrated NO order ${order.id}: ${remaining} tokens @ ${order.price}`);
+    } catch (err: any) {
+      console.error(`[OrderBook]   Failed to migrate NO order ${order.id}: ${err.message}`);
+    }
+  }
+  
+  // Clear pending orders for this market
+  pendingMarketOrders.delete(marketId);
+  
+  console.log(`[OrderBook] ✅ Migrated ${migratedCount} orders to active market`);
 }
 
 /**
