@@ -1,16 +1,22 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 14, 2025 (Secondary trading with covenants)  
+**Last Updated:** December 16, 2025  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
-**Network:** Chipnet (testnet)
+**Network:** Chipnet (testnet)  
+**Payment:** MUSD Stablecoin (CashToken)
 
 ---
 
 ## Executive Summary
 
-The BCH Prediction Market is a decentralized prediction market platform using Bitcoin Cash CashTokens. The architecture has evolved from a "pre-mint" model to an **"on-the-fly minting"** approach where tokens are created at the time of the first complementary trade.
+The BCH Prediction Market is a decentralized prediction market platform using Bitcoin Cash CashTokens. The platform uses **MUSD stablecoin** for all collateral and payouts, providing price stability without BCH volatility exposure.
 
-**Key Achievement:** Successfully activated a market with matching YES/NO orders, creating tokens on-chain and distributing them to buyers.
+**Key Features:**
+- **MUSD Payments**: All collateral in MUSD stablecoin ($1 USD)
+- **On-the-Fly Minting**: Tokens created when first complementary trade occurs
+- **Price Sum Validation**: Guarantees 1:1 collateral (YES + NO prices = 1 MUSD)
+- **Linked Binary Markets**: Multi-outcome events via multiple linked YES/NO markets
+- **Atomic Swaps**: Trustless covenant-to-covenant trading
 
 ---
 
@@ -18,17 +24,16 @@ The BCH Prediction Market is a decentralized prediction market platform using Bi
 
 ### On-the-Fly Minting Model
 
-Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are now minted dynamically when the first complementary trade occurs:
-
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    MARKET REGISTRATION (Off-chain)                   │
 │  • Market registered with coordinator (pending status)               │
-│  • Order book collects YES buy orders and NO buy orders              │
+│  • Order book collects YES and NO buy orders                         │
 │  • No on-chain transaction yet                                       │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼ (First complementary match)
+                                  │ (MUST sum to 1 MUSD per token)
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    MARKET ACTIVATION (On-chain)                      │
 │  Single atomic transaction:                                          │
@@ -37,24 +42,92 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 │  3. Deploy contract with state NFT                                   │
 │  4. Mint exact token amounts for matched orders                      │
 │  5. Distribute tokens to YES/NO buyers                               │
-│  6. Lock BCH collateral in contract                                  │
+│  6. Lock MUSD collateral (coordinator escrow)                        │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    TRADING (Order Book)                              │
 │  • Central Limit Order Book (CLOB) for YES/NO tokens                 │
-│  • Users place limit/market orders                                   │
-│  • Trades execute when orders match                                  │
+│  • Covenant-locked orders for trustless trading                      │
+│  • Atomic swaps between buy/sell covenants                           │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    RESOLUTION & REDEMPTION                           │
 │  • Oracle resolves market (YES or NO wins)                           │
-│  • Winners redeem tokens for BCH from contract                       │
+│  • Winners redeem tokens for MUSD (1 MUSD per winning token)         │
 └─────────────────────────────────────────────────────────────────────┘
 ```
+
+### Linked Binary Markets (Multi-Outcome)
+
+For events with multiple outcomes (elections, sports, etc.):
+
+```
+"Who wins the 2024 Election?" (4 candidates)
+
+                    ┌─────────────────────────────────────┐
+                    │       LINKED MARKETS GROUP          │
+                    └─────────────────────────────────────┘
+                                     │
+     ┌──────────────┬───────────────┼───────────────┬──────────────┐
+     │              │               │               │              │
+     ▼              ▼               ▼               ▼              │
+┌─────────┐   ┌─────────┐    ┌─────────┐    ┌─────────┐           │
+│Market A │   │Market B │    │Market C │    │Market D │           │
+│"A wins?"│   │"B wins?"│    │"C wins?"│    │"D wins?"│           │
+│ YES/NO  │   │ YES/NO  │    │ YES/NO  │    │ YES/NO  │           │
+│ 1000    │   │ 1000    │    │ 1000    │    │ 1000    │           │
+│ MUSD    │   │ MUSD    │    │ MUSD    │    │ MUSD    │           │
+└─────────┘   └─────────┘    └─────────┘    └─────────┘           │
+
+Resolution: If B wins → Market B: YES wins, Markets A/C/D: NO wins
+```
+
+Benefits:
+- Reuses proven `ConditionalTokensMVP` contract
+- Each market has independent 1:1 collateral
+- Arbitrage keeps prices balanced across outcomes
+- Simpler than complex multi-outcome contracts
+
+---
+
+## Economic Model (MUSD Stablecoin)
+
+| Parameter | Value |
+|-----------|-------|
+| MUSD Value | 1 MUSD = $1.00 USD (stablecoin) |
+| MUSD Decimals | 6 (1,000,000 base units = 1 MUSD) |
+| Share Value | 1 token = 1 MUSD max payout |
+| Token Scale | 1 token = 1 MUSD at redemption |
+
+### Price Sum Validation (1:1 Collateral Guarantee)
+
+Markets only activate when YES + NO prices sum to exactly 1 MUSD per token:
+
+```
+✅ Valid:   YES @ $0.65 + NO @ $0.35 = $1.00 (1:1 ratio)
+✅ Valid:   YES @ $0.40 + NO @ $0.60 = $1.00 (1:1 ratio)
+❌ Invalid: YES @ $0.60 + NO @ $0.60 = $1.20 (over-funded, rejected)
+❌ Invalid: YES @ $0.40 + NO @ $0.40 = $0.80 (under-funded, rejected)
+```
+
+This validation is enforced at:
+1. **Order Book**: When matching complementary buy orders for activation
+2. **MarketFactory**: As a double-check during market activation
+
+**Example Trade:**
+- Buy 1000 YES @ $0.65 = 650 MUSD
+- Buy 1000 NO @ $0.35 = 350 MUSD
+- Total collateral: 1000 MUSD = 1000 tokens (guaranteed 1:1)
+
+**Advantages of MUSD:**
+- No BCH/USD conversion needed
+- Prices stable in USD terms
+- No exposure to BCH volatility
+- **Guaranteed 1 MUSD payout per winning token**
 
 ---
 
@@ -64,9 +137,9 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 
 | Service | Port | Purpose | Status |
 |---------|------|---------|--------|
-| **Coordinator** | 3002 | Market registration, activation, wallet management | ✅ Working |
+| **Coordinator** | 3002 | Market registration, activation, resolution, redemption | ✅ Working |
 | **Order Book** | 3003 | Order matching, price discovery, trade execution | ✅ Working |
-| **MongoDB** | 27027 | Market/trade persistence, price history | ✅ Working |
+| **MongoDB** | 27017 | Market/trade persistence, price history | ✅ Working |
 
 ### Frontend
 
@@ -80,155 +153,22 @@ Unlike the original pre-mint approach (1 billion tokens at genesis), tokens are 
 
 ### Smart Contracts
 
-| Contract | Opcodes | Status |
+| Contract | Purpose | Status |
 |----------|---------|--------|
-| `ConditionalTokensMVP.cash` | 141 | ✅ Deployed on Chipnet |
-| `BuyOrder.cash` | ~120 | ✅ New - Covenant-locked buy orders |
-| `SellOrder.cash` | ~120 | ✅ New - Covenant-locked sell orders |
-| `TradeSettlement.cash` | ~180 | ✅ Reference - Atomic trade settlement |
+| `ConditionalTokensMVP.cash` | Binary market (YES/NO tokens, MUSD collateral) | ✅ Working |
+| `BuyOrder.cash` | Covenant-locked buy orders (MUSD → tokens) | ✅ Working |
+| `SellOrder.cash` | Covenant-locked sell orders (tokens → MUSD) | ✅ Working |
+
+All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 
 ### SDK
 
 | Module | Purpose | Status |
 |--------|---------|--------|
 | `MarketFactory.ts` | Market creation, activation, token distribution | ✅ Working |
-| `OrderCovenant.ts` | Covenant-locked order creation, fill, cancel | ✅ New |
+| `OrderCovenant.ts` | Covenant-locked order creation, fill, cancel, atomic swap | ✅ Working |
 | `types.ts` | TypeScript interfaces for orders, markets, tokens | ✅ Complete |
-| `useOrderSigning.ts` | React hook for signing orders | ✅ Working |
-| `walletconnect.ts` | WalletConnect v2 integration | ✅ Working |
-
----
-
-## Economic Model (Chipnet Testing)
-
-**Hardcoded for testing:**
-- 1 BCH = $500 USD
-- 1 share/token = $1 max payout
-- Token scale: 100,000 smallest units = 1 token
-- Price scale: 100,000,000 = $1.00
-
-**Example trade:**
-- Buy 1 YES share @ $0.90 → costs 180,000 sats (0.0018 BCH)
-- Buy 1 NO share @ $0.10 → costs 20,000 sats (0.0002 BCH)
-- Total collateral locked: 200,000 sats ($1.00)
-
----
-
-## Database Schema
-
-**Database:** MongoDB at `mongodb://10.0.0.114:27027/bchpredict`
-
-### Markets Collection
-```javascript
-{
-  _id: "market_xxx",           // Market ID as primary key
-  question: string,
-  status: "pending" | "active" | "resolved",
-  yesCategory: string | null,
-  noCategory: string | null,
-  contractAddress: string | null,
-  lastYesPrice: number | null,
-  lastNoPrice: number | null,
-  createdAt: number,           // Unix timestamp
-  activatedAt: number | null
-}
-```
-
-### Trades Collection
-```javascript
-{
-  _id: ObjectId,
-  marketId: string,
-  side: "yes" | "no",
-  price: number,               // 0.00-1.00
-  amount: number,
-  maker: string,
-  taker: string | null,
-  txHash: string | null,
-  createdAt: number            // Unix timestamp
-}
-// Indexes: marketId, createdAt
-```
-
-### Orders Collection
-```javascript
-{
-  _id: string,                 // Order ID (e.g., "pending_1234567890_abc123")
-  marketId: string,
-  side: "buy" | "sell",
-  tokenType: "yes" | "no",
-  amount: string,              // BigInt as string (raw units, TOKEN_SCALE=100,000)
-  price: string,               // BigInt as string (raw units, PRICE_SCALE=100,000,000)
-  maker: string,               // Maker address
-  makerPk: string,             // Maker public key
-  signature: string,           // Order signature
-  nonce: string,               // Order nonce
-  expiry: number,              // Expiry timestamp
-  status: "open" | "filled" | "partial" | "cancelled" | "locking",
-  filledAmount: string,        // Amount filled so far
-  createdAt: number,           // Unix timestamp
-  // Covenant-locked order fields (new)
-  lockTxid: string | null,     // Covenant lock transaction ID
-  lockVout: number | null,     // Covenant UTXO output index
-  covenantAddress: string | null, // Covenant contract address
-  covenantType: "buy" | "sell" | null // Type of covenant
-}
-// Indexes: marketId, maker, status, createdAt
-```
-
-**Note:** Orders are persisted to MongoDB and loaded on server restart. Only `open` orders are loaded into the live orderbook.
-
-### Covenant-Locked Orders
-
-Covenant-locked orders ensure trustless execution by locking funds in smart contracts:
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│  BUY ORDER COVENANT (BuyOrder.cash)                                 │
-│  • User locks BCH in covenant                                       │
-│  • Anyone can fill by providing tokens                              │
-│  • Only maker can cancel                                            │
-│  • Supports partial fills                                           │
-└─────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────┐
-│  SELL ORDER COVENANT (SellOrder.cash)                               │
-│  • User locks tokens in covenant                                    │
-│  • Anyone can fill by providing BCH                                 │
-│  • Only maker can cancel                                            │
-│  • Supports partial fills                                           │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-**Status:** ✅ Fully tested on Chipnet - Create, Fill, and Cancel all working.
-
-**Demo script:** `npm run demo:covenant` - Tests the full lifecycle of covenant orders.
-
-### Secondary Trading with Covenants
-
-For activated markets, users can create and fill covenant-locked orders:
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│  SECONDARY TRADING FLOW                                              │
-│                                                                      │
-│  1. Market is activated (has YES/NO token categories)               │
-│  2. User creates limit order → covenant locks BCH or tokens         │
-│  3. Order appears in "Fillable Orders" list                         │
-│  4. Another user can fill the order trustlessly                     │
-│  5. Fill transaction atomically swaps tokens ↔ BCH                  │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-**Components:**
-- `covenantService.ts` - Frontend utilities for covenant creation
-- `OrderFillButton.tsx` - UI component for filling orders
-- `FillableOrdersList.tsx` - List of fillable covenant orders
-- `orderbook/server.ts` - `/markets/:id/fillable` and `/orders/:id/fill` endpoints
-
-**Status:** ✅ Fully tested - 10/10 tests passing
-
-**Test script:** `npm run test:secondary` - Full end-to-end secondary trading test
+| `musd.ts` | MUSD configuration and utilities | ✅ Working |
 
 ---
 
@@ -239,9 +179,21 @@ For activated markets, users can create and fill covenant-locked orders:
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
 | GET | `/` | Health check |
-| POST | `/markets/register` | Register new pending market |
-| POST | `/markets/:id/activate` | Activate market (first trade) |
+| GET | `/markets` | List all binary markets |
+| POST | `/markets` | Register new pending market |
 | GET | `/markets/:id` | Get market details |
+| POST | `/markets/:id/activate` | Activate market with MUSD collateral |
+| POST | `/markets/:id/resolve` | Resolve market (oracle) |
+| POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD |
+
+#### Linked Markets (Multi-Outcome)
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| GET | `/linked-markets` | List all linked market groups |
+| POST | `/linked-markets` | Create linked markets group |
+| GET | `/linked-markets/:id` | Get linked markets details |
+| POST | `/linked-markets/:id/resolve` | Resolve all markets in group |
 
 ### Order Book (port 3003)
 
@@ -254,9 +206,60 @@ For activated markets, users can create and fill covenant-locked orders:
 | GET | `/markets/:id/trades` | Get trade history |
 | GET | `/markets/:id/orderbook/:token` | Get YES/NO order book |
 | GET | `/markets/:id/fillable` | Get fillable covenant orders |
+| GET | `/markets/:id/matches` | Get matchable covenant pairs |
 | POST | `/orders` | Submit signed order |
 | POST | `/orders/:id/fill` | Record covenant fill |
 | POST | `/orders/:id/cancel-covenant` | Record covenant cancel |
+
+---
+
+## Database Schema
+
+**Database:** MongoDB at `mongodb://localhost:27017/bchpredict`
+
+### Markets Collection
+```javascript
+{
+  _id: "market_xxx",
+  question: string,
+  status: "pending" | "active" | "resolved",
+  yesCategory: string | null,
+  noCategory: string | null,
+  contractAddress: string | null,
+  musdCollateral: string | null,  // MUSD locked (bigint as string)
+  outcome: "yes" | "no" | null,   // Resolution outcome
+  lastYesPrice: number | null,
+  lastNoPrice: number | null,
+  linkedGroupId: string | null,   // For linked markets
+  linkedOutcomeIndex: number | null,
+  createdAt: number,
+  activatedAt: number | null,
+  resolvedAt: number | null
+}
+```
+
+### Orders Collection
+```javascript
+{
+  _id: string,
+  marketId: string,
+  side: "buy" | "sell",
+  tokenType: "yes" | "no",
+  amount: string,              // Token amount (bigint as string)
+  price: string,               // MUSD per token (bigint as string)
+  maker: string,
+  makerPk: string,
+  signature: string,
+  nonce: string,
+  expiry: number,
+  status: "open" | "filled" | "partial" | "cancelled",
+  filledAmount: string,
+  lockTxid: string | null,     // Covenant lock TX
+  lockVout: number | null,
+  covenantAddress: string | null,
+  createdAt: number
+}
+```
 
 ---
 
@@ -265,46 +268,30 @@ For activated markets, users can create and fill covenant-locked orders:
 ```
 bch-prediction-market/
 ├── contracts/
-│   ├── ConditionalTokensMVP.cash    # Main smart contract
-│   ├── BuyOrder.cash                # Covenant-locked buy orders (new)
-│   ├── SellOrder.cash               # Covenant-locked sell orders (new)
-│   └── TradeSettlement.cash         # Atomic trade settlement
-├── artifacts/
-│   ├── BuyOrder.json                # Compiled artifacts
-│   └── SellOrder.json
+│   ├── ConditionalTokensMVP.cash    # Binary market contract (MUSD)
+│   ├── BuyOrder.cash                # Buy order covenant (MUSD)
+│   └── SellOrder.cash               # Sell order covenant (MUSD)
+├── artifacts/                       # Compiled contract artifacts
 ├── src/
 │   ├── sdk/
-│   │   ├── MarketFactory.ts         # Market creation/activation
-│   │   ├── OrderCovenant.ts         # Covenant order SDK (new)
+│   │   ├── MarketFactory.ts         # Market lifecycle (MUSD)
+│   │   ├── OrderCovenant.ts         # Covenant orders + atomic swaps
 │   │   └── types.ts                 # TypeScript interfaces
+│   ├── config/
+│   │   └── musd.ts                  # MUSD configuration
 │   ├── coordinator/
-│   │   └── server.ts                # Coordinator API server
+│   │   └── server.ts                # Coordinator API
 │   ├── orderbook/
-│   │   ├── server.ts                # Order book API server
-│   │   ├── OrderBook.ts             # Order book logic
-│   │   └── types.ts                 # Order book types
-│   ├── db/
-│   │   └── index.ts                 # MongoDB database module
-│   ├── wallet/
-│   │   ├── walletconnect.ts         # WalletConnect integration
-│   │   └── useOrderSigning.ts       # Order signing hook
-│   └── services/
-│       ├── orderBookApi.ts          # Frontend API client
-│       ├── coordinatorApi.ts        # Coordinator API client
-│       └── covenantService.ts       # Covenant transaction utilities
-├── components/
-│   ├── TradeForm.tsx                # Order placement UI
-│   ├── OrderBook.tsx                # Order book display
-│   ├── MarketDetail.tsx             # Market detail view
-│   ├── FillableOrdersList.tsx       # List of fillable covenant orders
-│   └── OrderFillButton.tsx          # Button/modal to fill orders
-├── pages/
-│   ├── Playground.tsx               # Main testing UI
-│   └── MarketDetailPage.tsx         # Market detail page
+│   │   ├── server.ts                # Order book API
+│   │   ├── OrderBook.ts             # Matching engine
+│   │   └── settlement.ts            # Trade settlement
+│   └── db/
+│       └── index.ts                 # MongoDB module
 ├── scripts/
-│   ├── start-orderbook.ts           # Start order book server
-│   ├── demo-covenant-orders.ts      # Demo: covenant order lifecycle
-│   ├── test-secondary-trading.ts    # Test secondary trading flow
+│   ├── mint-tmusd.ts                # Mint test MUSD on chipnet
+│   ├── test-musd-binary-market.ts   # Binary market test
+│   ├── test-linked-markets.ts       # Linked markets test
+│   ├── test-musd-orders.ts          # Covenant order tests
 │   └── common.ts                    # Wallet utilities
 └── CURRENT_STATE.md                 # This file
 ```
@@ -313,14 +300,21 @@ bch-prediction-market/
 
 ## Running the System
 
+### Prerequisites
+
+1. **Node.js** v18+
+2. **MongoDB** running locally (`mongodb://localhost:27017`)
+3. **Chipnet BCH** for test wallets (faucet: https://tbch.googol.cash/)
+4. **tMUSD tokens** (run `npm run mint:tmusd` to create)
+
 ### Start Backend Services
 
 ```bash
-# Terminal 1: Order Book Server
-npm run orderbook
-
-# Terminal 2: Coordinator Server
+# Terminal 1: Coordinator Server
 npm run coordinator
+
+# Terminal 2: Order Book Server
+npm run orderbook
 ```
 
 ### Start Frontend
@@ -333,11 +327,17 @@ npm run dev
 ### Run Tests
 
 ```bash
-# Test secondary trading (end-to-end on chipnet)
-npm run test:secondary
+# Test MUSD binary market lifecycle
+npm run test:musd-binary
 
-# Demo covenant order lifecycle
-npm run demo:covenant
+# Test linked markets (multi-outcome)
+npm run test:linked-markets
+
+# Test covenant orders and atomic swaps
+npm run test:musd-orders
+
+# Mint test MUSD tokens
+npm run mint:tmusd
 ```
 
 ### Access
@@ -351,70 +351,48 @@ npm run demo:covenant
 
 | Wallet | Purpose | Address |
 |--------|---------|---------|
-| Coordinator | Market creation, token distribution | `bchtest:qr22waedklejd424gha7m9p7r8gth7e9dqmv53v2dg` |
-| Alice | Testing user | Various |
-| Bob | Testing user | Various |
+| Coordinator | Market ops, escrow | `bchtest:qr22waedklejd424gha7m9p7r8gth7e9dqmv53v2dg` |
+| Alice | Test buyer (YES) | `bchtest:qqftcumd36cyhfwtjp9qnjfuhl0j8wcfruejntd2xt` |
+| Bob | Test buyer (NO) | `bchtest:qqw2eecy8ksd547zcyjajeg3rrqqh7y8usrn0wqaaz` |
+| Oracle | Market resolution | `bchtest:qpz4wh04x689muttv06a35q76yvdz7awjglyqf6ds9` |
 
 **Faucet:** https://tbch.googol.cash/
 
 ---
 
-## Known Issues / TODO
+## Development Status
 
-### Completed
-- [x] Covenant-locked orders (BuyOrder.cash, SellOrder.cash)
-- [x] OrderCovenant SDK for lock/fill/cancel operations
-- [x] Demo script validating covenant functionality on chipnet
-- [x] Secondary trading backend (fillable orders API, fill recording)
-- [x] Frontend UI for fillable orders (FillableOrdersList, OrderFillButton)
-- [x] Covenant service for frontend (covenantService.ts)
+### ✅ Completed
+- [x] MUSD stablecoin integration (all contracts)
+- [x] Binary market lifecycle (create, activate, resolve, redeem)
+- [x] Covenant-locked orders (BuyOrder, SellOrder)
+- [x] Atomic swaps between covenants
+- [x] Price sum validation (1:1 collateral guarantee)
+- [x] Linked binary markets (multi-outcome via linked YES/NO)
+- [x] MongoDB persistence
+- [x] Order book with matching engine
 
-### In Progress
-- [ ] WalletConnect integration for covenant transactions (requires bch_signTransaction)
-- [ ] Market resolution flow
-- [ ] Token redemption flow
+### 🚧 In Progress
+- [ ] Linked markets test script fixes (pending market object issue)
+- [ ] WalletConnect integration for covenant transactions
 
-### Future
-- [ ] Multiple markets support in UI
-- [ ] Trade history display
-- [ ] Price charts with real data
+### 📋 Future
+- [ ] Production MUSD integration (mainnet)
+- [ ] Price charts and trade history UI
+- [ ] Mobile-responsive design
 - [ ] Production deployment
 
 ---
 
-## Recent Changes (December 11-14, 2025)
+## Recent Changes (December 14-16, 2025)
 
-1. **On-the-fly minting architecture** - Replaced pre-minting with dynamic token creation
-2. **MongoDB database integration** - Persistent storage for markets and trades (migrated from SQLite)
-3. **Last traded price display** - Shows prices after order book is empty
-4. **Fixed BCH amount calculations** - Proper USD/BCH conversion for orders
-5. **Order book UI improvements** - Correct token/price display formatting
-6. **Order persistence** - Orders now persist in MongoDB and survive server restarts
-7. **Covenant-locked orders** - BuyOrder.cash and SellOrder.cash contracts for trustless limit orders
-8. **OrderCovenant SDK** - TypeScript SDK for creating, filling, and canceling covenant orders
-9. **Demo script** - `demo-covenant-orders.ts` validates full covenant order lifecycle on chipnet
-10. **Secondary trading backend** - Added `/markets/:id/fillable` and `/orders/:id/fill` endpoints
-11. **Fillable orders UI** - FillableOrdersList and OrderFillButton components for viewing and filling covenant orders
-12. **Covenant service** - Frontend utilities for building covenant transactions (covenantService.ts)
+1. **MUSD Stablecoin Integration** - All contracts now use MUSD instead of BCH
+2. **Price Sum Validation** - Markets only activate when prices sum to 1 MUSD
+3. **Linked Binary Markets** - Multi-outcome events via linked YES/NO markets
+4. **Atomic Swaps** - Trustless covenant-to-covenant trading
+5. **tMUSD Minting** - Script to create test MUSD on chipnet
+6. **Coordinator Escrow** - MUSD held by coordinator during market lifecycle
 
 ---
 
-## Successful Market Activation Example
-
-```
-Market ID: market_mj3f8rwh_k03vt0
-Question: "Is Tobias gay?"
-
-Matching Orders:
-- YES: 1 share @ $0.90 = 180,000 sats
-- NO:  1 share @ $0.10 = 20,000 sats
-
-Activation TX: 75e03f5c0cbfde10c2ef5a877e4491c4850a63bd703afbe6dcf0753b01e6e6b2
-Contract: bchtest:p0dxt35kc239z2ak83vxc60682udnya7lr9q0dhvg009rnc95dzz5lgfrs0dx
-YES Category: d5c12a11434f0a08baf2fd7c5e12abde1a31b44bd9e0516dabe7fb166c6e7e8b
-NO Category: c8b04cbbaa39998db8089195b0cee97deedc8fb53c6525c5e2e5bc212f9b67c5
-```
-
----
-
-*Report generated: December 14, 2025*
+*Report generated: December 16, 2025*
