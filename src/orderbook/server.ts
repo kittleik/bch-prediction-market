@@ -794,22 +794,35 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     
     if (matchResult) {
       console.log(`[OrderBook] 🎯 Found complementary match!`);
-      console.log(`[OrderBook]   YES side: ${matchResult.yesOrders.length} order(s) totaling ${matchResult.totalYesAmount} raw units @ $${Number(matchResult.yesPrice) / 100_000_000}`);
-      console.log(`[OrderBook]   NO side:  ${matchResult.noOrders.length} order(s) totaling ${matchResult.totalNoAmount} raw units @ $${Number(matchResult.noPrice) / 100_000_000}`);
+      console.log(`[OrderBook]   YES side: ${matchResult.yesOrders.length} order(s) totaling ${matchResult.totalYesAmount} raw units`);
+      console.log(`[OrderBook]     Limit price: $${Number(matchResult.yesPrice) / 100_000_000}`);
+      console.log(`[OrderBook]     Execution price: $${Number(matchResult.effectiveYesPrice) / 100_000_000}`);
+      console.log(`[OrderBook]   NO side:  ${matchResult.noOrders.length} order(s) totaling ${matchResult.totalNoAmount} raw units`);
+      console.log(`[OrderBook]     Limit price: $${Number(matchResult.noPrice) / 100_000_000}`);
+      console.log(`[OrderBook]     Execution price: $${Number(matchResult.effectiveNoPrice) / 100_000_000}`);
       console.log(`[OrderBook]   Match amount: ${matchResult.matchAmount} raw units (${Number(matchResult.matchAmount) / 100000} shares)`);
-      console.log(`[OrderBook]   Sum: $${Number(matchResult.yesPrice + matchResult.noPrice) / 100_000_000} ✓`);
+      console.log(`[OrderBook]   Original sum: $${Number(matchResult.yesPrice + matchResult.noPrice) / 100_000_000}`);
+      console.log(`[OrderBook]   Execution sum: $${Number(matchResult.effectiveYesPrice + matchResult.effectiveNoPrice) / 100_000_000} ✓`);
+      
+      if (matchResult.priceImprovement) {
+        const improvementUsd = Number(matchResult.priceImprovement.amount) / 100_000_000;
+        console.log(`[OrderBook] 💰 Price improvement: ${matchResult.priceImprovement.side.toUpperCase()} side saves $${improvementUsd.toFixed(4)} per share!`);
+      }
+      
       console.log(`[OrderBook] Triggering activation...`);
       
-      // Create aggregated orders for activation (with the match amount)
+      // Create aggregated orders for activation (with the match amount and EFFECTIVE prices)
       const aggregatedYesOrder: BookOrder = {
         ...matchResult.yesOrders[0],
         id: `agg_yes_${Date.now()}`,
         amount: matchResult.matchAmount,
+        price: matchResult.effectiveYesPrice, // Use effective price for collateral calculation
       };
       const aggregatedNoOrder: BookOrder = {
         ...matchResult.noOrders[0],
         id: `agg_no_${Date.now()}`,
         amount: matchResult.matchAmount,
+        price: matchResult.effectiveNoPrice, // Use effective price for collateral calculation
       };
       
       // Trigger activation via coordinator
@@ -1743,11 +1756,17 @@ async function validateOrderSignature(order: Order): Promise<boolean> {
 interface ComplementaryMatchResult {
   yesOrders: BookOrder[];
   noOrders: BookOrder[];
-  yesPrice: bigint;
-  noPrice: bigint;
+  yesPrice: bigint;           // Original YES limit price
+  noPrice: bigint;            // Original NO limit price
+  effectiveYesPrice: bigint;  // Execution price for YES (after price improvement)
+  effectiveNoPrice: bigint;   // Execution price for NO (after price improvement)
   totalYesAmount: bigint;
   totalNoAmount: bigint;
-  matchAmount: bigint; // The actual amount that can be matched (min of both sides)
+  matchAmount: bigint;        // The actual amount that can be matched (min of both sides)
+  priceImprovement: {
+    side: 'yes' | 'no';       // Which side gets price improvement
+    amount: bigint;           // How much improvement per token
+  } | null;
 }
 
 interface ResidualOrder {
@@ -1758,8 +1777,17 @@ interface ResidualOrder {
 }
 
 /**
- * Find complementary YES and NO buy orders where prices sum to $1.00
+ * Find complementary YES and NO buy orders where prices sum to >= $1.00
  * Supports partial fills (different amounts) and multi-order aggregation
+ * 
+ * Price Improvement Logic (FIFO):
+ * - When prices sum to MORE than $1.00, there's surplus value
+ * - The side that placed their order FIRST gets their exact limit price
+ * - The side that placed later gets price improvement (pays less)
+ * 
+ * Example: YES @ $0.65 (first) + NO @ $0.40 (second) = $1.05
+ * → YES executes at $0.65 (their limit)
+ * → NO executes at $0.35 (gets $0.05 improvement!)
  * 
  * Returns the best match (highest total liquidity) if multiple price pairs exist
  */
@@ -1768,57 +1796,112 @@ function findComplementaryMatch(
   noBuys: BookOrder[],
   priceScale: bigint,
 ): ComplementaryMatchResult | null {
-  // Group orders by price
-  const yesByPrice = new Map<bigint, BookOrder[]>();
-  const noByPrice = new Map<bigint, BookOrder[]>();
+  // Group orders by price, tracking earliest order time per price level
+  const yesByPrice = new Map<bigint, { orders: BookOrder[]; earliestTime: number }>();
+  const noByPrice = new Map<bigint, { orders: BookOrder[]; earliestTime: number }>();
   
   for (const order of yesBuys) {
-    const orders = yesByPrice.get(order.price) || [];
-    orders.push(order);
-    yesByPrice.set(order.price, orders);
+    const existing = yesByPrice.get(order.price);
+    const orderTime = order.createdAt?.getTime() || Date.now();
+    if (existing) {
+      existing.orders.push(order);
+      existing.earliestTime = Math.min(existing.earliestTime, orderTime);
+    } else {
+      yesByPrice.set(order.price, { orders: [order], earliestTime: orderTime });
+    }
   }
   
   for (const order of noBuys) {
-    const orders = noByPrice.get(order.price) || [];
-    orders.push(order);
-    noByPrice.set(order.price, orders);
+    const existing = noByPrice.get(order.price);
+    const orderTime = order.createdAt?.getTime() || Date.now();
+    if (existing) {
+      existing.orders.push(order);
+      existing.earliestTime = Math.min(existing.earliestTime, orderTime);
+    } else {
+      noByPrice.set(order.price, { orders: [order], earliestTime: orderTime });
+    }
   }
   
   let bestMatch: ComplementaryMatchResult | null = null;
   let bestMatchAmount = 0n;
   
-  // Find price pairs that sum to $1.00
-  for (const [yesPrice, yesOrders] of yesByPrice) {
-    const complementaryNoPrice = priceScale - yesPrice;
-    
-    // Skip if complementary price is invalid (negative or zero)
-    if (complementaryNoPrice <= 0n || complementaryNoPrice >= priceScale) {
+  // Find price pairs where sum >= $1.00 (allowing price improvement)
+  for (const [yesPrice, yesData] of yesByPrice) {
+    // Skip invalid YES prices
+    if (yesPrice <= 0n || yesPrice >= priceScale) {
       continue;
     }
     
-    const noOrders = noByPrice.get(complementaryNoPrice);
-    if (!noOrders || noOrders.length === 0) {
-      continue;
-    }
-    
-    // Calculate total amounts at this price level
-    const totalYesAmount = yesOrders.reduce((sum, o) => sum + (o.amount - (o.filledAmount || 0n)), 0n);
-    const totalNoAmount = noOrders.reduce((sum, o) => sum + (o.amount - (o.filledAmount || 0n)), 0n);
-    
-    // Match amount is the minimum of both sides
-    const matchAmount = totalYesAmount < totalNoAmount ? totalYesAmount : totalNoAmount;
-    
-    if (matchAmount > 0n && matchAmount > bestMatchAmount) {
-      bestMatch = {
-        yesOrders,
-        noOrders,
-        yesPrice,
-        noPrice: complementaryNoPrice,
-        totalYesAmount,
-        totalNoAmount,
-        matchAmount,
-      };
-      bestMatchAmount = matchAmount;
+    // Find all NO prices that can match (where yesPrice + noPrice >= priceScale)
+    for (const [noPrice, noData] of noByPrice) {
+      // Skip invalid NO prices
+      if (noPrice <= 0n || noPrice >= priceScale) {
+        continue;
+      }
+      
+      const priceSum = yesPrice + noPrice;
+      
+      // Must sum to at least $1.00 to be a valid match
+      if (priceSum < priceScale) {
+        continue;
+      }
+      
+      // Calculate total amounts at these price levels
+      const totalYesAmount = yesData.orders.reduce(
+        (sum, o) => sum + (o.amount - (o.filledAmount || 0n)), 0n
+      );
+      const totalNoAmount = noData.orders.reduce(
+        (sum, o) => sum + (o.amount - (o.filledAmount || 0n)), 0n
+      );
+      
+      // Match amount is the minimum of both sides
+      const matchAmount = totalYesAmount < totalNoAmount ? totalYesAmount : totalNoAmount;
+      
+      if (matchAmount <= 0n) {
+        continue;
+      }
+      
+      // Calculate price improvement using FIFO
+      const surplus = priceSum - priceScale;
+      let effectiveYesPrice: bigint;
+      let effectiveNoPrice: bigint;
+      let priceImprovement: { side: 'yes' | 'no'; amount: bigint } | null = null;
+      
+      if (surplus > 0n) {
+        // There's surplus - give improvement to the LATER side (FIFO)
+        if (yesData.earliestTime <= noData.earliestTime) {
+          // YES was first, NO gets improvement
+          effectiveYesPrice = yesPrice;
+          effectiveNoPrice = priceScale - yesPrice; // Adjusted down
+          priceImprovement = { side: 'no', amount: surplus };
+        } else {
+          // NO was first, YES gets improvement
+          effectiveNoPrice = noPrice;
+          effectiveYesPrice = priceScale - noPrice; // Adjusted down
+          priceImprovement = { side: 'yes', amount: surplus };
+        }
+      } else {
+        // Exact match - no improvement
+        effectiveYesPrice = yesPrice;
+        effectiveNoPrice = noPrice;
+      }
+      
+      // Prefer matches with higher liquidity
+      if (matchAmount > bestMatchAmount) {
+        bestMatch = {
+          yesOrders: yesData.orders,
+          noOrders: noData.orders,
+          yesPrice,
+          noPrice,
+          effectiveYesPrice,
+          effectiveNoPrice,
+          totalYesAmount,
+          totalNoAmount,
+          matchAmount,
+          priceImprovement,
+        };
+        bestMatchAmount = matchAmount;
+      }
     }
   }
   

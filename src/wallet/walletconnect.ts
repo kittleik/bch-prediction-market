@@ -282,9 +282,18 @@ export function getAddressesFromSession(session?: any): WcAddress[] {
     return [];
   }
 
-  // Accounts format: "bch:chipnet:qz..." - extract all addresses
+  // Accounts format: "bch:chipnet:qz..." or "bch:mainnet:qz..."
+  // We need to convert to proper CashAddress format: "bchtest:qz..." or "bitcoincash:qz..."
   return namespace.accounts.map((account: string) => {
-    const address = account.split(':').slice(2).join(':');
+    const parts = account.split(':');
+    // parts[0] = "bch", parts[1] = network, parts[2...] = address parts
+    const network = parts[1];
+    const addressPart = parts.slice(2).join(':');
+    
+    // Map network to CashAddress prefix
+    const prefix = network === 'mainnet' ? 'bitcoincash' : 'bchtest';
+    const address = `${prefix}:${addressPart}`;
+    
     return { address };
   });
 }

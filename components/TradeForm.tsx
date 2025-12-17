@@ -641,7 +641,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
         </div>
 
         {/* Outcome Selector (YES/NO) */}
-        <div className="flex gap-3 mb-6">
+        <div className="flex gap-3 mb-4">
           <button
             onClick={() => setOutcome(OutcomeType.YES)}
             className={`flex-1 flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${
@@ -654,8 +654,12 @@ const TradeForm: React.FC<TradeFormProps> = ({
             <span className={`text-sm ${outcome === OutcomeType.YES ? 'text-market-yes' : ''}`}>
               {/* Buy: show ask price, Sell: show bid price. Fallback to last traded price */}
               {mode === 'buy' 
-                ? (yesBestAsk !== null ? `$${yesBestAsk.toFixed(2)}` : (lastYesPrice !== null ? `$${lastYesPrice.toFixed(2)}` : '—'))
-                : (yesBestBid !== null ? `$${yesBestBid.toFixed(2)}` : (lastYesPrice !== null ? `$${lastYesPrice.toFixed(2)}` : '—'))}
+                ? (yesBestAsk !== null 
+                    ? `Ask $${yesBestAsk.toFixed(2)}` 
+                    : (lastYesPrice !== null ? `Last $${lastYesPrice.toFixed(2)}` : '—'))
+                : (yesBestBid !== null 
+                    ? `Bid $${yesBestBid.toFixed(2)}` 
+                    : (lastYesPrice !== null ? `Last $${lastYesPrice.toFixed(2)}` : '—'))}
             </span>
           </button>
 
@@ -670,11 +674,49 @@ const TradeForm: React.FC<TradeFormProps> = ({
             <span className="text-lg font-bold">NO</span>
             <span className={`text-sm ${outcome === OutcomeType.NO ? 'text-market-no' : ''}`}>
               {mode === 'buy'
-                ? (noBestAsk !== null ? `$${noBestAsk.toFixed(2)}` : (lastNoPrice !== null ? `$${lastNoPrice.toFixed(2)}` : '—'))
-                : (noBestBid !== null ? `$${noBestBid.toFixed(2)}` : (lastNoPrice !== null ? `$${lastNoPrice.toFixed(2)}` : '—'))}
+                ? (noBestAsk !== null 
+                    ? `Ask $${noBestAsk.toFixed(2)}` 
+                    : (lastNoPrice !== null ? `Last $${lastNoPrice.toFixed(2)}` : '—'))
+                : (noBestBid !== null 
+                    ? `Bid $${noBestBid.toFixed(2)}` 
+                    : (lastNoPrice !== null ? `Last $${lastNoPrice.toFixed(2)}` : '—'))}
             </span>
           </button>
         </div>
+        
+        {/* Liquidity Warning */}
+        {(() => {
+          const yesHasLiquidity = mode === 'buy' ? yesBestAsk !== null : yesBestBid !== null;
+          const noHasLiquidity = mode === 'buy' ? noBestAsk !== null : noBestBid !== null;
+          const selectedHasLiquidity = outcome === OutcomeType.YES ? yesHasLiquidity : noHasLiquidity;
+          
+          if (!selectedHasLiquidity && (lastYesPrice !== null || lastNoPrice !== null)) {
+            return (
+              <div className="mb-4 px-3 py-2 bg-amber-500/10 border border-amber-500/30 rounded-lg">
+                <div className="flex items-start gap-2">
+                  <Info size={14} className="text-amber-400 mt-0.5 flex-shrink-0" />
+                  <div className="text-xs text-amber-300">
+                    <p className="font-medium">Low liquidity</p>
+                    <p className="text-amber-400/80 mt-1">
+                      Price shown is from last trade. There are no {mode === 'buy' ? 'sellers' : 'buyers'} in the orderbook.{' '}
+                      {orderType === 'market' && (
+                        <button 
+                          type="button" 
+                          onClick={() => setOrderType('limit')} 
+                          className="underline hover:text-white"
+                        >
+                          Use a limit order
+                        </button>
+                      )}
+                      {orderType === 'market' ? ' to set your price.' : ''}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+          return null;
+        })()}
 
         {/* Input Fields - differ based on order type */}
         {orderType === 'market' ? (
@@ -862,21 +904,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
           </div>
         )}
 
-        {/* No Liquidity Warning for Market Orders */}
-        {orderType === 'market' && !canPlaceMarketOrder && (
-          <div className="mb-3 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg">
-            <div className="flex items-start gap-2">
-              <Info size={14} className="text-amber-400 mt-0.5 flex-shrink-0" />
-              <div className="text-xs text-amber-300">
-                <p className="font-medium">No liquidity available</p>
-                <p className="text-amber-400/80 mt-1">
-                  There are no {mode === 'buy' ? 'sellers' : 'buyers'} in the order book. 
-                  Use a <button type="button" onClick={() => setOrderType('limit')} className="underline hover:text-white">limit order</button> to set your price.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
+{/* Removed: Liquidity warning moved to outcome selector area */}
 
         {/* Limit Order Info - Different for pending vs activated markets */}
         {orderType === 'limit' && (

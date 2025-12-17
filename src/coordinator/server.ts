@@ -406,22 +406,33 @@ app.post('/markets/:id/activate', async (c) => {
     let yesRecipientTokenAddr: string;
     let noRecipientTokenAddr: string;
     
+    // Helper to ensure address has proper prefix
+    const ensurePrefix = (addr: string): string => {
+      if (!addr.includes(':')) {
+        // Address missing prefix - add bchtest: for chipnet
+        return `bchtest:${addr}`;
+      }
+      return addr;
+    };
+    
     try {
-      yesRecipientTokenAddr = toTokenAddress(yesOrder.tokenAddress);
+      const yesAddrWithPrefix = ensurePrefix(yesOrder.tokenAddress);
+      yesRecipientTokenAddr = toTokenAddress(yesAddrWithPrefix);
       console.log(`[Coordinator] Converted YES recipient: ${yesOrder.tokenAddress} → ${yesRecipientTokenAddr}`);
     } catch (e) {
-      // Already a token address or conversion failed, use as-is
-      yesRecipientTokenAddr = yesOrder.tokenAddress;
-      console.log(`[Coordinator] Using YES address as-is: ${yesRecipientTokenAddr}`);
+      // Already a token address or conversion failed, try with prefix
+      yesRecipientTokenAddr = ensurePrefix(yesOrder.tokenAddress);
+      console.log(`[Coordinator] Using YES address with prefix: ${yesRecipientTokenAddr}`);
     }
     
     try {
-      noRecipientTokenAddr = toTokenAddress(noOrder.tokenAddress);
+      const noAddrWithPrefix = ensurePrefix(noOrder.tokenAddress);
+      noRecipientTokenAddr = toTokenAddress(noAddrWithPrefix);
       console.log(`[Coordinator] Converted NO recipient: ${noOrder.tokenAddress} → ${noRecipientTokenAddr}`);
     } catch (e) {
-      // Already a token address or conversion failed, use as-is
-      noRecipientTokenAddr = noOrder.tokenAddress;
-      console.log(`[Coordinator] Using NO address as-is: ${noRecipientTokenAddr}`);
+      // Already a token address or conversion failed, try with prefix
+      noRecipientTokenAddr = ensurePrefix(noOrder.tokenAddress);
+      console.log(`[Coordinator] Using NO address with prefix: ${noRecipientTokenAddr}`);
     }
     
     // Demo architecture: Coordinator funds the transaction using alice/bob wallets

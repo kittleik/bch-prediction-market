@@ -373,6 +373,9 @@ npm run mint:tmusd
 - [x] Order book with matching engine
 - [x] Partial fills for market activation (different amounts supported)
 - [x] Multi-order aggregation at same price level
+- [x] Price improvement for overlapping orders (FIFO priority)
+- [x] Automatic order migration post-activation
+- [x] WalletConnect address prefix handling
 - [x] Automatic order migration to active market post-activation
 
 ### 🚧 In Progress
@@ -387,7 +390,7 @@ npm run mint:tmusd
 
 ---
 
-## Recent Changes (December 14-16, 2025)
+## Recent Changes (December 14-17, 2025)
 
 1. **MUSD Stablecoin Integration** - All contracts now use MUSD instead of BCH
 2. **Price Sum Validation** - Markets only activate when prices sum to 1 MUSD
@@ -399,7 +402,13 @@ npm run mint:tmusd
    - Orders no longer require exact amount matching for activation
    - Multiple orders at same price level are aggregated
    - Remaining orders automatically migrate to active market orderbook
+8. **Price Improvement (FIFO)** - Orders matching when `yesPrice + noPrice >= $1.00`
+   - First-in order gets their exact limit price
+   - Later order gets price improvement (pays less)
+   - Example: YES @ $0.65 + NO @ $0.40 → YES executes at $0.65, NO at $0.35
+9. **WalletConnect Address Fix** - Proper `bchtest:` prefix handling for chipnet
+10. **UI Liquidity Warnings** - Shows price source (Ask/Bid/Last) with low liquidity alerts
 
 ---
 
-*Report generated: December 16, 2025*
+*Report generated: December 17, 2025*

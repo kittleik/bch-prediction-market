@@ -235,16 +235,33 @@ Orders are matched using **price-time priority**:
 
 ### Pending Markets (Initial Activation)
 
-For markets awaiting their first trade (activation), complementary orders must have prices that sum to $1.00:
+For markets awaiting their first trade (activation), complementary orders must have prices that sum to **at least** $1.00:
 
 **Matching Rules:**
-1. **Prices Sum to $1.00**: `yesPrice + noPrice = 100,000,000` (PRICE_SCALE)
-2. **Partial Fills Supported**: Orders don't need equal amounts - matches use the minimum available
-3. **Multi-Order Aggregation**: Multiple orders at the same price level are combined
+1. **Prices Sum to ≥ $1.00**: `yesPrice + noPrice >= 100,000,000` (PRICE_SCALE)
+2. **Price Improvement (FIFO)**: When sum > $1.00, first-in order keeps their price, later order gets improvement
+3. **Partial Fills Supported**: Orders don't need equal amounts - matches use the minimum available
+4. **Multi-Order Aggregation**: Multiple orders at the same price level are combined
 
 ```
-✅ Match: YES @ $0.65 + NO @ $0.35 = $1.00 per share
-❌ No Match: YES @ $0.60 + NO @ $0.60 = $1.20 (rejected)
+✅ Match: YES @ $0.65 + NO @ $0.35 = $1.00 (exact)
+✅ Match: YES @ $0.65 + NO @ $0.40 = $1.05 (with price improvement!)
+❌ No Match: YES @ $0.55 + NO @ $0.40 = $0.95 (under $1.00)
+```
+
+**Price Improvement Example (FIFO):**
+```
+Orders (in time order):
+  T1: YES buy: 100 shares @ $0.65 (first)
+  T2: NO buy:  100 shares @ $0.40 (second)
+
+Sum: $0.65 + $0.40 = $1.05 (surplus of $0.05)
+
+Execution (FIFO - first order keeps their price):
+  → YES executes at $0.65 (their limit price)
+  → NO executes at $0.35 (gets $0.05 price improvement!)
+  
+Result: Both pay total of $1.00 per share (1:1 collateral maintained)
 ```
 
 **Partial Fill Example:**
