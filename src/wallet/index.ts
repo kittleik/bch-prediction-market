@@ -66,4 +66,8 @@ export {
   type CovenantLockParams,
   type CovenantLockResult,
   type CovenantLockingState,
+  type ActiveOrderLockParams,
+  type BuyOrderLockResult,
+  type SellOrderLockResult,
+  type AnyLockResult,
 } from './useCovenantLocking';
