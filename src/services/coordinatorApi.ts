@@ -84,6 +84,13 @@ export interface MarketSupply {
   noCategoryTxid: string;
 }
 
+export interface CoordinatorConfig {
+  /** Coordinator's public key hash (hex string, 40 chars) */
+  coordinatorPkh: string;
+  /** MUSD token category (txid format, 64 chars) */
+  musdCategory: string;
+}
+
 /**
  * Check if coordinator API is running
  */
@@ -210,4 +217,19 @@ export async function resolveMarket(
   }
   
   return data;
+}
+
+/**
+ * Get coordinator configuration
+ * Returns the coordinator's public key hash (for MintingOrder covenants)
+ * and the MUSD token category
+ */
+export async function getCoordinatorConfig(): Promise<CoordinatorConfig> {
+  const response = await fetch(`${COORDINATOR_URL}/config`);
+  
+  if (!response.ok) {
+    throw new Error(`Failed to get coordinator config: ${response.status}`);
+  }
+  
+  return response.json();
 }

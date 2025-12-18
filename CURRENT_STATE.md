@@ -383,7 +383,7 @@ npm run mint:tmusd
 - [x] MintingOrder cancel flow (users can reclaim MUSD)
 
 ### 🚧 In Progress
-- [ ] Frontend integration for covenant locking (TradeForm)
+- [ ] Frontend covenant locking (WalletConnect transaction signing with Cashonize)
 - [ ] Linked markets test script fixes (pending market object issue)
 
 ### 📋 Future
@@ -418,6 +418,17 @@ npm run mint:tmusd
     - Users can cancel and reclaim MUSD at any time
     - Coordinator fills covenants atomically during market activation
     - Test scripts: `test-minting-order.ts`, `test-minting-order-match.ts`, `test-minting-order-cancel.ts`
+12. **Frontend Covenant Integration** - Building blocks for WalletConnect covenant signing:
+    - `frontendMintingOrderService.ts` - Builds unsigned transactions for wallet signing
+    - `useCovenantLocking.ts` - React hook for covenant locking UI state
+    - WalletConnect transaction format updated for Cashonize compatibility (stringified Uint8Array)
+    - Public key recovery from signatures when wallet doesn't provide it
+13. **Dynamic Price Source Labels** - Limit order form shows price origin:
+    - "Ask: $X.XX" when using best ask from orderbook
+    - "Bid: $X.XX" when using best bid from orderbook
+    - "Last: $X.XX" when using last trade price (orderbook empty)
+    - "Est: $X.XX" when using initial market probability (no trades)
+14. **Fresh Market Warning** - New info banner for pending markets with no activity
 
 ---
 

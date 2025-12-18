@@ -60,3 +60,10 @@ export {
   type Utxo,
 } from './electrum';
 
+export {
+  useCovenantLocking,
+  LOCK_STEP_LABELS,
+  type CovenantLockParams,
+  type CovenantLockResult,
+  type CovenantLockingState,
+} from './useCovenantLocking';

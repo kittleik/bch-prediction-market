@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Button from './Button';
 import { Market, OutcomeType } from '../types';
-import { Info, Wallet, ChevronDown, Check, Loader2, AlertCircle, Lock, Unlock } from 'lucide-react';
-import { useWallet, useOrderSigning } from '../src/wallet';
+import { Info, Wallet, ChevronDown, Check, Loader2, AlertCircle, Lock, Unlock, ExternalLink } from 'lucide-react';
+import { useWallet, useOrderSigning, useCovenantLocking, LOCK_STEP_LABELS, type CovenantLockResult } from '../src/wallet';
 import { OrderSide, OrderTokenType, OrderType } from '../src/sdk/types';
 import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook, getMarketPrice } from '../src/services/orderBookApi';
 import { 
@@ -40,8 +40,21 @@ const TradeForm: React.FC<TradeFormProps> = ({
   noTokenCategory,
 }) => {
   // Wallet state
-  const { isConnected, connect, isConnecting, address, balance } = useWallet();
+  const { isConnected, connect, isConnecting, address, balance, musdBalance, isLoadingMusdBalance, refreshMusdBalance } = useWallet();
   const { createAndSignOrder, isSigningOrder, signingError } = useOrderSigning();
+  
+  // Covenant locking for pending markets
+  const { 
+    isLocking, 
+    lockStep, 
+    lockError, 
+    lockResult, 
+    lockMusd, 
+    resetLockState,
+    formatMusd,
+    getMusdRequired,
+    hasSufficientMusd,
+  } = useCovenantLocking();
   
   // Order book server state
   const [orderBookOnline, setOrderBookOnline] = useState<boolean | null>(null);
@@ -145,10 +158,17 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const [covenantInfo, setCovenantInfo] = useState<CovenantInfo | null>(null);
   const [isCreatingCovenant, setIsCreatingCovenant] = useState(false);
   
+  // Pending market covenant lock result (for order submission)
+  const [pendingLockResult, setPendingLockResult] = useState<CovenantLockResult | null>(null);
+  
   // Check if market is activated (has token categories)
   const isActivatedMarket = !!(yesTokenCategory && noTokenCategory);
   
-  // For activated markets, limit orders require covenant locking
+  // Pending markets require MintingOrder covenant for limit orders
+  const isPendingMarket = !isActivatedMarket;
+  const requiresPendingCovenant = isPendingMarket && orderType === 'limit' && mode === 'buy';
+  
+  // For activated markets, limit orders require BuyOrder/SellOrder covenant locking
   const requiresCovenant = isActivatedMarket && orderType === 'limit';
 
   // Use live order book price if available, fallback to last traded price, then market.prob
@@ -156,6 +176,39 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const currentPrice = outcome === OutcomeType.YES 
     ? (mode === 'buy' ? (yesBestAsk ?? lastYesPrice ?? market.probYes) : (yesBestBid ?? lastYesPrice ?? market.probYes))
     : (mode === 'buy' ? (noBestAsk ?? lastNoPrice ?? market.probNo) : (noBestBid ?? lastNoPrice ?? market.probNo));
+  
+  // Determine the source of the current price for display
+  const getPriceSource = (): 'ask' | 'bid' | 'last' | 'est' => {
+    if (outcome === OutcomeType.YES) {
+      if (mode === 'buy') {
+        if (yesBestAsk !== null) return 'ask';
+        if (lastYesPrice !== null) return 'last';
+        return 'est';
+      } else {
+        if (yesBestBid !== null) return 'bid';
+        if (lastYesPrice !== null) return 'last';
+        return 'est';
+      }
+    } else {
+      if (mode === 'buy') {
+        if (noBestAsk !== null) return 'ask';
+        if (lastNoPrice !== null) return 'last';
+        return 'est';
+      } else {
+        if (noBestBid !== null) return 'bid';
+        if (lastNoPrice !== null) return 'last';
+        return 'est';
+      }
+    }
+  };
+  
+  const priceSource = getPriceSource();
+  const priceSourceLabel = {
+    ask: 'Ask',
+    bid: 'Bid', 
+    last: 'Last',
+    est: 'Est',
+  }[priceSource];
   
   // TOKEN_SCALE: 100,000 raw units = 1 share
   const TOKEN_SCALE = 100000;
@@ -371,7 +424,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
       });
 
       // Build request payload
-      const orderPayload = {
+      const orderPayload: any = {
         marketId: effectiveMarketId,
         side: signedOrder.side,
         tokenType: signedOrder.tokenType,
@@ -384,6 +437,18 @@ const TradeForm: React.FC<TradeFormProps> = ({
         signature: signedOrder.signature,
       };
       
+      // Add covenant info for pending market orders
+      if (pendingLockResult && requiresPendingCovenant) {
+        orderPayload.lockTxid = pendingLockResult.lockTxid;
+        orderPayload.lockVout = pendingLockResult.lockVout;
+        orderPayload.covenantAddress = pendingLockResult.covenantAddress;
+        console.log('[TradeForm] Adding covenant proof to order:', {
+          lockTxid: pendingLockResult.lockTxid,
+          lockVout: pendingLockResult.lockVout,
+          covenantAddress: pendingLockResult.covenantAddress,
+        });
+      }
+      
       console.log('[TradeForm] Signed order:', signedOrder);
       console.log('[TradeForm] Submitting order payload:', JSON.stringify(orderPayload, null, 2));
       
@@ -395,6 +460,8 @@ const TradeForm: React.FC<TradeFormProps> = ({
       setAmount('');
       setLimitPrice('');
       setShares('');
+      setPendingLockResult(null);
+      resetLockState();
       console.log('[TradeForm] Order submitted:', result.orderId);
       
       if (result.matches && result.matches.length > 0) {
@@ -407,9 +474,73 @@ const TradeForm: React.FC<TradeFormProps> = ({
       setIsSubmitting(false);
     }
   };
+  
+  // Handle canceling a covenant lock (reclaim MUSD)
+  const handleCancelCovenant = async () => {
+    if (!pendingLockResult) {
+      return;
+    }
+    
+    // For now, just clear the lock result and reset state
+    // The actual cancel transaction would be handled by the useCovenantLocking hook
+    // but that requires the covenant unlock functionality which is complex
+    // Users can use a dedicated "My Orders" page to cancel covenant-locked orders
+    setPendingLockResult(null);
+    resetLockState();
+    setSubmitError('To reclaim MUSD from the covenant, use the blockchain explorer or wait for the order to be cancelled.');
+  };
+  
+  // Handle covenant locking for pending markets
+  const handleLockCovenant = async () => {
+    if (!isConnected || !address) {
+      setSubmitError('Please connect your wallet first');
+      return;
+    }
+    
+    // Get public key from the signed message (we need to sign something to get the pubkey)
+    // For now, we'll use the wallet signing flow
+    try {
+      // Calculate values
+      const tokenAmount = BigInt(Math.floor(parseFloat(shares) * 100000)); // TOKEN_SCALE
+      const priceValue = BigInt(Math.floor(parseFloat(limitPrice) * 100000000)); // PRICE_SCALE
+      
+      // First, sign a message to get the public key
+      // The createAndSignOrder function returns the pubkey, but we need it before signing
+      // For now, we'll do a preliminary sign to get the pubkey
+      const signedOrder = await createAndSignOrder({
+        marketId: effectiveMarketId,
+        tokenCategory: market.tokenCategory || market.id,
+        tokenType: outcome === OutcomeType.YES ? OrderTokenType.YES : OrderTokenType.NO,
+        side: OrderSide.Buy,
+        amount: tokenAmount,
+        price: priceValue,
+        orderType: OrderType.Limit,
+      });
+      
+      if (!signedOrder.makerPk) {
+        throw new Error('Could not get public key from wallet');
+      }
+      
+      // Now lock the MUSD
+      console.log('[TradeForm] Locking MUSD in covenant...');
+      const result = await lockMusd({
+        tokenAmount,
+        pricePerToken: priceValue,
+        makerPublicKey: signedOrder.makerPk,
+      });
+      
+      if (result) {
+        setPendingLockResult(result);
+        console.log('[TradeForm] MUSD locked successfully:', result);
+      }
+    } catch (error: any) {
+      console.error('[TradeForm] Covenant locking failed:', error);
+      setSubmitError(error.message || 'Failed to lock MUSD');
+    }
+  };
 
   // Determine button state and text
-  const isLoading = isSigningOrder || isSubmitting || isConnecting;
+  const isLoading = isSigningOrder || isSubmitting || isConnecting || isLocking;
   const getButtonContent = () => {
     if (isConnecting) {
       return (
@@ -689,8 +820,42 @@ const TradeForm: React.FC<TradeFormProps> = ({
           const yesHasLiquidity = mode === 'buy' ? yesBestAsk !== null : yesBestBid !== null;
           const noHasLiquidity = mode === 'buy' ? noBestAsk !== null : noBestBid !== null;
           const selectedHasLiquidity = outcome === OutcomeType.YES ? yesHasLiquidity : noHasLiquidity;
+          const hasAnyLastPrice = lastYesPrice !== null || lastNoPrice !== null;
+          const isFreshPendingMarket = isPendingMarket && !yesHasLiquidity && !noHasLiquidity && !hasAnyLastPrice;
           
-          if (!selectedHasLiquidity && (lastYesPrice !== null || lastNoPrice !== null)) {
+          // Fresh pending market - no trades yet
+          if (isFreshPendingMarket) {
+            return (
+              <div className="mb-4 px-3 py-2.5 bg-blue-500/10 border border-blue-500/30 rounded-lg">
+                <div className="flex items-start gap-2">
+                  <Info size={14} className="text-blue-400 mt-0.5 flex-shrink-0" />
+                  <div className="text-xs text-blue-300">
+                    <p className="font-medium">New Market — No Price Yet</p>
+                    <p className="text-blue-400/80 mt-1">
+                      This market hasn't had any trades yet. There's no reference price available.{' '}
+                      {orderType === 'market' ? (
+                        <>
+                          <button 
+                            type="button" 
+                            onClick={() => setOrderType('limit')} 
+                            className="underline hover:text-white font-medium"
+                          >
+                            Place a limit order
+                          </button>
+                          {' '}to set your own price and be an early participant.
+                        </>
+                      ) : (
+                        'Set your price with a limit order to be an early participant.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+          
+          // Has last price but no current liquidity
+          if (!selectedHasLiquidity && hasAnyLastPrice) {
             return (
               <div className="mb-4 px-3 py-2 bg-amber-500/10 border border-amber-500/30 rounded-lg">
                 <div className="flex items-start gap-2">
@@ -724,8 +889,14 @@ const TradeForm: React.FC<TradeFormProps> = ({
           <div className="mb-4">
             <div className="flex justify-between text-xs text-slate-400 mb-1.5">
               <span>{mode === 'buy' ? 'Amount (MUSD)' : 'Shares to Sell'}</span>
-              <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green">
-                <Wallet size={10} /> {mode === 'buy' ? 'Bal: 1,250 MUSD' : `Holdings: ${getUserSharesForOutcome().toLocaleString()}`}
+              <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green" onClick={refreshMusdBalance}>
+                <Wallet size={10} /> {mode === 'buy' 
+                  ? (isLoadingMusdBalance 
+                      ? 'Loading...' 
+                      : (musdBalance !== null 
+                          ? `Bal: ${formatMusd(musdBalance)} MUSD` 
+                          : 'Bal: — MUSD'))
+                  : `Holdings: ${getUserSharesForOutcome().toLocaleString()}`}
               </span>
             </div>
             <div className="relative">
@@ -760,7 +931,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
               <div className="flex justify-between text-xs text-slate-400 mb-1.5">
                 <span>Limit Price</span>
                 <span className="text-slate-500">
-                  Market: ${currentPrice.toFixed(2)}
+                  {priceSourceLabel}: ${currentPrice.toFixed(2)}
                 </span>
               </div>
               <div className="relative">
@@ -798,8 +969,14 @@ const TradeForm: React.FC<TradeFormProps> = ({
             <div>
               <div className="flex justify-between text-xs text-slate-400 mb-1.5">
                 <span>{mode === 'buy' ? 'Shares' : 'Shares to Sell'}</span>
-                <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green">
-                  <Wallet size={10} /> {mode === 'buy' ? 'Bal: 1,250 MUSD' : `Holdings: ${getUserSharesForOutcome().toLocaleString()}`}
+                <span className="flex items-center gap-1 cursor-pointer hover:text-bch-green" onClick={refreshMusdBalance}>
+                  <Wallet size={10} /> {mode === 'buy' 
+                    ? (isLoadingMusdBalance 
+                        ? 'Loading...' 
+                        : (musdBalance !== null 
+                            ? `Bal: ${formatMusd(musdBalance)} MUSD` 
+                            : 'Bal: — MUSD'))
+                    : `Holdings: ${getUserSharesForOutcome().toLocaleString()}`}
                 </span>
               </div>
               <div className="relative">
@@ -911,26 +1088,152 @@ const TradeForm: React.FC<TradeFormProps> = ({
           <div className={`mb-3 p-3 rounded-lg ${
             isActivatedMarket 
               ? 'bg-emerald-500/10 border border-emerald-500/30' 
-              : 'bg-blue-500/10 border border-blue-500/30'
+              : (requiresPendingCovenant 
+                  ? 'bg-amber-500/10 border border-amber-500/30'
+                  : 'bg-blue-500/10 border border-blue-500/30')
           }`}>
             <div className="flex items-start gap-2">
               {isActivatedMarket ? (
                 <Lock size={14} className="text-emerald-400 mt-0.5 flex-shrink-0" />
+              ) : requiresPendingCovenant ? (
+                <Lock size={14} className="text-amber-400 mt-0.5 flex-shrink-0" />
               ) : (
                 <Info size={14} className="text-blue-400 mt-0.5 flex-shrink-0" />
               )}
-              <div className={`text-xs ${isActivatedMarket ? 'text-emerald-300' : 'text-blue-300'}`}>
+              <div className={`text-xs flex-1 ${
+                isActivatedMarket 
+                  ? 'text-emerald-300' 
+                  : (requiresPendingCovenant ? 'text-amber-300' : 'text-blue-300')
+              }`}>
                 <p className="font-medium">
-                  {isActivatedMarket ? 'Secondary Trading' : 'Pre-Activation Order'}
+                  {isActivatedMarket 
+                    ? 'Secondary Trading' 
+                    : (requiresPendingCovenant ? 'Covenant-Locked Order' : 'Pre-Activation Order')}
                 </p>
-                <p className={`mt-1 ${isActivatedMarket ? 'text-emerald-400/80' : 'text-blue-400/80'}`}>
+                <p className={`mt-1 ${
+                  isActivatedMarket 
+                    ? 'text-emerald-400/80' 
+                    : (requiresPendingCovenant ? 'text-amber-400/80' : 'text-blue-400/80')
+                }`}>
                   {isActivatedMarket 
                     ? `Your ${mode === 'buy' ? 'BCH' : 'tokens'} will be signed for order book matching. Covenant locking ensures trustless execution.`
-                    : 'Your order will be stored until the market activates on first complementary trade.'
+                    : (requiresPendingCovenant
+                        ? 'MUSD must be locked on-chain before your order can be submitted. This prevents ghost orders.'
+                        : 'Your order will be stored until the market activates on first complementary trade.')
                   }
                 </p>
               </div>
             </div>
+          </div>
+        )}
+        
+        {/* Covenant Locking Status for Pending Markets */}
+        {requiresPendingCovenant && (
+          <div className="mb-3">
+            {/* Show lock button if not locked yet */}
+            {!pendingLockResult && !isLocking && limitPrice && shares && (
+              <div className="p-3 bg-slate-800/50 border border-slate-700 rounded-lg">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-white font-medium">Step 1: Lock MUSD</p>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Lock {formatMusd(getMusdRequired(
+                        BigInt(Math.floor(parseFloat(shares) * 100000)),
+                        BigInt(Math.floor(parseFloat(limitPrice) * 100000000))
+                      ))} MUSD in covenant
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={handleLockCovenant}
+                    disabled={!hasSufficientMusd(
+                      BigInt(Math.floor(parseFloat(shares || '0') * 100000)),
+                      BigInt(Math.floor(parseFloat(limitPrice || '0') * 100000000))
+                    )}
+                  >
+                    <Lock size={14} className="mr-1" />
+                    Lock MUSD
+                  </Button>
+                </div>
+                {musdBalance !== null && !hasSufficientMusd(
+                  BigInt(Math.floor(parseFloat(shares || '0') * 100000)),
+                  BigInt(Math.floor(parseFloat(limitPrice || '0') * 100000000))
+                ) && (
+                  <p className="text-xs text-rose-400 mt-2">
+                    Insufficient MUSD. You have {formatMusd(musdBalance)} MUSD.
+                  </p>
+                )}
+              </div>
+            )}
+            
+            {/* Show locking progress */}
+            {isLocking && (
+              <div className="p-3 bg-blue-500/10 border border-blue-500/30 rounded-lg">
+                <div className="flex items-center gap-2">
+                  <Loader2 size={16} className="animate-spin text-blue-400" />
+                  <div>
+                    <p className="text-sm text-blue-300 font-medium">{LOCK_STEP_LABELS[lockStep]}</p>
+                    {lockStep === 'signing' && (
+                      <p className="text-xs text-blue-400/80 mt-1">Approve the transaction in your wallet</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+            
+            {/* Show lock error */}
+            {lockError && !isLocking && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg">
+                <div className="flex items-center gap-2">
+                  <AlertCircle size={14} className="text-rose-400 flex-shrink-0" />
+                  <p className="text-xs text-rose-300">{lockError}</p>
+                </div>
+                <button 
+                  onClick={resetLockState}
+                  className="text-xs text-rose-400 underline mt-2"
+                >
+                  Try again
+                </button>
+              </div>
+            )}
+            
+            {/* Show locked status */}
+            {pendingLockResult && (
+              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-2">
+                    <Check size={16} className="text-emerald-400" />
+                    <div>
+                      <p className="text-sm text-emerald-300 font-medium">MUSD Locked</p>
+                      <p className="text-xs text-emerald-400/80 mt-1">
+                        {formatMusd(pendingLockResult.musdLocked)} MUSD locked • Step 2: Submit order
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href={`https://chipnet.chaingraph.cash/tx/${pendingLockResult.lockTxid}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
+                  >
+                    View TX <ExternalLink size={10} />
+                  </a>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-emerald-500/20">
+                  <p className="text-xs text-emerald-400/60">
+                    Submit order below or cancel to reclaim MUSD
+                  </p>
+                  <button
+                    onClick={handleCancelCovenant}
+                    className="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1"
+                  >
+                    <Unlock size={10} />
+                    Cancel Lock
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -940,7 +1243,13 @@ const TradeForm: React.FC<TradeFormProps> = ({
             fullWidth 
             size="lg"
             variant={!isConnected ? 'primary' : (outcome === OutcomeType.YES ? 'yes' : 'no')}
-            disabled={isConnected && (orderType === 'market' ? (!amount || !canPlaceMarketOrder) : (!limitPrice || !shares)) || isLoading}
+            disabled={
+              isConnected && (
+                orderType === 'market' 
+                  ? (!amount || !canPlaceMarketOrder) 
+                  : (!limitPrice || !shares || (requiresPendingCovenant && !pendingLockResult))
+              ) || isLoading || isLocking
+            }
             onClick={isConnected ? handleTrade : connect}
           >
             {getButtonContent()}

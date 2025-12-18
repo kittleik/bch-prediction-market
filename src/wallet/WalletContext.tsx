@@ -22,7 +22,8 @@ import {
   type SignedTxObject,
   type WcTransactionObject,
 } from './walletconnect';
-import { fetchBalance as electrumFetchBalance, toTokenAddress, type BalanceResult } from './electrum';
+import { fetchBalance as electrumFetchBalance, toTokenAddress, getElectrumProvider, type BalanceResult, type Utxo } from './electrum';
+import { getCoordinatorConfig } from '../services/coordinatorApi';
 
 // =============================================================================
 // Types
@@ -36,12 +37,18 @@ export interface WalletState {
   
   // Wallet info
   address: string | null;
+  tokenAddress: string | null;
   addresses: WcAddress[];
   displayAddress: string | null;
   
   // Balance info
   balance: BalanceResult | null;
   isLoadingBalance: boolean;
+  
+  // MUSD balance info
+  musdBalance: bigint | null;
+  musdUtxos: Utxo[];
+  isLoadingMusdBalance: boolean;
   
   // QR Code URI for connection
   pairingUri: string | null;
@@ -50,6 +57,7 @@ export interface WalletState {
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
   refreshBalance: () => Promise<void>;
+  refreshMusdBalance: () => Promise<void>;
   signMessage: (params: SignMessageParams) => Promise<SignMessageResult>;
   signTransaction: (wcTransactionObj: WcTransactionObject) => Promise<SignedTxObject | undefined>;
 }
@@ -116,9 +124,13 @@ export function WalletProvider({ children }: WalletProviderProps) {
   const [pairingUri, setPairingUri] = useState<string | null>(null);
   const [balance, setBalance] = useState<BalanceResult | null>(null);
   const [isLoadingBalance, setIsLoadingBalance] = useState(false);
+  const [musdBalance, setMusdBalance] = useState<bigint | null>(null);
+  const [musdUtxos, setMusdUtxos] = useState<Utxo[]>([]);
+  const [isLoadingMusdBalance, setIsLoadingMusdBalance] = useState(false);
 
   // Derived state
   const address = addresses[0]?.address || null;
+  const tokenAddress = address ? (() => { try { return toTokenAddress(address); } catch { return null; } })() : null;
   const displayAddress = address ? formatAddress(address) : null;
 
   // Initialize and check for existing session
@@ -263,12 +275,60 @@ export function WalletProvider({ children }: WalletProviderProps) {
     }
   }, [address]);
 
+  // Fetch MUSD balance
+  const refreshMusdBalance = useCallback(async () => {
+    if (!address) {
+      console.warn('[Wallet] Cannot refresh MUSD balance: no address');
+      return;
+    }
+
+    setIsLoadingMusdBalance(true);
+    try {
+      // Get MUSD category from coordinator
+      const config = await getCoordinatorConfig();
+      const musdCategory = config.musdCategory;
+      
+      // Get token address
+      let queryAddress = address;
+      try {
+        queryAddress = toTokenAddress(address);
+      } catch {
+        // Use regular address if conversion fails
+      }
+      
+      // Fetch all UTXOs
+      const provider = getElectrumProvider();
+      const utxos = await provider.getUtxos(queryAddress);
+      
+      // Filter for MUSD
+      const musdOnlyUtxos = utxos.filter(
+        (u: Utxo) => u.token?.category === musdCategory
+      );
+      
+      // Sum MUSD balance
+      const total = musdOnlyUtxos.reduce(
+        (sum: bigint, u: Utxo) => sum + (u.token?.amount ?? 0n),
+        0n
+      );
+      
+      setMusdUtxos(musdOnlyUtxos);
+      setMusdBalance(total);
+      
+      console.log(`[Wallet] MUSD balance: ${Number(total) / 1_000_000} MUSD (${musdOnlyUtxos.length} UTXOs)`);
+    } catch (err: any) {
+      console.error('[Wallet] MUSD balance fetch error:', err);
+    } finally {
+      setIsLoadingMusdBalance(false);
+    }
+  }, [address]);
+
   // Auto-fetch balance when address changes
   useEffect(() => {
     if (address && isConnected) {
       refreshBalance();
+      refreshMusdBalance();
     }
-  }, [address, isConnected, refreshBalance]);
+  }, [address, isConnected, refreshBalance, refreshMusdBalance]);
 
   // Sign message (for order signing)
   const signMessage = useCallback(async (params: SignMessageParams): Promise<SignMessageResult> => {
@@ -296,14 +356,19 @@ export function WalletProvider({ children }: WalletProviderProps) {
     isConnected,
     error,
     address,
+    tokenAddress,
     addresses,
     displayAddress,
     balance,
     isLoadingBalance,
+    musdBalance,
+    musdUtxos,
+    isLoadingMusdBalance,
     pairingUri,
     connect,
     disconnect,
     refreshBalance,
+    refreshMusdBalance,
     signMessage,
     signTransaction,
   };

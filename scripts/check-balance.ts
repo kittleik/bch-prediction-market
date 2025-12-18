@@ -1,34 +1,56 @@
+/**
+ * Check MUSD balance for an address
+ * 
+ * Usage: npx tsx scripts/check-balance.ts <address>
+ */
+
 import { ElectrumNetworkProvider } from 'cashscript';
-import { alice, bob, oracle } from './common.js';
+import { MUSD_CATEGORY_TXID, formatMusd } from '../src/config/musd.js';
+import { toTokenAddress, isTokenAddress } from '../src/wallet/electrum.js';
 
-const provider = new ElectrumNetworkProvider('chipnet');
-
-async function checkBalances() {
-  console.log('Checking chipnet balances...\n');
+async function main() {
+  const address = process.argv[2];
   
-  const addresses = [
-    { name: 'Alice', address: alice.address },
-    { name: 'Bob', address: bob.address },
-    { name: 'Oracle', address: oracle.address },
-  ];
-  
-  for (const { name, address } of addresses) {
-    const utxos = await provider.getUtxos(address);
-    const balance = utxos.reduce((sum, u) => sum + u.satoshis, 0n);
-    console.log(`${name}: ${balance} sats`);
-    console.log(`  Address: ${address}`);
-    console.log(`  UTXOs: ${utxos.length}`);
-    if (utxos.length > 0) {
-      for (const utxo of utxos) {
-        console.log(`    - ${utxo.txid}:${utxo.vout} = ${utxo.satoshis} sats`);
-      }
-    }
-    console.log('');
+  if (!address) {
+    console.log('Usage: npx tsx scripts/check-balance.ts <address>');
+    process.exit(0);
   }
   
-  const blockHeight = await provider.getBlockHeight();
-  console.log(`Current block height: ${blockHeight}`);
+  // Convert to token address if needed
+  const tokenAddress = isTokenAddress(address) ? address : toTokenAddress(address);
+  
+  const provider = new ElectrumNetworkProvider('chipnet');
+  
+  console.log('='.repeat(60));
+  console.log('Balance Check');
+  console.log('='.repeat(60));
+  console.log('');
+  console.log('Address:', address);
+  console.log('Token Address:', tokenAddress);
+  console.log('MUSD Category:', MUSD_CATEGORY_TXID);
+  console.log('');
+  
+  // Get UTXOs
+  const utxos = await provider.getUtxos(tokenAddress);
+  const musdUtxos = utxos.filter(u => u.token?.category === MUSD_CATEGORY_TXID);
+  
+  console.log('MUSD UTXOs:');
+  let total = 0n;
+  for (const u of musdUtxos) {
+    console.log(`  - ${u.txid.slice(0,8)}...:${u.vout} = ${formatMusd(u.token!.amount)} MUSD`);
+    total += u.token!.amount;
+  }
+  
+  console.log('');
+  console.log(`Total MUSD balance: ${formatMusd(total)} MUSD`);
+  
+  // Also check BCH
+  const regularUtxos = await provider.getUtxos(address);
+  let bchTotal = 0n;
+  for (const u of regularUtxos.filter(u => !u.token)) {
+    bchTotal += u.satoshis;
+  }
+  console.log(`BCH balance: ${Number(bchTotal) / 100_000_000} BCH`);
 }
 
-checkBalances().catch(console.error);
-
+main().catch(console.error);

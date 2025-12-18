@@ -6,7 +6,14 @@
  */
 
 import SignClient from '@walletconnect/sign-client';
-import { stringify } from '@bitauth/libauth';
+import { 
+  stringify, 
+  secp256k1,
+  binToHex,
+  hexToBin,
+  utf8ToBin,
+  sha256,
+} from '@bitauth/libauth';
 
 // =============================================================================
 // Configuration
@@ -332,6 +339,117 @@ export async function getAddresses(): Promise<WcAddress[]> {
 }
 
 /**
+ * Recover public key from a Bitcoin signed message.
+ * 
+ * Bitcoin message signatures are 65 bytes:
+ * - Byte 0: Recovery header (27-34 for uncompressed, 31-34 for compressed)
+ * - Bytes 1-32: r component of signature
+ * - Bytes 33-64: s component of signature
+ * 
+ * The message is hashed as: sha256(sha256(prefix + message))
+ * Where prefix = "Bitcoin Signed Message:\n" + varint(message.length)
+ */
+function recoverPublicKeyFromSignature(message: string, signatureBase64: string): string | null {
+  try {
+    // Decode base64 signature
+    const sigBytes = Uint8Array.from(atob(signatureBase64), c => c.charCodeAt(0));
+    
+    if (sigBytes.length !== 65) {
+      console.warn('[WC] Invalid signature length for recovery:', sigBytes.length);
+      return null;
+    }
+    
+    // Extract recovery header and signature components
+    const header = sigBytes[0];
+    const r = sigBytes.slice(1, 33);
+    const s = sigBytes.slice(33, 65);
+    
+    // Determine recovery id (0-3) from header
+    // Header 27-30: uncompressed, recovery id = header - 27
+    // Header 31-34: compressed, recovery id = header - 31
+    let recoveryId: number;
+    let compressed: boolean;
+    
+    if (header >= 27 && header <= 30) {
+      recoveryId = header - 27;
+      compressed = false;
+    } else if (header >= 31 && header <= 34) {
+      recoveryId = header - 31;
+      compressed = true;
+    } else {
+      console.warn('[WC] Invalid signature header byte:', header);
+      return null;
+    }
+    
+    // Create Bitcoin message hash
+    const prefix = 'Bitcoin Signed Message:\n';
+    const prefixBytes = utf8ToBin(prefix);
+    const messageBytes = utf8ToBin(message);
+    
+    // Varint encode message length
+    const lengthVarint = encodeVarint(messageBytes.length);
+    
+    // Full message: prefix + length varint + message
+    const fullMessage = new Uint8Array(prefixBytes.length + lengthVarint.length + messageBytes.length);
+    fullMessage.set(prefixBytes, 0);
+    fullMessage.set(lengthVarint, prefixBytes.length);
+    fullMessage.set(messageBytes, prefixBytes.length + lengthVarint.length);
+    
+    // Double SHA256 hash
+    const hash1 = sha256.hash(fullMessage);
+    const messageHash = sha256.hash(hash1);
+    
+    // Build compact signature for recovery (r || s)
+    const compactSig = new Uint8Array(64);
+    compactSig.set(r, 0);
+    compactSig.set(s, 32);
+    
+    // Recover public key
+    const recoveredKey = secp256k1.recoverPublicKeyCompressed(
+      compactSig,
+      recoveryId as 0 | 1 | 2 | 3,
+      messageHash
+    );
+    
+    if (typeof recoveredKey === 'string') {
+      console.warn('[WC] Public key recovery failed:', recoveredKey);
+      return null;
+    }
+    
+    const pubKeyHex = binToHex(recoveredKey);
+    console.log('[WC] Recovered public key:', pubKeyHex);
+    return pubKeyHex;
+  } catch (err) {
+    console.error('[WC] Public key recovery error:', err);
+    return null;
+  }
+}
+
+/**
+ * Encode a number as a Bitcoin varint
+ */
+function encodeVarint(n: number): Uint8Array {
+  if (n < 0xfd) {
+    return new Uint8Array([n]);
+  } else if (n <= 0xffff) {
+    const buf = new Uint8Array(3);
+    buf[0] = 0xfd;
+    buf[1] = n & 0xff;
+    buf[2] = (n >> 8) & 0xff;
+    return buf;
+  } else {
+    // For larger values (unlikely for messages)
+    const buf = new Uint8Array(5);
+    buf[0] = 0xfe;
+    buf[1] = n & 0xff;
+    buf[2] = (n >> 8) & 0xff;
+    buf[3] = (n >> 16) & 0xff;
+    buf[4] = (n >> 24) & 0xff;
+    return buf;
+  }
+}
+
+/**
  * Sign a message (for order signing)
  */
 export async function signMessage(params: SignMessageParams): Promise<SignMessageResult> {
@@ -358,11 +476,28 @@ export async function signMessage(params: SignMessageParams): Promise<SignMessag
   // Handle different wallet response formats:
   // - Some wallets return { signature: string, publicKey: string }
   // - Cashonize returns just the signature string directly
+  let signature: string;
+  let publicKey: string;
+  
   if (typeof result === 'string') {
-    return { signature: result, publicKey: '' };
+    signature = result;
+    publicKey = '';
+  } else {
+    const typedResult = result as SignMessageResult;
+    signature = typedResult.signature;
+    publicKey = typedResult.publicKey || '';
   }
   
-  return result as SignMessageResult;
+  // If wallet didn't provide public key, try to recover it from signature
+  if (!publicKey && signature) {
+    console.log('[WC] Attempting to recover public key from signature...');
+    const recovered = recoverPublicKeyFromSignature(params.message, signature);
+    if (recovered) {
+      publicKey = recovered;
+    }
+  }
+  
+  return { signature, publicKey };
 }
 
 /**
