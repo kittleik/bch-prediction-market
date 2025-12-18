@@ -577,7 +577,14 @@ app.post('/orders', async (c) => {
         // For buy orders, verify MUSD tokens are present
         const orderAmount = stringToBigInt(body.amount);
         const orderPrice = stringToBigInt(body.price);
-        const requiredMusd = orderAmount * orderPrice; // price is MUSD per token
+        // Calculate required MUSD:
+        // - orderAmount is in TOKEN_SCALE units (100,000 = 1 token)
+        // - orderPrice is in PRICE_SCALE units (100,000,000 = $1.00)
+        // - Result is in raw MUSD units (1,000,000 = 1 MUSD)
+        // Formula: (amount × price × MUSD_SCALE) / (TOKEN_SCALE × PRICE_SCALE)
+        //        = (amount × price × 1,000,000) / (100,000 × 100,000,000)
+        //        = (amount × price) / 10,000,000,000
+        const requiredMusd = (orderAmount * orderPrice) / 10_000_000_000n;
         
         if (!covenantUtxo.token) {
           return c.json<ApiError>({
