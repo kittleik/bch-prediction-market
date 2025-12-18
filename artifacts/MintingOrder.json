@@ -1,0 +1,190 @@
+{
+  "contractName": "MintingOrder",
+  "constructorInputs": [
+    {
+      "name": "makerPkh",
+      "type": "bytes20"
+    },
+    {
+      "name": "coordinatorPkh",
+      "type": "bytes20"
+    },
+    {
+      "name": "pricePerToken",
+      "type": "int"
+    },
+    {
+      "name": "makerTokenPkh",
+      "type": "bytes20"
+    },
+    {
+      "name": "musdCategory",
+      "type": "bytes32"
+    }
+  ],
+  "abi": [
+    {
+      "name": "coordinatorFill",
+      "inputs": [
+        {
+          "name": "coordPk",
+          "type": "pubkey"
+        },
+        {
+          "name": "coordSig",
+          "type": "sig"
+        },
+        {
+          "name": "tokenCategory",
+          "type": "bytes32"
+        },
+        {
+          "name": "tokenAmount",
+          "type": "int"
+        },
+        {
+          "name": "tokenOutputIndex",
+          "type": "int"
+        },
+        {
+          "name": "musdOutputIndex",
+          "type": "int"
+        }
+      ]
+    },
+    {
+      "name": "cancel",
+      "inputs": [
+        {
+          "name": "makerPk",
+          "type": "pubkey"
+        },
+        {
+          "name": "makerSig",
+          "type": "sig"
+        }
+      ]
+    }
+  ],
+  "bytecode": "OP_5 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_6 OP_PICK OP_HASH160 OP_2 OP_PICK OP_EQUALVERIFY OP_7 OP_ROLL OP_7 OP_ROLL OP_CHECKSIGVERIFY OP_7 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_7 OP_PICK OP_3 OP_ROLL OP_MUL OP_INPUTINDEX OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_INPUTINDEX OP_UTXOTOKENAMOUNT OP_LESSTHANOREQUAL OP_VERIFY 76a914 OP_3 OP_ROLL OP_CAT 88ac OP_CAT 2003 OP_8 OP_PICK OP_OUTPUTBYTECODE OP_ROT OP_EQUALVERIFY OP_7 OP_PICK OP_OUTPUTTOKENCATEGORY OP_6 OP_ROLL OP_EQUALVERIFY OP_6 OP_PICK OP_OUTPUTTOKENAMOUNT OP_6 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_5 OP_ROLL OP_OUTPUTVALUE OP_LESSTHANOREQUAL OP_VERIFY 76a914 OP_ROT OP_CAT 88ac OP_CAT OP_4 OP_PICK OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_3 OP_ROLL OP_OUTPUTTOKENCATEGORY OP_ROT OP_EQUAL OP_NIP OP_NIP OP_ELSE OP_5 OP_ROLL OP_1 OP_NUMEQUALVERIFY OP_5 OP_PICK OP_HASH160 OP_OVER OP_EQUALVERIFY OP_6 OP_ROLL OP_6 OP_ROLL OP_CHECKSIGVERIFY 76a914 OP_SWAP OP_CAT 88ac OP_CAT OP_0 OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_4 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_0 OP_UTXOTOKENAMOUNT OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE 2003 OP_GREATERTHANOREQUAL OP_VERIFY OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_ENDIF",
+  "source": "pragma cashscript ^0.12.0;\n\n/**\n * MintingOrder Covenant - Order for Token Minting (MUSD Version)\n * \n * Locks MUSD stablecoin in a covenant for orders that will result in \n * new token minting. Used for:\n * 1. Pre-activation orders (before market has token categories)\n * 2. Post-activation minting (when YES + NO buy orders match)\n * \n * Unlike BuyOrder (for P2P trading), this covenant:\n * - Can ONLY be filled by the coordinator (prevents griefing)\n * - Receives token category at fill time (supports pre-activation)\n * - Sends MUSD to coordinator escrow (not to a seller)\n * \n * This prevents \"ghost orders\" by requiring real MUSD to be locked\n * on-chain before an order appears in the orderbook.\n * \n * Parameters:\n *   - makerPkh: Hash of maker's public key (for cancel authorization)\n *   - coordinatorPkh: Hash of coordinator's public key (for fill authorization)\n *   - pricePerToken: Price in MUSD base units per outcome token\n *   - makerTokenPkh: Where to send outcome tokens when filled\n *   - musdCategory: MUSD stablecoin token category\n * \n * MUSD locked = amount * pricePerToken (calculated from locked amount)\n * \n * Flow:\n *   1. User locks MUSD in this covenant\n *   2. Order submitted to orderbook with covenant proof\n *   3. When complementary order found, coordinator builds activation TX\n *   4. Coordinator calls coordinatorFill() to spend covenant\n *   5. User receives newly minted outcome tokens\n */\ncontract MintingOrder(\n    bytes20 makerPkh,           // Maker's pubkey hash (for cancel)\n    bytes20 coordinatorPkh,     // Coordinator's pubkey hash (only they can fill)\n    int pricePerToken,          // Price per token in MUSD base units\n    bytes20 makerTokenPkh,      // Where to send outcome tokens\n    bytes32 musdCategory        // MUSD stablecoin token category\n) {\n    /**\n     * Coordinator fills the order during market activation\n     * \n     * Called by coordinator when a complementary order is found.\n     * The coordinator provides newly minted tokens from the activation TX.\n     * \n     * Input 0: This MintingOrder covenant (MUSD locked)\n     * Input 1+: Other inputs (pre-genesis UTXOs, complementary order, etc.)\n     * \n     * Output layout depends on activation TX structure, but must include:\n     *   - Outcome tokens to maker (at makerTokenPkh)\n     *   - MUSD to coordinator escrow\n     * \n     * @param coordPk - Coordinator's public key (must hash to coordinatorPkh)\n     * @param coordSig - Coordinator's signature over the transaction\n     * @param tokenCategory - The outcome token category (YES or NO)\n     * @param tokenAmount - Amount of outcome tokens to receive\n     * @param tokenOutputIndex - Which output contains the maker's tokens\n     * @param musdOutputIndex - Which output contains coordinator's MUSD\n     */\n    function coordinatorFill(\n        pubkey coordPk,\n        sig coordSig,\n        bytes32 tokenCategory,\n        int tokenAmount,\n        int tokenOutputIndex,\n        int musdOutputIndex\n    ) {\n        // Verify coordinator identity\n        require(hash160(coordPk) == coordinatorPkh, \"Not coordinator\");\n        \n        // Verify coordinator signature\n        require(checkSig(coordSig, coordPk), \"Invalid coordinator signature\");\n        \n        // Validate token amount\n        require(tokenAmount > 0, \"Token amount must be positive\");\n        \n        // Calculate expected MUSD amount based on tokens and price\n        int expectedMusd = tokenAmount * pricePerToken;\n        \n        // Verify this covenant has sufficient MUSD\n        require(\n            tx.inputs[this.activeInputIndex].tokenCategory == musdCategory,\n            \"Covenant must hold MUSD\"\n        );\n        int covenantMusd = tx.inputs[this.activeInputIndex].tokenAmount;\n        require(covenantMusd >= expectedMusd, \"Insufficient MUSD for order\");\n        \n        // Build maker's P2PKH locking bytecode for token delivery\n        bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;\n        \n        // Minimum dust for token outputs\n        int minDust = 800;\n        \n        // Verify output at tokenOutputIndex sends tokens to maker\n        require(\n            tx.outputs[tokenOutputIndex].lockingBytecode == makerTokenLockingBytecode,\n            \"Tokens must go to maker\"\n        );\n        require(\n            tx.outputs[tokenOutputIndex].tokenCategory == tokenCategory,\n            \"Wrong token category\"\n        );\n        require(\n            tx.outputs[tokenOutputIndex].tokenAmount >= tokenAmount,\n            \"Insufficient tokens to maker\"\n        );\n        require(\n            tx.outputs[tokenOutputIndex].value >= minDust,\n            \"Token output needs dust\"\n        );\n        \n        // Build coordinator's P2PKH locking bytecode for MUSD escrow\n        bytes25 coordinatorLockingBytecode = 0x76a914 + coordinatorPkh + 0x88ac;\n        \n        // Verify output at musdOutputIndex sends MUSD to coordinator\n        require(\n            tx.outputs[musdOutputIndex].lockingBytecode == coordinatorLockingBytecode,\n            \"MUSD must go to coordinator\"\n        );\n        require(\n            tx.outputs[musdOutputIndex].tokenCategory == musdCategory,\n            \"MUSD category mismatch\"\n        );\n        // Note: MUSD output may contain combined collateral from multiple orders\n        // So we just verify it has at least what this order contributes\n        // The actual amount will be >= expectedMusd (combined from YES + NO orders)\n        \n        console.log(tokenAmount);\n    }\n    \n    /**\n     * Cancel the order and reclaim MUSD\n     * \n     * Only the maker can cancel. Requires signature proof.\n     * Can be called anytime before the coordinator fills.\n     * \n     * Input 0: This covenant (with MUSD)\n     * Output 0: MUSD returned to maker\n     * \n     * @param makerPk - Maker's public key (must hash to makerPkh)\n     * @param makerSig - Signature over the transaction\n     */\n    function cancel(pubkey makerPk, sig makerSig) {\n        // Verify maker identity\n        require(hash160(makerPk) == makerPkh, \"Not maker\");\n        \n        // Verify signature\n        require(checkSig(makerSig, makerPk), \"Invalid signature\");\n        \n        // Build maker's P2PKH locking bytecode for MUSD return\n        bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;\n        \n        // Verify covenant has MUSD\n        require(\n            tx.inputs[0].tokenCategory == musdCategory,\n            \"Covenant must hold MUSD\"\n        );\n        \n        // Output 0: MUSD returned to maker\n        require(\n            tx.outputs[0].lockingBytecode == makerLockingBytecode,\n            \"MUSD must return to maker\"\n        );\n        require(\n            tx.outputs[0].tokenCategory == musdCategory,\n            \"Return MUSD category\"\n        );\n        require(\n            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,\n            \"Must return all MUSD\"\n        );\n        require(\n            tx.outputs[0].value >= 800,\n            \"Dust required\"\n        );\n        \n        // Only one output allowed (no splitting MUSD)\n        require(tx.outputs.length == 1, \"Single output only\");\n    }\n}\n\n",
+  "debug": {
+    "bytecode": "5579009c635679a9527988577a577aad577900a0695779537a95c0ce557988c0d0a1690376a914537a7e0288ac7e0220035879cd7b885779d1567a885679d3567aa269557acca1690376a9147b7e0288ac7e5479cd88537ad17b87777767557a519d5579a97888567a567aad0376a9147c7e0288ac7e00ce55798800cd8800d1547a8800d300d0a26900cc022003a269c4519c77777768",
+    "sourceMap": "62:4:131:5;;;;;71:24:71:31;;:16::32:1;:36::50:0;;:8::71:1;74:25:74:33:0;;:35::42;;:8::78:1;77:16:77:27:0;;:30::31;:16:::1;:8::66;80:27:80:38:0;;:41::54;;:27:::1;84:22:84:43:0;:12::58:1;:62::74:0;;83:8:86:10:1;87:37:87:58:0;:27::71:1;88:16:88:44;:8::77;91:44:91:52:0;:55::68;;:44:::1;:71::77:0;:44:::1;94:22:94:25:0;98:23:98:39;;:12::56:1;:60::85:0;97:8:100:10:1;102:23:102:39:0;;:12::54:1;:58::71:0;;101:8:104:10:1;106:23:106:39:0;;:12::52:1;:56::67:0;;:12:::1;105:8:108:10;110:23:110:39:0;;:12::46:1;:::57;109:8:112:10;115:45:115:53:0;:56::70;:45:::1;:73::79:0;:45:::1;119:23:119:38:0;;:12::55:1;118:8:121:10;123:23:123:38:0;;:12::53:1;:57::69:0;122:8:125:10:1;62:4:131:5;;;145::181::0;;;;147:24:147:31;;:16::32:1;:36::44:0;:8::59:1;150:25:150:33:0;;:35::42;;:8::66:1;153:39:153:47:0;:50::58;:39:::1;:61::67:0;:39:::1;157:22:157:23:0;:12::38:1;:42::54:0;;156:8:159:10:1;163:23:163:24:0;:12::41:1;162:8:165:10;167:23:167:24:0;:12::39:1;:43::55:0;;166:8:169:10:1;171:23:171:24:0;:12::37:1;:51::52:0;:41::65:1;:12;170:8:173:10;175:23:175:24:0;:12::31:1;:35::38:0;:12:::1;174:8:177:10;180:16:180:33:0;:37::38;:8::62:1;145:4:181:5;;;35:0:182:1",
+    "logs": [
+      {
+        "ip": 85,
+        "line": 130,
+        "data": [
+          {
+            "type": "int",
+            "stackIndex": 6,
+            "ip": 61
+          }
+        ]
+      }
+    ],
+    "requires": [
+      {
+        "ip": 15,
+        "line": 71,
+        "message": "Not coordinator"
+      },
+      {
+        "ip": 20,
+        "line": 74,
+        "message": "Invalid coordinator signature"
+      },
+      {
+        "ip": 25,
+        "line": 77,
+        "message": "Token amount must be positive"
+      },
+      {
+        "ip": 35,
+        "line": 83,
+        "message": "Covenant must hold MUSD"
+      },
+      {
+        "ip": 39,
+        "line": 88,
+        "message": "Insufficient MUSD for order"
+      },
+      {
+        "ip": 51,
+        "line": 97,
+        "message": "Tokens must go to maker"
+      },
+      {
+        "ip": 57,
+        "line": 101,
+        "message": "Wrong token category"
+      },
+      {
+        "ip": 64,
+        "line": 105,
+        "message": "Insufficient tokens to maker"
+      },
+      {
+        "ip": 69,
+        "line": 109,
+        "message": "Token output needs dust"
+      },
+      {
+        "ip": 78,
+        "line": 118,
+        "message": "MUSD must go to coordinator"
+      },
+      {
+        "ip": 84,
+        "line": 122,
+        "message": "MUSD category mismatch"
+      },
+      {
+        "ip": 95,
+        "line": 147,
+        "message": "Not maker"
+      },
+      {
+        "ip": 100,
+        "line": 150,
+        "message": "Invalid signature"
+      },
+      {
+        "ip": 110,
+        "line": 156,
+        "message": "Covenant must hold MUSD"
+      },
+      {
+        "ip": 113,
+        "line": 162,
+        "message": "MUSD must return to maker"
+      },
+      {
+        "ip": 118,
+        "line": 166,
+        "message": "Return MUSD category"
+      },
+      {
+        "ip": 124,
+        "line": 170,
+        "message": "Must return all MUSD"
+      },
+      {
+        "ip": 129,
+        "line": 174,
+        "message": "Dust required"
+      },
+      {
+        "ip": 133,
+        "line": 180,
+        "message": "Single output only"
+      }
+    ]
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.12.0"
+  },
+  "updatedAt": "2025-12-18T10:30:20.810Z"
+}

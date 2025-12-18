@@ -177,6 +177,27 @@ export interface ActivationOrder {
    * Used when funding wallet differs from the actual user's wallet
    */
   recipientTokenAddress?: string;
+  
+  /**
+   * MintingOrder covenant info (for covenant-locked orders)
+   * 
+   * When provided, this indicates the user has locked MUSD in a MintingOrder
+   * covenant to back their order. The orderbook validates this UTXO exists
+   * before accepting the order (prevents ghost orders).
+   * 
+   * Note: Currently the coordinator uses its own MUSD for activation,
+   * but covenant info is tracked for future trustless activation.
+   */
+  mintingOrderCovenant?: {
+    /** Lock transaction ID */
+    lockTxid: string;
+    /** Lock output index */
+    lockVout: number;
+    /** MintingOrder covenant address */
+    covenantAddress: string;
+    /** Amount of MUSD locked in covenant */
+    lockedMusdAmount: bigint;
+  };
 }
 
 /**

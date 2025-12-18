@@ -156,6 +156,7 @@ This validation is enforced at:
 | Contract | Purpose | Status |
 |----------|---------|--------|
 | `ConditionalTokensMVP.cash` | Binary market (YES/NO tokens, MUSD collateral) | ✅ Working |
+| `MintingOrder.cash` | Pre-activation orders (MUSD locked for minting) | ✅ Tested |
 | `BuyOrder.cash` | Covenant-locked buy orders (MUSD → tokens) | ✅ Working |
 | `SellOrder.cash` | Covenant-locked sell orders (tokens → MUSD) | ✅ Working |
 
@@ -167,6 +168,7 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 |--------|---------|--------|
 | `MarketFactory.ts` | Market creation, activation, token distribution | ✅ Working |
 | `OrderCovenant.ts` | Covenant-locked order creation, fill, cancel, atomic swap | ✅ Working |
+| `MintingOrderCovenant.ts` | Pre-activation covenant operations | ✅ Tested |
 | `types.ts` | TypeScript interfaces for orders, markets, tokens | ✅ Complete |
 | `musd.ts` | MUSD configuration and utilities | ✅ Working |
 
@@ -366,6 +368,7 @@ npm run mint:tmusd
 - [x] MUSD stablecoin integration (all contracts)
 - [x] Binary market lifecycle (create, activate, resolve, redeem)
 - [x] Covenant-locked orders (BuyOrder, SellOrder)
+- [x] MintingOrder covenants for pre-activation orders (prevents ghost orders)
 - [x] Atomic swaps between covenants
 - [x] Price sum validation (1:1 collateral guarantee)
 - [x] Linked binary markets (multi-outcome via linked YES/NO)
@@ -377,10 +380,11 @@ npm run mint:tmusd
 - [x] Automatic order migration post-activation
 - [x] WalletConnect address prefix handling
 - [x] Automatic order migration to active market post-activation
+- [x] MintingOrder cancel flow (users can reclaim MUSD)
 
 ### 🚧 In Progress
+- [ ] Frontend integration for covenant locking (TradeForm)
 - [ ] Linked markets test script fixes (pending market object issue)
-- [ ] WalletConnect integration for covenant transactions
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -390,7 +394,7 @@ npm run mint:tmusd
 
 ---
 
-## Recent Changes (December 14-17, 2025)
+## Recent Changes (December 14-18, 2025)
 
 1. **MUSD Stablecoin Integration** - All contracts now use MUSD instead of BCH
 2. **Price Sum Validation** - Markets only activate when prices sum to 1 MUSD
@@ -408,7 +412,13 @@ npm run mint:tmusd
    - Example: YES @ $0.65 + NO @ $0.40 → YES executes at $0.65, NO at $0.35
 9. **WalletConnect Address Fix** - Proper `bchtest:` prefix handling for chipnet
 10. **UI Liquidity Warnings** - Shows price source (Ask/Bid/Last) with low liquidity alerts
+11. **MintingOrder Covenants** - Prevents ghost orders by requiring on-chain MUSD locks:
+    - New `MintingOrder.cash` contract for pre-activation orders
+    - Orderbook validates covenant UTXOs before accepting orders
+    - Users can cancel and reclaim MUSD at any time
+    - Coordinator fills covenants atomically during market activation
+    - Test scripts: `test-minting-order.ts`, `test-minting-order-match.ts`, `test-minting-order-cancel.ts`
 
 ---
 
-*Report generated: December 17, 2025*
+*Report generated: December 18, 2025*

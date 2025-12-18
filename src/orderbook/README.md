@@ -237,6 +237,11 @@ Orders are matched using **price-time priority**:
 
 For markets awaiting their first trade (activation), complementary orders must have prices that sum to **at least** $1.00:
 
+**Covenant Requirements:**
+- All orders for pending markets **MUST** lock MUSD in a `MintingOrder` covenant
+- Orders without covenant proof are rejected with `COVENANT_REQUIRED` error
+- Prevents "ghost orders" - all orders are backed by real, on-chain funds
+
 **Matching Rules:**
 1. **Prices Sum to ≥ $1.00**: `yesPrice + noPrice >= 100,000,000` (PRICE_SCALE)
 2. **Price Improvement (FIFO)**: When sum > $1.00, first-in order keeps their price, later order gets improvement
@@ -389,4 +394,6 @@ for (const match of result.matches) {
 - [x] Partial fills for market activation
 - [x] Multi-order aggregation at same price level
 - [x] Automatic order migration post-activation
+- [x] MintingOrder covenants for pending markets (prevents ghost orders)
+- [x] MintingOrder cancel flow (users reclaim MUSD)
 

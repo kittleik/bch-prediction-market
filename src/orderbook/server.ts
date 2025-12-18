@@ -52,9 +52,14 @@ import { createMarketFactory } from '../sdk/MarketFactory.js';
 import { binToHex, hexToBin } from '@bitauth/libauth';
 import * as db from '../db/index.js';
 
-// Flag to control whether covenant locking is required
-// Set to false for backward compatibility during migration
-const REQUIRE_COVENANT_LOCK = false; // TODO: Set to true when frontend is updated
+// Covenant locking requirements
+// For ACTIVE markets (P2P trading): BuyOrder/SellOrder covenants optional but recommended
+// For PENDING markets (pre-activation): MintingOrder covenants can prevent ghost orders
+//
+// REQUIRE_MINTING_ORDER_COVENANT: When true, pending market orders must include
+// covenant proof (lockTxid, lockVout, covenantAddress) and the UTXO is validated on-chain.
+const REQUIRE_COVENANT_LOCK_ACTIVE = false; // For secondary trading (existing tokens)
+const REQUIRE_MINTING_ORDER_COVENANT = true; // Require MintingOrder covenants for pending markets
 
 // Coordinator API URL
 const COORDINATOR_URL = 'http://localhost:3002';
@@ -525,8 +530,8 @@ app.post('/orders', async (c) => {
     const hasPubKey = body.makerPk && body.makerPk.length === 66 && body.makerPk !== body.maker;
     const hasCovenant = !!(body.lockTxid && body.lockVout !== undefined && body.covenantAddress);
     
-    // Check if covenant lock is required
-    if (REQUIRE_COVENANT_LOCK && !hasCovenant) {
+    // Check if covenant lock is required for active markets (P2P trading)
+    if (REQUIRE_COVENANT_LOCK_ACTIVE && !hasCovenant) {
       return c.json<ApiError>({
         code: 'COVENANT_REQUIRED',
         message: 'Limit orders require covenant-locked funds. Please lock MUSD (for buy) or outcome tokens (for sell) first.',
@@ -708,6 +713,8 @@ app.post('/orders', async (c) => {
 /**
  * Handle order for pending market
  * Stores order and checks for complementary match to trigger activation
+ * 
+ * REQUIRES MintingOrder covenant lock to prevent ghost orders!
  */
 async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promise<Response> {
   console.log(`[OrderBook] Processing order for pending market: ${body.marketId}`);
@@ -720,8 +727,37 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
   // Check for covenant lock
   const hasCovenant = !!(body.lockTxid && body.lockVout !== undefined && body.covenantAddress);
   
+  // REQUIRE MintingOrder covenant for pending markets (prevents ghost orders)
+  if (REQUIRE_MINTING_ORDER_COVENANT && !hasCovenant) {
+    return c.json<ApiError>({
+      code: 'MINTING_ORDER_REQUIRED',
+      message: 'Pending market orders require MUSD to be locked in a MintingOrder covenant. This prevents ghost orders and ensures your order is backed by real funds.',
+    }, 400);
+  }
+  
+  // Validate MintingOrder covenant if provided
   if (hasCovenant) {
-    console.log(`[OrderBook] 🔒 Covenant-locked pending order: ${body.lockTxid}:${body.lockVout}`);
+    console.log(`[OrderBook] 🔒 Validating MintingOrder covenant: ${body.lockTxid}:${body.lockVout}`);
+    
+    const tokenAmount = stringToBigInt(body.amount);
+    const pricePerToken = stringToBigInt(body.price);
+    
+    const validation = await validateMintingOrderCovenant(
+      body.covenantAddress!,
+      body.lockTxid!,
+      body.lockVout!,
+      tokenAmount,
+      pricePerToken,
+    );
+    
+    if (!validation.valid) {
+      return c.json<ApiError>({
+        code: 'INVALID_MINTING_ORDER',
+        message: validation.error || 'MintingOrder covenant validation failed',
+      }, 400);
+    }
+    
+    console.log(`[OrderBook] ✅ MintingOrder validated with ${validation.utxo?.musdAmount} MUSD locked`);
   }
   
   // Create book order
@@ -2070,6 +2106,86 @@ async function validateCovenantUtxo(
   } catch (err: any) {
     console.error(`[Covenant] Error validating UTXO:`, err.message);
     return null;
+  }
+}
+
+/**
+ * Validate a MintingOrder covenant UTXO for pending market orders
+ * 
+ * Verifies:
+ * 1. UTXO exists at the covenant address
+ * 2. UTXO contains MUSD tokens (correct category)
+ * 3. MUSD amount is sufficient for the order (amount * price)
+ * 
+ * @param covenantAddress - The MintingOrder covenant address
+ * @param lockTxid - Transaction ID of the lock
+ * @param lockVout - Output index of the lock
+ * @param tokenAmount - Amount of outcome tokens being ordered
+ * @param pricePerToken - Price per token in MUSD units
+ * @returns Validation result with UTXO details or error
+ */
+async function validateMintingOrderCovenant(
+  covenantAddress: string,
+  lockTxid: string,
+  lockVout: number,
+  tokenAmount: bigint,
+  pricePerToken: bigint,
+): Promise<{ 
+  valid: boolean; 
+  error?: string;
+  utxo?: { satoshis: bigint; musdAmount: bigint };
+}> {
+  try {
+    const utxos = await provider.getUtxos(covenantAddress);
+    const utxo = utxos.find(u => u.txid === lockTxid && u.vout === lockVout);
+    
+    if (!utxo) {
+      return { 
+        valid: false, 
+        error: `MintingOrder UTXO not found at ${covenantAddress}. Ensure lock TX is confirmed (${lockTxid}:${lockVout})` 
+      };
+    }
+    
+    // Verify UTXO has MUSD tokens
+    if (!utxo.token) {
+      return { 
+        valid: false, 
+        error: 'MintingOrder covenant has no tokens. Expected MUSD.' 
+      };
+    }
+    
+    // Verify correct token category (MUSD)
+    if (utxo.token.category !== MUSD_CATEGORY_TXID) {
+      return { 
+        valid: false, 
+        error: `MintingOrder covenant has wrong token category. Expected MUSD (${MUSD_CATEGORY_TXID}), got ${utxo.token.category}` 
+      };
+    }
+    
+    // Calculate required MUSD: tokenAmount * pricePerToken
+    // Note: pricePerToken is in MUSD base units per token base unit
+    // For example: 100 tokens @ $0.60 = 100 * 600000 = 60,000,000 raw MUSD units
+    const requiredMusd = tokenAmount * pricePerToken / 100_000_000n; // Convert from PRICE_SCALE to MUSD units
+    
+    if (utxo.token.amount < requiredMusd) {
+      return { 
+        valid: false, 
+        error: `Insufficient MUSD locked. Order needs ${requiredMusd} raw units, covenant has ${utxo.token.amount}` 
+      };
+    }
+    
+    console.log(`[MintingOrder] ✅ Validated: ${utxo.token.amount} MUSD locked (required: ${requiredMusd})`);
+    
+    return {
+      valid: true,
+      utxo: {
+        satoshis: utxo.satoshis,
+        musdAmount: utxo.token.amount,
+      },
+    };
+  } catch (err: any) {
+    console.error(`[MintingOrder] Error validating UTXO:`, err.message);
+    return { valid: false, error: `Validation error: ${err.message}` };
   }
 }
 

@@ -12,6 +12,7 @@ This directory contains CashScript smart contracts for the Bitcoin Cash predicti
 |----------|-------|---------|--------|
 | `ConditionalTokensMVP.cash` | 1166 | Core binary prediction market (MUSD) | ✅ In Use |
 | `MultiOutcomeMarket.cash` | 1039 | Multi-outcome events (2-256 outcomes) | ✅ In Use |
+| `MintingOrder.cash` | ~850 | Pre-activation orders (MUSD locked for minting) | ✅ Ready |
 | `BuyOrder.cash` | 1617 | Covenant buy orders (MUSD locked) | ✅ Tested |
 | `SellOrder.cash` | 1583 | Covenant sell orders (tokens locked) | ✅ Tested |
 | `TradeSettlement.cash` | 986 | Atomic trade settlement | ✅ Reference |
@@ -173,6 +174,53 @@ Exchange winning outcome tokens for MUSD.
 │ (1 byte) │    (1 byte)     │    (4 bytes)     │    (32 bytes)     │
 └──────────┴─────────────────┴──────────────────┴───────────────────┘
 ```
+
+---
+
+## Minting Order Covenant (Pre-Activation)
+
+### MintingOrder.cash
+
+Locks **MUSD** in a covenant for orders on pending markets (before token categories exist). Prevents "ghost orders" by requiring real funds to be locked on-chain before an order is accepted by the orderbook.
+
+```solidity
+contract MintingOrder(
+    bytes20 makerPkh,           // Maker's pubkey hash (for cancel)
+    bytes20 coordinatorPkh,     // Coordinator's pubkey hash (for fill)
+    int pricePerToken,          // Price per token in MUSD base units
+    bytes20 makerTokenPkh,      // Where to send outcome tokens
+    bytes32 musdCategory        // MUSD stablecoin token category
+)
+```
+
+**Key Differences from BuyOrder:**
+- Only the coordinator can fill (prevents griefing)
+- Token category passed at fill time (allows pre-activation orders)
+- MUSD goes to coordinator escrow (not to a seller)
+
+**Functions:**
+
+#### `coordinatorFill(pubkey coordPk, sig coordSig, bytes32 tokenCategory, int tokenAmount, int tokenOutputIndex, int musdOutputIndex)`
+Called by coordinator when market activates with a complementary match.
+
+**Inputs:**
+- Input N: This MintingOrder covenant (locked MUSD)
+- Other inputs: Pre-genesis UTXOs, complementary MintingOrder, etc.
+
+**Outputs:**
+- At `tokenOutputIndex`: Outcome tokens to maker
+- At `musdOutputIndex`: MUSD to coordinator (escrow)
+
+#### `cancel(pubkey makerPk, sig makerSig)`
+Only the maker can cancel and reclaim MUSD.
+
+**Flow:**
+1. User locks MUSD in MintingOrder covenant
+2. Order submitted to orderbook with covenant proof
+3. Orderbook validates UTXO exists on-chain
+4. When complementary match found, coordinator builds activation TX
+5. Coordinator spends both MintingOrder covenants
+6. New tokens minted and distributed to users
 
 ---
 
@@ -385,6 +433,7 @@ contracts/
 ├── README.md                  # This file
 ├── ConditionalTokensMVP.cash  # ✅ Binary markets (MUSD collateral)
 ├── MultiOutcomeMarket.cash    # ✅ Multi-outcome events (MUSD collateral)
+├── MintingOrder.cash          # ✅ Pre-activation orders (prevents ghost orders)
 ├── BuyOrder.cash              # ✅ Covenant buy orders (MUSD locked)
 ├── SellOrder.cash             # ✅ Covenant sell orders (tokens locked)
 ├── OracleDemo.cash            # Reference: oracle pattern
@@ -393,6 +442,7 @@ contracts/
 └── TradeSettlement.cash       # Reference: atomic settlement
 
 artifacts/
+├── MintingOrder.json          # Compiled MintingOrder
 ├── BuyOrder.json              # Compiled BuyOrder (MUSD version)
 ├── SellOrder.json             # Compiled SellOrder (MUSD version)
 ├── ConditionalTokensMVP.json  # Compiled binary market
@@ -416,4 +466,4 @@ scripts/
 
 ---
 
-*Last Updated: December 15, 2025*
+*Last Updated: December 18, 2025*

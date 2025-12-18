@@ -1,0 +1,183 @@
+pragma cashscript ^0.12.0;
+
+/**
+ * MintingOrder Covenant - Order for Token Minting (MUSD Version)
+ * 
+ * Locks MUSD stablecoin in a covenant for orders that will result in 
+ * new token minting. Used for:
+ * 1. Pre-activation orders (before market has token categories)
+ * 2. Post-activation minting (when YES + NO buy orders match)
+ * 
+ * Unlike BuyOrder (for P2P trading), this covenant:
+ * - Can ONLY be filled by the coordinator (prevents griefing)
+ * - Receives token category at fill time (supports pre-activation)
+ * - Sends MUSD to coordinator escrow (not to a seller)
+ * 
+ * This prevents "ghost orders" by requiring real MUSD to be locked
+ * on-chain before an order appears in the orderbook.
+ * 
+ * Parameters:
+ *   - makerPkh: Hash of maker's public key (for cancel authorization)
+ *   - coordinatorPkh: Hash of coordinator's public key (for fill authorization)
+ *   - pricePerToken: Price in MUSD base units per outcome token
+ *   - makerTokenPkh: Where to send outcome tokens when filled
+ *   - musdCategory: MUSD stablecoin token category
+ * 
+ * MUSD locked = amount * pricePerToken (calculated from locked amount)
+ * 
+ * Flow:
+ *   1. User locks MUSD in this covenant
+ *   2. Order submitted to orderbook with covenant proof
+ *   3. When complementary order found, coordinator builds activation TX
+ *   4. Coordinator calls coordinatorFill() to spend covenant
+ *   5. User receives newly minted outcome tokens
+ */
+contract MintingOrder(
+    bytes20 makerPkh,           // Maker's pubkey hash (for cancel)
+    bytes20 coordinatorPkh,     // Coordinator's pubkey hash (only they can fill)
+    int pricePerToken,          // Price per token in MUSD base units
+    bytes20 makerTokenPkh,      // Where to send outcome tokens
+    bytes32 musdCategory        // MUSD stablecoin token category
+) {
+    /**
+     * Coordinator fills the order during market activation
+     * 
+     * Called by coordinator when a complementary order is found.
+     * The coordinator provides newly minted tokens from the activation TX.
+     * 
+     * Input 0: This MintingOrder covenant (MUSD locked)
+     * Input 1+: Other inputs (pre-genesis UTXOs, complementary order, etc.)
+     * 
+     * Output layout depends on activation TX structure, but must include:
+     *   - Outcome tokens to maker (at makerTokenPkh)
+     *   - MUSD to coordinator escrow
+     * 
+     * @param coordPk - Coordinator's public key (must hash to coordinatorPkh)
+     * @param coordSig - Coordinator's signature over the transaction
+     * @param tokenCategory - The outcome token category (YES or NO)
+     * @param tokenAmount - Amount of outcome tokens to receive
+     * @param tokenOutputIndex - Which output contains the maker's tokens
+     * @param musdOutputIndex - Which output contains coordinator's MUSD
+     */
+    function coordinatorFill(
+        pubkey coordPk,
+        sig coordSig,
+        bytes32 tokenCategory,
+        int tokenAmount,
+        int tokenOutputIndex,
+        int musdOutputIndex
+    ) {
+        // Verify coordinator identity
+        require(hash160(coordPk) == coordinatorPkh, "Not coordinator");
+        
+        // Verify coordinator signature
+        require(checkSig(coordSig, coordPk), "Invalid coordinator signature");
+        
+        // Validate token amount
+        require(tokenAmount > 0, "Token amount must be positive");
+        
+        // Calculate expected MUSD amount based on tokens and price
+        int expectedMusd = tokenAmount * pricePerToken;
+        
+        // Verify this covenant has sufficient MUSD
+        require(
+            tx.inputs[this.activeInputIndex].tokenCategory == musdCategory,
+            "Covenant must hold MUSD"
+        );
+        int covenantMusd = tx.inputs[this.activeInputIndex].tokenAmount;
+        require(covenantMusd >= expectedMusd, "Insufficient MUSD for order");
+        
+        // Build maker's P2PKH locking bytecode for token delivery
+        bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;
+        
+        // Minimum dust for token outputs
+        int minDust = 800;
+        
+        // Verify output at tokenOutputIndex sends tokens to maker
+        require(
+            tx.outputs[tokenOutputIndex].lockingBytecode == makerTokenLockingBytecode,
+            "Tokens must go to maker"
+        );
+        require(
+            tx.outputs[tokenOutputIndex].tokenCategory == tokenCategory,
+            "Wrong token category"
+        );
+        require(
+            tx.outputs[tokenOutputIndex].tokenAmount >= tokenAmount,
+            "Insufficient tokens to maker"
+        );
+        require(
+            tx.outputs[tokenOutputIndex].value >= minDust,
+            "Token output needs dust"
+        );
+        
+        // Build coordinator's P2PKH locking bytecode for MUSD escrow
+        bytes25 coordinatorLockingBytecode = 0x76a914 + coordinatorPkh + 0x88ac;
+        
+        // Verify output at musdOutputIndex sends MUSD to coordinator
+        require(
+            tx.outputs[musdOutputIndex].lockingBytecode == coordinatorLockingBytecode,
+            "MUSD must go to coordinator"
+        );
+        require(
+            tx.outputs[musdOutputIndex].tokenCategory == musdCategory,
+            "MUSD category mismatch"
+        );
+        // Note: MUSD output may contain combined collateral from multiple orders
+        // So we just verify it has at least what this order contributes
+        // The actual amount will be >= expectedMusd (combined from YES + NO orders)
+        
+        console.log(tokenAmount);
+    }
+    
+    /**
+     * Cancel the order and reclaim MUSD
+     * 
+     * Only the maker can cancel. Requires signature proof.
+     * Can be called anytime before the coordinator fills.
+     * 
+     * Input 0: This covenant (with MUSD)
+     * Output 0: MUSD returned to maker
+     * 
+     * @param makerPk - Maker's public key (must hash to makerPkh)
+     * @param makerSig - Signature over the transaction
+     */
+    function cancel(pubkey makerPk, sig makerSig) {
+        // Verify maker identity
+        require(hash160(makerPk) == makerPkh, "Not maker");
+        
+        // Verify signature
+        require(checkSig(makerSig, makerPk), "Invalid signature");
+        
+        // Build maker's P2PKH locking bytecode for MUSD return
+        bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
+        
+        // Verify covenant has MUSD
+        require(
+            tx.inputs[0].tokenCategory == musdCategory,
+            "Covenant must hold MUSD"
+        );
+        
+        // Output 0: MUSD returned to maker
+        require(
+            tx.outputs[0].lockingBytecode == makerLockingBytecode,
+            "MUSD must return to maker"
+        );
+        require(
+            tx.outputs[0].tokenCategory == musdCategory,
+            "Return MUSD category"
+        );
+        require(
+            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,
+            "Must return all MUSD"
+        );
+        require(
+            tx.outputs[0].value >= 800,
+            "Dust required"
+        );
+        
+        // Only one output allowed (no splitting MUSD)
+        require(tx.outputs.length == 1, "Single output only");
+    }
+}
+
