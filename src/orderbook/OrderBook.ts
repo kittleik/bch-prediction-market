@@ -139,6 +139,20 @@ class TokenOrderBook {
   }
   
   /**
+   * Get all open buy orders (bids) - used for cross-book minting matching
+   */
+  getOpenBids(): BookOrder[] {
+    return this.bids.filter(o => o.status === OrderStatus.Open);
+  }
+  
+  /**
+   * Get all open sell orders (asks) - used for cross-book matching
+   */
+  getOpenAsks(): BookOrder[] {
+    return this.asks.filter(o => o.status === OrderStatus.Open);
+  }
+  
+  /**
    * Match incoming order against resting orders
    */
   private matchOrder(incomingOrder: BookOrder): PendingMatch[] {
@@ -508,6 +522,95 @@ export class MarketOrderBook {
       o.status === OrderStatus.Open
     );
   }
+  
+  /**
+   * Find cross-book minting matches for active markets
+   * 
+   * Checks for complementary YES BUY + NO BUY orders where prices sum to >= $1.00.
+   * This enables minting new token pairs when there's demand on both sides.
+   * 
+   * Price Scale: 100,000,000 = $1.00
+   * 
+   * Returns matches sorted by best execution price (highest total value first).
+   */
+  findMintingMatches(): MintingMatch[] {
+    const PRICE_SCALE = 100_000_000n;
+    
+    const yesBuys = this.yesBook.getOpenBids();
+    const noBuys = this.noBook.getOpenBids();
+    
+    if (yesBuys.length === 0 || noBuys.length === 0) {
+      return [];
+    }
+    
+    const matches: MintingMatch[] = [];
+    
+    // Check all pairs for complementary prices
+    for (const yesOrder of yesBuys) {
+      const yesRemaining = yesOrder.amount - (yesOrder.filledAmount ?? 0n);
+      if (yesRemaining <= 0n) continue;
+      
+      for (const noOrder of noBuys) {
+        const noRemaining = noOrder.amount - (noOrder.filledAmount ?? 0n);
+        if (noRemaining <= 0n) continue;
+        
+        // Check if prices sum to >= $1.00
+        const priceSum = yesOrder.price + noOrder.price;
+        if (priceSum < PRICE_SCALE) continue;
+        
+        // Calculate match amount (minimum of both remaining amounts)
+        const matchAmount = yesRemaining < noRemaining ? yesRemaining : noRemaining;
+        
+        // Calculate execution prices with price improvement (FIFO)
+        let effectiveYesPrice = yesOrder.price;
+        let effectiveNoPrice = noOrder.price;
+        let priceImprovement: { side: 'yes' | 'no'; amount: bigint } | undefined;
+        
+        if (priceSum > PRICE_SCALE) {
+          // Price improvement goes to the later order (FIFO)
+          const surplus = priceSum - PRICE_SCALE;
+          const yesTime = yesOrder.createdAt?.getTime() || Date.now();
+          const noTime = noOrder.createdAt?.getTime() || Date.now();
+          
+          if (yesTime <= noTime) {
+            // YES was first, NO gets improvement
+            effectiveNoPrice = PRICE_SCALE - yesOrder.price;
+            priceImprovement = { side: 'no', amount: surplus };
+          } else {
+            // NO was first, YES gets improvement
+            effectiveYesPrice = PRICE_SCALE - noOrder.price;
+            priceImprovement = { side: 'yes', amount: surplus };
+          }
+        }
+        
+        // Calculate MUSD amounts
+        // Formula: (amount × price × MUSD_SCALE) / (TOKEN_SCALE × PRICE_SCALE)
+        // With TOKEN_SCALE = 100,000, PRICE_SCALE = 100,000,000, MUSD_SCALE = 1,000,000
+        // = (amount × price × 1,000,000) / (100,000 × 100,000,000)
+        // = (amount × price) / 10,000,000
+        const yesMusdAmount = (matchAmount * effectiveYesPrice) / 10_000_000n;
+        const noMusdAmount = (matchAmount * effectiveNoPrice) / 10_000_000n;
+        
+        matches.push({
+          yesOrder,
+          noOrder,
+          matchAmount,
+          yesPrice: yesOrder.price,
+          noPrice: noOrder.price,
+          effectiveYesPrice,
+          effectiveNoPrice,
+          yesMusdAmount,
+          noMusdAmount,
+          priceImprovement,
+        });
+      }
+    }
+    
+    // Sort by matchAmount descending (prioritize larger fills)
+    matches.sort((a, b) => Number(b.matchAmount - a.matchAmount));
+    
+    return matches;
+  }
 }
 
 /**
@@ -524,6 +627,38 @@ export interface CovenantMatch {
   bchAmount: bigint;
   /** Execution price (sell order's price) */
   price: bigint;
+}
+
+/**
+ * Cross-book minting match for active markets
+ * 
+ * When a YES BUY + NO BUY order have prices that sum to >= $1.00,
+ * new tokens can be minted and distributed to both parties.
+ */
+export interface MintingMatch {
+  /** YES BUY order */
+  yesOrder: BookOrder;
+  /** NO BUY order */
+  noOrder: BookOrder;
+  /** Amount of token pairs to mint */
+  matchAmount: bigint;
+  /** YES limit price (from order) */
+  yesPrice: bigint;
+  /** NO limit price (from order) */
+  noPrice: bigint;
+  /** Effective YES execution price (after price improvement) */
+  effectiveYesPrice: bigint;
+  /** Effective NO execution price (after price improvement) */
+  effectiveNoPrice: bigint;
+  /** MUSD amount from YES buyer */
+  yesMusdAmount: bigint;
+  /** MUSD amount from NO buyer */
+  noMusdAmount: bigint;
+  /** Price improvement details (FIFO - later order gets improvement) */
+  priceImprovement?: {
+    side: 'yes' | 'no';
+    amount: bigint;
+  };
 }
 
 /**

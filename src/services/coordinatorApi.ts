@@ -17,9 +17,16 @@ export interface StoredMarket {
   noCategoryTxid?: string;
   oraclePk: string;
   minResolutionBlock: number;
-  tokenSupply?: string;
   createdAt: string;
-  status: 'pending' | 'active' | 'resolved';
+  status: 'pending' | 'active' | 'resolved'; // Note: 'pending' is legacy, new markets are immediately 'active'
+  genesisTxid?: string;
+  activatedAt?: string;
+  // Pre-minted supply (instant markets)
+  totalSupply?: string;        // Total supply per token type (1B)
+  yesCirculating?: string;     // YES tokens distributed to users
+  noCirculating?: string;      // NO tokens distributed to users
+  musdCollateral?: string;     // MUSD collected from distributions
+  // Resolution
   outcome?: 'yes' | 'no';
 }
 
@@ -45,10 +52,33 @@ export interface CreateMarketResponse {
   success: boolean;
   market: StoredMarket;
   transactions: {
-    deploy: string;
-    yesGenesis: string;
-    noGenesis: string;
+    yesPreGenesis: string;
+    noPreGenesis: string;
+    genesis: string;
   };
+  orderBookRegistered: boolean;
+  explorerUrl: string;
+  message: string;
+}
+
+export interface DistributeTokensRequest {
+  amount: string;           // Token amount to distribute
+  yesRecipient: string;     // YES buyer's token address
+  noRecipient: string;      // NO buyer's token address
+  yesMusdAmount?: string;   // MUSD to collect from YES buyer
+  noMusdAmount?: string;    // MUSD to collect from NO buyer
+}
+
+export interface DistributeTokensResponse {
+  success: boolean;
+  yesTxid: string;
+  noTxid: string;
+  amount: string;
+  yesRecipient: string;
+  noRecipient: string;
+  yesCirculating: string;
+  noCirculating: string;
+  explorerUrl: string;
 }
 
 export interface CoordinatorInfo {
@@ -232,4 +262,29 @@ export async function getCoordinatorConfig(): Promise<CoordinatorConfig> {
   }
   
   return response.json();
+}
+
+/**
+ * Distribute pre-minted tokens to buyers
+ * Called when cross-book matches occur (YES BUY + NO BUY)
+ */
+export async function distributeTokens(
+  marketId: string,
+  params: DistributeTokensRequest,
+): Promise<DistributeTokensResponse> {
+  const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/distribute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+  
+  const data = await response.json();
+  
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to distribute tokens');
+  }
+  
+  return data;
 }

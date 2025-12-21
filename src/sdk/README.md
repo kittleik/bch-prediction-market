@@ -4,7 +4,7 @@ TypeScript SDK for creating and managing prediction markets on Bitcoin Cash.
 
 ## Status: ✅ Complete and Working
 
-The SDK implements the full prediction market lifecycle using a **pre-mint architecture**.
+The SDK implements the full prediction market lifecycle using a **pre-mint architecture** with instant market creation.
 
 ## Overview
 
@@ -13,50 +13,38 @@ The SDK implements the full prediction market lifecycle using a **pre-mint archi
 | `MarketFactory.ts` | Create and manage prediction markets | ✅ Complete |
 | `types.ts` | TypeScript interfaces and types | ✅ Complete |
 
-## Quick Start
-
-```typescript
-import { createMarketFactory } from './sdk/MarketFactory.js';
-import { alice, oracle, bob } from '../scripts/common.js';
-import { MarketOutcome } from './sdk/types.js';
-
-// Create factory
-const factory = createMarketFactory('chipnet', alice);
-
-// Create a prediction market with pre-minted token supply
-const { market } = await factory.createMarket({
-  question: 'Will BCH reach $1000 by end of 2025?',
-  oraclePk: oracle.publicKey,
-  minResolutionBlock: 0,
-  initialFunding: 10000n,
-  tokenSupply: 1_000_000_000n, // 1 billion tokens each
-});
-
-console.log(`Market created: ${market.id}`);
-console.log(`Contract: ${market.address}`);
-```
-
-## Architecture: Pre-mint Model
+## Architecture: Instant Pre-mint Model
 
 **Key Insight:** CashToken's "minting" NFT capability only creates new NFTs, not fungible tokens. Fungible tokens must be created at genesis time.
+
+**Solution:** Markets are created instantly with the full token supply (1 billion YES + 1 billion NO) pre-minted at genesis. The coordinator holds all tokens and distributes them when matching orders are found.
 
 ### Token Flow
 
 ```
 ┌────────────────────────────────────────────────────────────┐
-│ GENESIS: Create fixed supply of YES + NO tokens            │
+│ MARKET CREATION (Instant)                                  │
 │                                                            │
 │   Pre-genesis TX → Genesis TX → 1B YES + 1B NO tokens     │
 │                         ↓                                  │
-│              Contract holds all tokens                     │
+│              Coordinator holds all tokens                  │
+│              Market is IMMEDIATELY ACTIVE                  │
 └────────────────────────────────────────────────────────────┘
                           ↓
 ┌────────────────────────────────────────────────────────────┐
-│ BUY: User deposits BCH → receives YES + NO token pairs     │
+│ CROSS-BOOK MATCHING                                        │
 │                                                            │
-│   Contract BCH balance increases                           │
-│   Contract token supply decreases                          │
-│   User receives equal YES + NO tokens                      │
+│   YES BUY @ $0.60 + NO BUY @ $0.40 = $1.00 match          │
+│                         ↓                                  │
+│   Coordinator distributes tokens to both buyers            │
+│   MUSD collateral tracked for redemption                   │
+└────────────────────────────────────────────────────────────┘
+                          ↓
+┌────────────────────────────────────────────────────────────┐
+│ SECONDARY TRADING                                          │
+│                                                            │
+│   Token holders trade via order book                       │
+│   BuyOrder/SellOrder covenants for trustless swaps        │
 └────────────────────────────────────────────────────────────┘
                           ↓
 ┌────────────────────────────────────────────────────────────┐
@@ -67,116 +55,58 @@ console.log(`Contract: ${market.address}`);
 └────────────────────────────────────────────────────────────┘
                           ↓
 ┌────────────────────────────────────────────────────────────┐
-│ REDEEM: Winner exchanges tokens for BCH                    │
+│ REDEEM: Winner exchanges tokens for MUSD                   │
 │                                                            │
-│   Submit winning tokens → receive BCH 1:1                  │
+│   Submit winning tokens → receive MUSD 1:1                 │
 │   Losing tokens are worthless                              │
 └────────────────────────────────────────────────────────────┘
 ```
 
-## MarketFactory
+## Coordinator-Based Market Creation
 
-### Constructor
+Markets are created via the coordinator server, which:
+1. Creates YES and NO token categories with full supply
+2. Deploys the ConditionalTokensMVP contract
+3. Holds all tokens for distribution
+4. Responds to distribution requests from the orderbook
+
+### Creating a Market (via API)
 
 ```typescript
-const factory = new MarketFactory(provider, wallet);
-// or use helper:
-const factory = createMarketFactory('chipnet', wallet);
+const response = await fetch('http://localhost:3002/markets', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    question: 'Will BCH reach $1000 by end of 2025?',
+    minResolutionBlock: 0,
+  }),
+});
+
+const result = await response.json();
+console.log(`Market created: ${result.market.id}`);
+console.log(`Status: ${result.market.status}`); // "active"
+console.log(`YES category: ${result.market.yesCategoryTxid}`);
+console.log(`NO category: ${result.market.noCategoryTxid}`);
+console.log(`Token supply: ${result.market.totalSupply}`); // "1000000000000000"
 ```
 
-### Methods
+### Token Distribution (Automatic)
 
-#### `createMarket(params)`
+When the orderbook detects complementary YES BUY + NO BUY orders that sum to >= $1.00:
 
-Creates a new prediction market with pre-minted YES/NO token supply.
-
-**Parameters:**
 ```typescript
-interface CreateMarketParams {
-  question: string;           // Market question
-  oraclePk: Uint8Array;       // Oracle's public key (33 bytes)
-  minResolutionBlock: number; // Earliest block for resolution
-  initialFunding?: bigint;    // Initial BCH (default: 10000 sats)
-  tokenSupply?: bigint;       // Tokens to pre-mint (default: 1B)
-}
-```
-
-**Returns:** `CreateMarketResult` with market info, genesis txids, and deploy txid.
-
-**What it does:**
-1. Creates YES token category with full supply (pre-genesis + genesis tx)
-2. Creates NO token category with full supply (pre-genesis + genesis tx)
-3. Creates state NFT (mutable, for tracking resolution)
-4. Deploys ConditionalTokensMVP contract
-5. Funds contract with state NFT + token supplies + initial BCH
-
-#### `buyTokens(market, buyAmount, recipientAddress)`
-
-Buy YES/NO token pairs from the contract's supply.
-
-**Parameters:**
-- `market` - Market object from createMarket
-- `buyAmount` - Amount of tokens to buy (also BCH deposited)
-- `recipientAddress` - Token address to receive YES/NO tokens
-
-**Returns:**
-```typescript
-{
-  txid: string;
-  yesAmount: bigint;
-  noAmount: bigint;
-}
-```
-
-**How it works:**
-1. User deposits `buyAmount` BCH to contract
-2. Contract releases `buyAmount` YES tokens
-3. Contract releases `buyAmount` NO tokens
-4. User holds both tokens (can sell one on secondary market)
-
-#### `redeemTokens(market, tokenUtxo, redeemAmount, recipientAddress, tokenOwnerWallet)`
-
-Redeem winning tokens for BCH after market resolution.
-
-**Parameters:**
-- `market` - Resolved market object
-- `tokenUtxo` - UTXO containing winning tokens
-- `redeemAmount` - Amount of tokens to redeem
-- `recipientAddress` - Address to receive BCH
-- `tokenOwnerWallet` - Wallet that owns the tokens (for signing)
-
-**Returns:**
-```typescript
-{
-  txid: string;
-  bchReceived: bigint;
-}
-```
-
-#### `resolveMarket(market, oracleWallet, blockHeight, outcome)`
-
-Resolves a market using oracle signature.
-
-**Parameters:**
-- `market` - Market object from createMarket
-- `oracleWallet` - Wallet with oracle private key
-- `blockHeight` - Block height for resolution
-- `outcome` - `MarketOutcome.Yes` (1) or `MarketOutcome.No` (0)
-
-**Returns:** Transaction ID
-
-#### `getMarketState(market)`
-
-Gets current on-chain state of a market.
-
-**Returns:**
-```typescript
-interface MarketState {
-  state: ContractState;  // resolved, outcome, resolutionBlock
-  balance: bigint;       // BCH in contract
-  yesSupply?: bigint;    // Remaining YES tokens
-  noSupply?: bigint;     // Remaining NO tokens
-}
+// Orderbook calls coordinator's distribute endpoint
+const response = await fetch(`http://localhost:3002/markets/${marketId}/distribute`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    amount: '1000000',        // Token amount (10 shares × TOKEN_SCALE)
+    yesRecipient: yesAddress, // YES buyer's token address
+    noRecipient: noAddress,   // NO buyer's token address
+    yesMusdAmount: '6000000', // MUSD from YES buyer (6 MUSD)
+    noMusdAmount: '4000000',  // MUSD from NO buyer (4 MUSD)
+  }),
+});
 ```
 
 ## Types
@@ -194,7 +124,10 @@ interface Market {
   contract: Contract;            // CashScript contract
   address: string;               // Contract address
   tokenAddress: string;          // Token-enabled address
-  tokenSupply: bigint;           // Total supply per token type
+  tokenSupply: bigint;           // Total supply (1 billion)
+  yesCirculating: bigint;        // Distributed YES tokens
+  noCirculating: bigint;         // Distributed NO tokens
+  musdCollateral: bigint;        // Collected MUSD
   createdAt: Date;               // Creation timestamp
 }
 ```
@@ -219,6 +152,26 @@ interface ContractState {
 }
 ```
 
+## Scaling Constants
+
+The SDK uses these scaling constants for calculations:
+
+```typescript
+const TOKEN_SCALE = 100_000n;      // 1 share = 100,000 raw tokens
+const PRICE_SCALE = 100_000_000n;  // $1.00 = 100,000,000 price units
+const MUSD_SCALE = 1_000_000n;     // 1 MUSD = 1,000,000 raw units
+
+// MUSD calculation formula:
+// (tokenAmount × price × MUSD_SCALE) / (TOKEN_SCALE × PRICE_SCALE)
+// = (tokenAmount × price) / 10,000,000
+```
+
+**Example:**
+- 10 shares at $0.60 each
+- tokenAmount = 10 × 100,000 = 1,000,000
+- price = 0.60 × 100,000,000 = 60,000,000
+- MUSD = (1,000,000 × 60,000,000) / 10,000,000 = 6,000,000 raw = 6 MUSD ✓
+
 ## Token Genesis Pattern
 
 CashTokens require a specific genesis pattern for creating tokens:
@@ -233,97 +186,103 @@ Pre-genesis TX → vout:0 → Genesis TX → State NFT + Fungible Supply
      └─── txid = category ─────┘
 ```
 
-The SDK handles this automatically in `createTokenCategoryWithSupply()`.
+The coordinator handles this automatically during market creation.
 
 ## Example: Full Lifecycle
 
 ```typescript
-import { createMarketFactory } from './sdk/MarketFactory.js';
-import { alice, oracle, bob } from '../scripts/common.js';
-import { MarketOutcome } from './sdk/types.js';
-import { ElectrumNetworkProvider } from 'cashscript';
-
-async function demo() {
-  const provider = new ElectrumNetworkProvider('chipnet');
-  const factory = createMarketFactory('chipnet', alice);
-  
-  // 1. Create market with pre-minted supply
-  const { market } = await factory.createMarket({
+// 1. Create market (via frontend or API)
+const createResponse = await fetch('http://localhost:3002/markets', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
     question: 'Will ETH flip BTC by 2026?',
-    oraclePk: oracle.publicKey,
     minResolutionBlock: 0,
-    tokenSupply: 1_000_000_000n,
-  });
-  console.log(`Market: ${market.id}`);
-  
-  // 2. Buy tokens (user deposits BCH, receives YES/NO)
-  const buyResult = await factory.buyTokens(
-    market,
-    5000n,            // Buy 5000 token pairs
-    bob.tokenAddress, // Bob gets the tokens
-  );
-  console.log(`Bought: ${buyResult.yesAmount} YES + ${buyResult.noAmount} NO`);
-  
-  // 3. Resolve market (oracle signs outcome)
-  const currentBlock = await provider.getBlockHeight();
-  await factory.resolveMarket(
-    market,
-    oracle,
-    currentBlock,
-    MarketOutcome.Yes,
-  );
-  console.log('Resolved: YES wins!');
-  
-  // 4. Redeem winning tokens (Bob gets BCH)
-  const bobTokens = await provider.getUtxos(bob.tokenAddress);
-  const yesTokens = bobTokens.find(
-    u => u.token?.category === market.yesCategory.categoryHex
-  );
-  
-  if (yesTokens) {
-    const redeemResult = await factory.redeemTokens(
-      market,
-      yesTokens,
-      5000n, // Redeem all
-      bob.tokenAddress,
-      bob, // Bob signs for his tokens
-    );
-    console.log(`Redeemed: ${redeemResult.bchReceived} sats`);
-  }
-}
+  }),
+});
+const { market } = await createResponse.json();
+console.log(`Market: ${market.id} - Status: ${market.status}`);
 
-demo().catch(console.error);
+// 2. Place orders (via orderbook)
+// YES BUY order at $0.60
+await fetch('http://localhost:3003/orders', {
+  method: 'POST',
+  body: JSON.stringify({
+    marketId: market.id,
+    side: 'buy',
+    tokenType: 'YES',
+    amount: '1000000',  // 10 shares
+    price: '60000000',  // $0.60
+    // ... signature, etc.
+  }),
+});
+
+// NO BUY order at $0.40 - triggers cross-book match!
+await fetch('http://localhost:3003/orders', {
+  method: 'POST',
+  body: JSON.stringify({
+    marketId: market.id,
+    side: 'buy',
+    tokenType: 'NO',
+    amount: '1000000',  // 10 shares
+    price: '40000000',  // $0.40
+    // ... signature, etc.
+  }),
+});
+// → Tokens automatically distributed to both buyers!
+
+// 3. Resolve market (oracle)
+await fetch(`http://localhost:3002/markets/${market.id}/resolve`, {
+  method: 'POST',
+  body: JSON.stringify({
+    outcome: 'yes',  // YES wins
+  }),
+});
+
+// 4. Redeem winning tokens
+await fetch(`http://localhost:3002/markets/${market.id}/redeem`, {
+  method: 'POST',
+  body: JSON.stringify({
+    tokenUtxo: { txid: '...', vout: 0 },
+    amount: '1000000',
+    recipient: 'bchtest:...',
+  }),
+});
 ```
 
-## Running the Demo
+## Running Tests
 
 ```bash
-# Check wallet balance
+# Test instant market creation
+npx tsx scripts/test-instant-market.ts
+
+# Check wallet balances
 npx tsx scripts/check-balance.ts
 
-# Run full lifecycle demo (pre-mint architecture)
-npx tsx scripts/demo-premint-lifecycle.ts
+# Check coordinator UTXOs
+npx tsx scripts/check-coordinator-utxos.ts
 ```
 
 ## Network Support
 
-- **chipnet**: `createMarketFactory('chipnet', wallet)` ✅ Tested
-- **mainnet**: `createMarketFactory('mainnet', wallet)` ⚠️ Not tested
+- **chipnet**: Development testnet ✅ Tested
+- **mainnet**: Production ⚠️ Not tested
 
 ## Dependencies
 
 - `cashscript` ^0.12.0 - Smart contract SDK
-- `@bitauth/libauth` ^1.19.0 - Cryptographic primitives
+- `@bitauth/libauth` ^3.1.0 - Cryptographic primitives
 
 ## Changelog
 
-### v1.0.0 (December 10, 2025)
-- ✅ Complete market lifecycle working on Chipnet
-- ✅ Pre-mint architecture implemented
-- ✅ Buy, resolve, and redeem all working
-- 📝 Full documentation
+### v2.0.0 (December 21, 2025)
+- 🆕 Instant market creation with pre-minted tokens
+- 🆕 Cross-book matching for token distribution
+- 🆕 Coordinator-based token holding and distribution
+- ⚠️ Removed: On-the-fly minting (CashToken limitation)
+- ⚠️ Removed: Pending market state
+- ⚠️ Removed: MintingOrder covenants (no longer needed)
 
-### Known Limitations
-- Single coordinator wallet (Alice) required
-- No secondary market trading yet
-- Fixed outcome types (YES/NO binary)
+### v1.0.0 (December 10, 2025)
+- ✅ Initial release with on-the-fly minting architecture
+- ✅ Market lifecycle working on Chipnet

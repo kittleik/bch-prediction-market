@@ -3,7 +3,7 @@
 This directory contains CashScript smart contracts for the Bitcoin Cash prediction market platform.
 
 **Status:** ✅ Working on Chipnet (December 2025)  
-**Architecture:** On-the-fly minting (tokens created at first trade)  
+**Architecture:** Instant market creation with pre-minted tokens  
 **Payment:** MUSD stablecoin (CashToken) instead of BCH
 
 ## Overview
@@ -11,15 +11,51 @@ This directory contains CashScript smart contracts for the Bitcoin Cash predicti
 | Contract | Bytes | Purpose | Status |
 |----------|-------|---------|--------|
 | `ConditionalTokensMVP.cash` | 1166 | Core binary prediction market (MUSD) | ✅ In Use |
-| `MultiOutcomeMarket.cash` | 1039 | Multi-outcome events (2-256 outcomes) | ✅ In Use |
-| `MintingOrder.cash` | ~850 | Pre-activation orders (MUSD locked for minting) | ✅ Ready |
-| `BuyOrder.cash` | 1617 | Covenant buy orders (MUSD locked) | ✅ Tested |
-| `SellOrder.cash` | 1583 | Covenant sell orders (tokens locked) | ✅ Tested |
+| `BuyOrder.cash` | 1617 | Covenant buy orders (MUSD locked) | ✅ In Use |
+| `SellOrder.cash` | 1583 | Covenant sell orders (tokens locked) | ✅ In Use |
+| `MultiOutcomeMarket.cash` | 1039 | Multi-outcome events (2-256 outcomes) | ✅ Reference |
+| `MintingOrder.cash` | ~850 | Pre-activation orders | ⚠️ Deprecated |
 | `TradeSettlement.cash` | 986 | Atomic trade settlement | ✅ Reference |
 | `OracleDemo.cash` | 254 | Oracle signature pattern | ✅ Reference |
-| `SimpleToken.cash` | 1022 | CashTokens demo | ✅ Reference |
 
 **Demo:** Run `npm run test:musd-orders` to test MUSD-based covenant orders on chipnet.
+
+---
+
+## Architecture: Instant Pre-mint Model
+
+Markets are created instantly with the full token supply pre-minted at genesis:
+
+```
+MARKET CREATION (Instant)
+┌────────────────────────────────────────────────────────────┐
+│  1. Pre-genesis TX (YES) → creates YES token category      │
+│  2. Pre-genesis TX (NO) → creates NO token category        │
+│  3. Genesis TX:                                            │
+│     - Mints 1 billion YES tokens                          │
+│     - Mints 1 billion NO tokens                           │
+│     - Creates state NFT for contract                      │
+│     - All tokens held by coordinator                      │
+│  → Market IMMEDIATELY ACTIVE                               │
+└────────────────────────────────────────────────────────────┘
+
+CROSS-BOOK MATCHING
+┌────────────────────────────────────────────────────────────┐
+│  When YES BUY + NO BUY orders sum to >= $1.00:            │
+│  • Orderbook detects complementary match                   │
+│  • Coordinator distributes tokens from supply             │
+│  • Both buyers receive their outcome tokens               │
+└────────────────────────────────────────────────────────────┘
+
+SECONDARY TRADING
+┌────────────────────────────────────────────────────────────┐
+│  • BuyOrder covenant: Lock MUSD, receive tokens           │
+│  • SellOrder covenant: Lock tokens, receive MUSD          │
+│  • Atomic swaps between covenants                         │
+└────────────────────────────────────────────────────────────┘
+```
+
+**Why Pre-mint?** CashToken's "minting" NFT capability only creates new NFTs, not fungible tokens. Fungible tokens must be created at genesis time. The pre-mint architecture mints the full supply upfront and distributes on demand.
 
 ---
 
@@ -27,12 +63,12 @@ This directory contains CashScript smart contracts for the Bitcoin Cash predicti
 
 All contracts now use **MUSD stablecoin** (a CashToken) instead of BCH for:
 - Order payments (BuyOrder/SellOrder)
-- Collateral deposits (ConditionalTokensMVP/MultiOutcomeMarket)
+- Collateral tracking
 - Winner redemptions
 
 BCH is still required for:
 - Transaction fees (paid to miners)
-- Dust outputs (~800 sats per token output)
+- Dust outputs (~800-1000 sats per token output)
 
 ### tMUSD for Testing
 
@@ -61,7 +97,7 @@ npm run test:musd-orders
 
 The main smart contract for binary prediction markets. Manages:
 - Market state via mutable NFT commitment
-- MUSD collateral locking
+- MUSD collateral tracking
 - Token redemption after resolution
 
 ### Constructor Parameters
@@ -126,101 +162,6 @@ Oracle resolves the market with signed outcome.
 │ 0x00/01  │ 0x00/01 │  little-endian   │
 └──────────┴─────────┴──────────────────┘
 ```
-
----
-
-## Multi-Outcome Markets: MultiOutcomeMarket
-
-### Purpose
-
-Supports events with 2-256 mutually exclusive outcomes (e.g., "World Cup Winner"). Each outcome is represented by a unique token category.
-
-### Constructor Parameters
-
-```solidity
-contract MultiOutcomeMarket(
-    bytes32 eventId,           // Unique event identifier
-    int numOutcomes,           // Number of outcomes (2-256)
-    pubkey oraclePk,           // Oracle public key
-    int minResolutionBlock,    // Minimum block for resolution
-    bytes32 musdCategory       // MUSD stablecoin token category
-)
-```
-
-### Functions
-
-#### `deposit(int amount)`
-Deposit MUSD collateral during market activation.
-
-#### `resolve(datasig oracleSig, bytes oracleMessage, bytes32 winningCategory)`
-Oracle resolves with the winning outcome.
-
-**Oracle Message Format (37 bytes):**
-```
-┌──────────────────┬─────────────────┬─────────────────┐
-│     Event ID     │  Block Height   │ Winning Outcome │
-│    (32 bytes)    │   (4 bytes)     │    (1 byte)     │
-└──────────────────┴─────────────────┴─────────────────┘
-```
-
-#### `redeem(int redeemAmount)`
-Exchange winning outcome tokens for MUSD.
-
-### Contract State (NFT Commitment - 38 bytes)
-
-```
-┌──────────┬─────────────────┬──────────────────┬───────────────────┐
-│ Resolved │ Winning Outcome │ Resolution Block │ Winning Category  │
-│ (1 byte) │    (1 byte)     │    (4 bytes)     │    (32 bytes)     │
-└──────────┴─────────────────┴──────────────────┴───────────────────┘
-```
-
----
-
-## Minting Order Covenant (Pre-Activation)
-
-### MintingOrder.cash
-
-Locks **MUSD** in a covenant for orders on pending markets (before token categories exist). Prevents "ghost orders" by requiring real funds to be locked on-chain before an order is accepted by the orderbook.
-
-```solidity
-contract MintingOrder(
-    bytes20 makerPkh,           // Maker's pubkey hash (for cancel)
-    bytes20 coordinatorPkh,     // Coordinator's pubkey hash (for fill)
-    int pricePerToken,          // Price per token in MUSD base units
-    bytes20 makerTokenPkh,      // Where to send outcome tokens
-    bytes32 musdCategory        // MUSD stablecoin token category
-)
-```
-
-**Key Differences from BuyOrder:**
-- Only the coordinator can fill (prevents griefing)
-- Token category passed at fill time (allows pre-activation orders)
-- MUSD goes to coordinator escrow (not to a seller)
-
-**Functions:**
-
-#### `coordinatorFill(pubkey coordPk, sig coordSig, bytes32 tokenCategory, int tokenAmount, int tokenOutputIndex, int musdOutputIndex)`
-Called by coordinator when market activates with a complementary match.
-
-**Inputs:**
-- Input N: This MintingOrder covenant (locked MUSD)
-- Other inputs: Pre-genesis UTXOs, complementary MintingOrder, etc.
-
-**Outputs:**
-- At `tokenOutputIndex`: Outcome tokens to maker
-- At `musdOutputIndex`: MUSD to coordinator (escrow)
-
-#### `cancel(pubkey makerPk, sig makerSig)`
-Only the maker can cancel and reclaim MUSD.
-
-**Flow:**
-1. User locks MUSD in MintingOrder covenant
-2. Order submitted to orderbook with covenant proof
-3. Orderbook validates UTXO exists on-chain
-4. When complementary match found, coordinator builds activation TX
-5. Coordinator spends both MintingOrder covenants
-6. New tokens minted and distributed to users
 
 ---
 
@@ -373,6 +314,14 @@ await swapTx.send();
 
 ---
 
+## Deprecated: MintingOrder.cash
+
+⚠️ **This contract is deprecated** with the instant market creation architecture. It was designed for "pending" markets that required activation, but markets are now created instantly with pre-minted tokens.
+
+The contract is kept for reference and backwards compatibility but is no longer used in the main flow.
+
+---
+
 ## Economic Model (MUSD)
 
 With MUSD stablecoin, the economic model is simplified:
@@ -380,12 +329,19 @@ With MUSD stablecoin, the economic model is simplified:
 **Constants:**
 - 1 MUSD = $1.00 USD (stablecoin)
 - MUSD has 6 decimals (1,000,000 base units = 1 MUSD)
-- TOKEN_SCALE = 1 token = 1 MUSD at redemption
+- TOKEN_SCALE = 100,000 raw units = 1 share
+- PRICE_SCALE = 100,000,000 = $1.00
+
+**MUSD Calculation Formula:**
+```
+MUSD = (tokenAmount × price) / 10,000,000
+```
 
 **Example:**
-- Buy 1000 YES @ 0.50 MUSD = 500 MUSD
-- Buy 1000 NO @ 0.50 MUSD = 500 MUSD
-- Total collateral: 1000 MUSD
+- Buy 10 YES @ $0.60:
+  - tokenAmount = 1,000,000 (10 × TOKEN_SCALE)
+  - price = 60,000,000 (0.60 × PRICE_SCALE)
+  - MUSD = (1,000,000 × 60,000,000) / 10,000,000 = 6,000,000 raw = 6 MUSD ✓
 
 **Resolution:**
 - YES wins → YES holders redeem 1 MUSD/token
@@ -407,7 +363,6 @@ With MUSD stablecoin, the economic model is simplified:
 cashc contracts/BuyOrder.cash -o artifacts/BuyOrder.json
 cashc contracts/SellOrder.cash -o artifacts/SellOrder.json
 cashc contracts/ConditionalTokensMVP.cash -o artifacts/ConditionalTokensMVP.json
-cashc contracts/MultiOutcomeMarket.cash -o artifacts/MultiOutcomeMarket.json
 ```
 
 ### Run Tests
@@ -417,11 +372,11 @@ cashc contracts/MultiOutcomeMarket.cash -o artifacts/MultiOutcomeMarket.json
 npm run mint:tmusd      # First time only
 npm run test:musd-orders
 
+# Test instant market creation
+npx tsx scripts/test-instant-market.ts
+
 # All contract tests
 npm run test:contracts
-
-# Multi-outcome market tests
-npm run test:multi-outcome
 ```
 
 ---
@@ -432,27 +387,18 @@ npm run test:multi-outcome
 contracts/
 ├── README.md                  # This file
 ├── ConditionalTokensMVP.cash  # ✅ Binary markets (MUSD collateral)
-├── MultiOutcomeMarket.cash    # ✅ Multi-outcome events (MUSD collateral)
-├── MintingOrder.cash          # ✅ Pre-activation orders (prevents ghost orders)
 ├── BuyOrder.cash              # ✅ Covenant buy orders (MUSD locked)
 ├── SellOrder.cash             # ✅ Covenant sell orders (tokens locked)
+├── MultiOutcomeMarket.cash    # Reference: multi-outcome events
+├── MintingOrder.cash          # ⚠️ Deprecated (kept for reference)
 ├── OracleDemo.cash            # Reference: oracle pattern
 ├── SimpleToken.cash           # Reference: CashTokens pattern
-├── ConditionalTokens.cash     # Reference: legacy BCH version
 └── TradeSettlement.cash       # Reference: atomic settlement
 
 artifacts/
-├── MintingOrder.json          # Compiled MintingOrder
-├── BuyOrder.json              # Compiled BuyOrder (MUSD version)
-├── SellOrder.json             # Compiled SellOrder (MUSD version)
+├── BuyOrder.json              # Compiled BuyOrder
+├── SellOrder.json             # Compiled SellOrder
 ├── ConditionalTokensMVP.json  # Compiled binary market
-├── MultiOutcomeMarket.json    # Compiled multi-outcome market
-└── ...
-
-scripts/
-├── mint-tmusd.ts              # Mint test MUSD on chipnet
-├── test-musd-orders.ts        # Test MUSD-based orders
-├── tmusd-config.json          # tMUSD configuration (auto-generated)
 └── ...
 ```
 
@@ -466,4 +412,4 @@ scripts/
 
 ---
 
-*Last Updated: December 18, 2025*
+*Last Updated: December 21, 2025*

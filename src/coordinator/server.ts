@@ -2,12 +2,12 @@
  * BCH Prediction Market - Coordinator API Server
  * 
  * Backend service that runs with coordinator credentials.
- * Handles market registration and activation (on-the-fly minting).
+ * Handles instant market creation with pre-minted tokens.
  * 
- * ARCHITECTURE (On-the-Fly Minting):
- * - POST /markets registers market OFF-CHAIN (no transactions)
- * - POST /markets/:id/activate triggered on first complementary match
- * - Tokens created dynamically, not pre-minted
+ * ARCHITECTURE (Pre-Minted / Instant Market):
+ * - POST /markets creates market instantly with 1B YES + 1B NO tokens
+ * - All tokens held by coordinator, distributed on order matches
+ * - POST /markets/:id/distribute transfers tokens to buyers
  * 
  * Run: npm run coordinator
  */
@@ -43,6 +43,9 @@ import {
   OrderTokenType,
   MintingNftUtxo,
   MarketOutcome,
+  InstantMarket,
+  TOTAL_TOKEN_SUPPLY,
+  TOKEN_DECIMALS,
 } from '../sdk/types.js';
 import { Contract } from 'cashscript';
 import ConditionalTokensArtifact from '../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
@@ -67,6 +70,17 @@ import MultiOutcomeMarketArtifact from '../../artifacts/MultiOutcomeMarket.json'
  * 
  * If already a token address, returns unchanged.
  */
+/**
+ * Ensure address has proper network prefix
+ */
+function ensurePrefixGlobal(addr: string): string {
+  if (!addr.includes(':')) {
+    // Address missing prefix - add bchtest: for chipnet
+    return `bchtest:${addr}`;
+  }
+  return addr;
+}
+
 function toTokenAddress(address: string): string {
   const decoded = decodeCashAddress(address);
   if (typeof decoded === 'string') {
@@ -112,7 +126,7 @@ const ORDERBOOK_URL = 'http://localhost:3003';
 
 /**
  * Stored market (in-memory registry)
- * Supports both pending and active markets
+ * Uses instant market creation with pre-minted tokens
  */
 interface StoredMarket {
   id: string;
@@ -121,28 +135,33 @@ interface StoredMarket {
   minResolutionBlock: number;
   createdAt: string;
   
-  // Status: pending (just registered) or active (first trade done)
+  // Status: 'active' immediately after creation (instant markets)
+  // Legacy 'pending' status no longer used for new markets
   status: 'pending' | 'active';
   
   // Linked markets fields (when part of a multi-outcome group)
   linkedGroupId?: string;        // ID of the LinkedMarkets group
   linkedOutcomeIndex?: number;   // Which outcome this market represents (0-based)
   
-  // Active market fields (set after activation)
+  // Market fields (set on creation for instant markets)
   contractAddress?: string;
   tokenAddress?: string;
   yesCategory?: string;           // Token category (hex, little-endian)
   yesCategoryTxid?: string;       // Genesis txid for YES tokens
   noCategory?: string;            // Token category (hex, little-endian)
   noCategoryTxid?: string;        // Genesis txid for NO tokens
-  genesisTxid?: string;           // Combined activation TX
+  genesisTxid?: string;           // Genesis TX (creates all tokens)
   activatedAt?: string;
   
-  // Minting NFT UTXOs (coordinator keeps these for future mints)
+  // Pre-minted supply (instant markets)
+  totalSupply?: string;           // Total supply per token type (1B)
+  yesCirculating?: string;        // YES tokens distributed to users
+  noCirculating?: string;         // NO tokens distributed to users
+  musdCollateral?: string;        // MUSD collected from distributions
+  
+  // Legacy fields (for backwards compatibility)
   yesMintingNftUtxo?: MintingNftUtxo;
   noMintingNftUtxo?: MintingNftUtxo;
-  
-  // Supply tracking
   yesMintedSupply?: string;
   noMintedSupply?: string;
   
@@ -212,8 +231,8 @@ const pendingMarkets = new Map<string, PendingMarket>();
 // Health check
 app.get('/', (c) => {
   const allMarkets = Array.from(marketRegistry.values());
-  const pending = allMarkets.filter(m => m.status === 'pending').length;
   const active = allMarkets.filter(m => m.status === 'active').length;
+  const pending = allMarkets.filter(m => m.status === 'pending').length;
   
   return c.json({ 
     service: 'BCH Prediction Market - Coordinator API',
@@ -222,10 +241,11 @@ app.get('/', (c) => {
     coordinator: coordinator.address,
     markets: {
       total: marketRegistry.size,
-      pending,
       active,
+      pending, // Legacy - should be 0 for new markets
     },
-    architecture: 'on-the-fly-minting',
+    architecture: 'instant-premint',
+    tokenSupply: TOTAL_TOKEN_SUPPLY.toString(),
   });
 });
 
@@ -262,10 +282,12 @@ app.get('/markets/:id', (c) => {
 });
 
 /**
- * Register a new market (OFF-CHAIN ONLY)
+ * Create a new market (INSTANT - with pre-minted tokens)
  * 
- * No on-chain transactions occur. Market starts as 'pending'.
- * Token categories created when first complementary orders match.
+ * This creates the market instantly with 1 billion YES and 1 billion NO tokens.
+ * All tokens are held by the coordinator and distributed when orders match.
+ * 
+ * Body: { question: string, minResolutionBlock?: number }
  */
 app.post('/markets', async (c) => {
   try {
@@ -276,49 +298,223 @@ app.post('/markets', async (c) => {
       return c.json({ error: 'Question is required' }, 400);
     }
     
-    console.log('\n[Coordinator] Registering new market (off-chain)...');
+    console.log('\n[Coordinator] Creating instant market with pre-minted tokens...');
     console.log(`Question: ${question}`);
+    console.log(`Total supply: ${TOTAL_TOKEN_SUPPLY} per token type (YES/NO)`);
     
-    // Register market using factory (NO ON-CHAIN TX)
-    const pendingMarket = factory.registerMarket({
-      question,
-      oraclePk: oracle.publicKey,
-      minResolutionBlock,
-    });
+    // Generate unique market ID
+    const marketId = `market_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     
-    // Store pending market object for later activation
-    pendingMarkets.set(pendingMarket.id, pendingMarket);
+    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    
+    // Step 1: Create pre-genesis UTXO for YES category
+    console.log('[Coordinator] Creating pre-genesis UTXO for YES...');
+    const utxos1 = await provider.getUtxos(coordinator.address);
+    const fundingUtxo1 = utxos1.find(u => !u.token && u.satoshis >= 5000n);
+    
+    if (!fundingUtxo1) {
+      return c.json({ error: 'Coordinator needs BCH for pre-genesis' }, 500);
+    }
+    
+    const yesPreGenesisTx = new TransactionBuilder({ provider })
+      .addInput(fundingUtxo1, sigTemplate.unlockP2PKH())
+      .addOutput({ to: coordinator.address, amount: 1000n });
+    
+    const yesChange = fundingUtxo1.satoshis - 1500n;
+    if (yesChange > 546n) {
+      yesPreGenesisTx.addOutput({ to: coordinator.address, amount: yesChange });
+    }
+    
+    const yesPreGenesisResult = await yesPreGenesisTx.send();
+    const yesPreGenesisTxid = typeof yesPreGenesisResult === 'string' ? yesPreGenesisResult : yesPreGenesisResult.txid;
+    console.log(`  YES pre-genesis TX: ${yesPreGenesisTxid}`);
+    
+    // Wait for propagation
+    await new Promise(r => setTimeout(r, 2000));
+    
+    // Step 2: Create pre-genesis UTXO for NO category
+    console.log('[Coordinator] Creating pre-genesis UTXO for NO...');
+    const utxos2 = await provider.getUtxos(coordinator.address);
+    const fundingUtxo2 = utxos2.find(u => !u.token && u.satoshis >= 5000n && u.txid !== yesPreGenesisTxid);
+    
+    if (!fundingUtxo2) {
+      return c.json({ error: 'Coordinator needs more BCH for pre-genesis' }, 500);
+    }
+    
+    const noPreGenesisTx = new TransactionBuilder({ provider })
+      .addInput(fundingUtxo2, sigTemplate.unlockP2PKH())
+      .addOutput({ to: coordinator.address, amount: 1000n });
+    
+    const noChange = fundingUtxo2.satoshis - 1500n;
+    if (noChange > 546n) {
+      noPreGenesisTx.addOutput({ to: coordinator.address, amount: noChange });
+    }
+    
+    const noPreGenesisResult = await noPreGenesisTx.send();
+    const noPreGenesisTxid = typeof noPreGenesisResult === 'string' ? noPreGenesisResult : noPreGenesisResult.txid;
+    console.log(`  NO pre-genesis TX: ${noPreGenesisTxid}`);
+    
+    // Wait for propagation
+    console.log('[Coordinator] Waiting for pre-genesis propagation...');
+    await new Promise(r => setTimeout(r, 5000));
+    
+    // Step 3: Build genesis transaction with full supply
+    console.log('[Coordinator] Building genesis transaction with full supply...');
+    
+    // Get UTXOs for genesis
+    const allUtxos = await provider.getUtxos(coordinator.address);
+    
+    // Find the pre-genesis UTXOs
+    const yesPreGenesisUtxo = allUtxos.find(u => u.txid === yesPreGenesisTxid && u.vout === 0);
+    const noPreGenesisUtxo = allUtxos.find(u => u.txid === noPreGenesisTxid && u.vout === 0);
+    
+    if (!yesPreGenesisUtxo || !noPreGenesisUtxo) {
+      return c.json({ 
+        error: 'Pre-genesis UTXOs not found',
+        yesFound: !!yesPreGenesisUtxo,
+        noFound: !!noPreGenesisUtxo,
+      }, 500);
+    }
+    
+    // Find funding UTXO for dust outputs
+    const fundingUtxo = allUtxos.find(u => 
+      !u.token && 
+      u.satoshis >= 10000n && 
+      u.txid !== yesPreGenesisTxid && 
+      u.txid !== noPreGenesisTxid
+    );
+    
+    if (!fundingUtxo) {
+      return c.json({ error: 'Coordinator needs BCH for genesis transaction' }, 500);
+    }
+    
+    // Create the contract for this market (used for resolution)
+    const yesCategoryBytes = hexToBin(yesPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || yesPreGenesisTxid);
+    const noCategoryBytes = hexToBin(noPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || noPreGenesisTxid);
+    const musdCategoryBytes = getMusdCategoryBytes();
+    
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(minResolutionBlock), musdCategoryBytes],
+      { provider },
+    );
+    
+    // Build genesis transaction
+    // Inputs: YES pre-genesis (vout 0), NO pre-genesis (vout 0), BCH funding
+    // Outputs:
+    //   0: Contract state NFT (mutable, for resolution tracking)
+    //   1: All YES tokens to coordinator (1 billion)
+    //   2: All NO tokens to coordinator (1 billion)
+    //   3: BCH change
+    
+    const initialState = new Uint8Array(6); // resolved (0) + outcome (0) + block (0)
+    
+    let tx = new TransactionBuilder({ provider })
+      .addInput(yesPreGenesisUtxo, sigTemplate.unlockP2PKH())
+      .addInput(noPreGenesisUtxo, sigTemplate.unlockP2PKH())
+      .addInput(fundingUtxo, sigTemplate.unlockP2PKH())
+      // Output 0: Contract state NFT
+      .addOutput({
+        to: contract.tokenAddress,
+        amount: 5000n,
+        token: {
+          category: yesPreGenesisTxid, // State NFT uses YES category
+          amount: 0n,
+          nft: {
+            capability: 'mutable',
+            commitment: Buffer.from(initialState).toString('hex'),
+          },
+        },
+      })
+      // Output 1: All YES tokens to coordinator
+      .addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: yesPreGenesisTxid,
+          amount: TOTAL_TOKEN_SUPPLY,
+        },
+      })
+      // Output 2: All NO tokens to coordinator
+      .addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: noPreGenesisTxid,
+          amount: TOTAL_TOKEN_SUPPLY,
+        },
+      });
+    
+    // BCH change
+    const inputTotal = yesPreGenesisUtxo.satoshis + noPreGenesisUtxo.satoshis + fundingUtxo.satoshis;
+    const outputTotal = 5000n + 1000n + 1000n; // state + YES + NO
+    const fee = 1000n;
+    const changeAmount = inputTotal - outputTotal - fee;
+    
+    if (changeAmount > 546n) {
+      tx = tx.addOutput({ to: coordinator.address, amount: changeAmount });
+    }
+    
+    // Send genesis transaction
+    const genesisResult = await tx.send();
+    const genesisTxid = typeof genesisResult === 'string' ? genesisResult : genesisResult.txid;
+    
+    console.log(`[Coordinator] Genesis TX: ${genesisTxid}`);
+    console.log(`[Coordinator] YES tokens minted: ${TOTAL_TOKEN_SUPPLY}`);
+    console.log(`[Coordinator] NO tokens minted: ${TOTAL_TOKEN_SUPPLY}`);
+    console.log(`[Coordinator] Contract address: ${contract.address}`);
+    
+    // Category hex (little-endian)
+    const yesCategoryHex = yesPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || yesPreGenesisTxid;
+    const noCategoryHex = noPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || noPreGenesisTxid;
     
     // Store in registry
     const storedMarket: StoredMarket = {
-      id: pendingMarket.id,
+      id: marketId,
       question,
       oraclePk: Buffer.from(oracle.publicKey).toString('hex'),
       minResolutionBlock,
       createdAt: new Date().toISOString(),
-      status: 'pending',
+      status: 'active', // Instantly active!
+      contractAddress: contract.address,
+      tokenAddress: contract.tokenAddress,
+      yesCategory: yesCategoryHex,
+      yesCategoryTxid: yesPreGenesisTxid,
+      noCategory: noCategoryHex,
+      noCategoryTxid: noPreGenesisTxid,
+      genesisTxid,
+      activatedAt: new Date().toISOString(),
+      totalSupply: TOTAL_TOKEN_SUPPLY.toString(),
+      yesCirculating: '0',
+      noCirculating: '0',
+      musdCollateral: '0',
     };
     
     marketRegistry.set(storedMarket.id, storedMarket);
     
-    console.log(`[Coordinator] Market registered: ${storedMarket.id}`);
-    console.log(`[Coordinator] Status: PENDING (no on-chain TX yet)`);
-    console.log(`[Coordinator] Token categories: Will be created on first trade`);
+    console.log(`[Coordinator] Market created: ${storedMarket.id}`);
+    console.log(`[Coordinator] Status: ACTIVE (ready to trade immediately)`);
     
-    // Register with order book server (for pending order collection)
+    // Register with order book server
     const orderBookRegistered = await registerWithOrderBook(storedMarket);
     
     return c.json({
       success: true,
       market: storedMarket,
+      transactions: {
+        yesPreGenesis: yesPreGenesisTxid,
+        noPreGenesis: noPreGenesisTxid,
+        genesis: genesisTxid,
+      },
       orderBookRegistered,
-      message: 'Market registered off-chain. Activate with first complementary orders.',
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${genesisTxid}`,
+      message: 'Market created instantly with pre-minted tokens. Ready to trade!',
     });
     
   } catch (error: any) {
-    console.error('[Coordinator] Market registration failed:', error);
+    console.error('[Coordinator] Market creation failed:', error);
     return c.json({ 
-      error: 'Market registration failed',
+      error: 'Market creation failed',
       message: error.message,
     }, 500);
   }
@@ -701,6 +897,567 @@ app.post('/markets/:id/mint', async (c) => {
     console.error('[Coordinator] Mint failed:', error);
     return c.json({ 
       error: 'Minting failed',
+      message: error.message,
+    }, 500);
+  }
+});
+
+/**
+ * Mint a pair of tokens (YES + NO) for cross-book matching
+ * 
+ * Called by the orderbook when complementary YES BUY + NO BUY orders
+ * have prices that sum to >= $1.00.
+ * 
+ * This creates new token pairs and distributes them atomically.
+ * In the future, this should use covenants to spend locked MUSD.
+ * 
+ * Body: {
+ *   amount: string,              // Token amount to mint
+ *   yesRecipientTokenAddress: string,
+ *   noRecipientTokenAddress: string,
+ *   yesMusdAmount?: string,      // MUSD locked by YES buyer
+ *   noMusdAmount?: string,       // MUSD locked by NO buyer
+ *   yesCovenant?: { lockTxid, lockVout, covenantAddress },
+ *   noCovenant?: { lockTxid, lockVout, covenantAddress },
+ * }
+ */
+app.post('/markets/:id/mint-pair', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { 
+      amount, 
+      yesRecipientTokenAddress, 
+      noRecipientTokenAddress,
+      yesMusdAmount,
+      noMusdAmount,
+    } = body;
+    
+    const storedMarket = marketRegistry.get(id);
+    if (!storedMarket) {
+      return c.json({ error: 'Market not found' }, 404);
+    }
+    
+    if (storedMarket.status !== 'active') {
+      return c.json({ 
+        error: 'Market not active',
+        message: 'Activate market first with /activate endpoint',
+      }, 400);
+    }
+    
+    if (!amount || !yesRecipientTokenAddress || !noRecipientTokenAddress) {
+      return c.json({
+        error: 'Missing required fields',
+        required: ['amount', 'yesRecipientTokenAddress', 'noRecipientTokenAddress'],
+      }, 400);
+    }
+    
+    const tokenAmount = BigInt(amount);
+    
+    // Convert recipient addresses to token addresses (z-prefix)
+    // This is required because tokens can only be sent to token-aware addresses
+    let yesTokenAddr: string;
+    let noTokenAddr: string;
+    
+    try {
+      const yesWithPrefix = ensurePrefixGlobal(yesRecipientTokenAddress);
+      console.log(`[Coordinator] Converting YES address: ${yesWithPrefix}`);
+      yesTokenAddr = toTokenAddress(yesWithPrefix);
+    } catch (e: any) {
+      console.error(`[Coordinator] YES address conversion failed:`, e.message);
+      return c.json({
+        error: 'Invalid YES recipient address',
+        message: `Could not convert ${yesRecipientTokenAddress} to token address: ${e.message}`,
+      }, 400);
+    }
+    
+    try {
+      const noWithPrefix = ensurePrefixGlobal(noRecipientTokenAddress);
+      console.log(`[Coordinator] Converting NO address: ${noWithPrefix}`);
+      noTokenAddr = toTokenAddress(noWithPrefix);
+    } catch (e: any) {
+      console.error(`[Coordinator] NO address conversion failed:`, e.message);
+      return c.json({
+        error: 'Invalid NO recipient address',
+        message: `Could not convert ${noRecipientTokenAddress} to token address: ${e.message}`,
+      }, 400);
+    }
+    
+    console.log(`\n[Coordinator] 🎯 Minting token pair for cross-book match...`);
+    console.log(`  Market: ${id}`);
+    console.log(`  Amount: ${tokenAmount} tokens`);
+    console.log(`  YES recipient: ${yesRecipientTokenAddress} → ${yesTokenAddr}`);
+    console.log(`  NO recipient: ${noRecipientTokenAddress} → ${noTokenAddr}`);
+    if (yesMusdAmount) console.log(`  YES MUSD: ${formatMusd(BigInt(yesMusdAmount))} MUSD`);
+    if (noMusdAmount) console.log(`  NO MUSD: ${formatMusd(BigInt(noMusdAmount))} MUSD`);
+    
+    // Find both minting NFTs
+    const coordinatorTokens = await provider.getUtxos(coordinator.tokenAddress);
+    
+    console.log(`[Coordinator] Looking for minting NFTs...`);
+    console.log(`  Expected YES category: ${storedMarket.yesCategoryTxid}`);
+    console.log(`  Expected NO category: ${storedMarket.noCategoryTxid}`);
+    console.log(`  Total coordinator token UTXOs: ${coordinatorTokens.length}`);
+    
+    const yesMintingNft = coordinatorTokens.find(u =>
+      u.token?.category === storedMarket.yesCategoryTxid &&
+      u.token?.nft?.capability === 'minting'
+    );
+    
+    const noMintingNft = coordinatorTokens.find(u =>
+      u.token?.category === storedMarket.noCategoryTxid &&
+      u.token?.nft?.capability === 'minting'
+    );
+    
+    if (!yesMintingNft) {
+      // Debug: show what categories we have
+      const allMinting = coordinatorTokens.filter(u => u.token?.nft?.capability === 'minting');
+      console.log(`[Coordinator] Available minting NFTs (${allMinting.length}):`);
+      allMinting.slice(0, 5).forEach(m => console.log(`    - ${m.token?.category}`));
+      
+      return c.json({ 
+        error: 'YES minting NFT not found',
+        message: 'Coordinator does not hold the YES minting NFT',
+      }, 500);
+    }
+    
+    if (!noMintingNft) {
+      return c.json({ 
+        error: 'NO minting NFT not found',
+        message: 'Coordinator does not hold the NO minting NFT',
+      }, 500);
+    }
+    
+    console.log(`[Coordinator] ✅ Found YES minting NFT: ${yesMintingNft.txid}:${yesMintingNft.vout}`);
+    console.log(`    Category: ${yesMintingNft.token?.category}`);
+    console.log(`    Capability: ${yesMintingNft.token?.nft?.capability}`);
+    console.log(`    FT amount: ${yesMintingNft.token?.amount}`);
+    console.log(`[Coordinator] ✅ Found NO minting NFT: ${noMintingNft.txid}:${noMintingNft.vout}`);
+    console.log(`    Category: ${noMintingNft.token?.category}`);
+    console.log(`    Capability: ${noMintingNft.token?.nft?.capability}`);
+    console.log(`    FT amount: ${noMintingNft.token?.amount}`);
+    
+    // Get BCH for fees
+    const bchUtxos = await provider.getUtxos(coordinator.address);
+    const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
+    
+    if (!feeUtxo) {
+      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+    }
+    
+    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    
+    // Build transaction to mint both YES and NO tokens
+    // Inputs: YES minting NFT, NO minting NFT, BCH for fees
+    // Outputs: 
+    //   1. Keep YES minting NFT
+    //   2. YES tokens to buyer
+    //   3. Keep NO minting NFT
+    //   4. NO tokens to buyer
+    //   5. Change
+    
+    // Mint YES and NO tokens in separate transactions
+    // (Minting from multiple categories in one TX has issues)
+    
+    console.log(`[Coordinator] Minting YES tokens...`);
+    
+    // Transaction 1: Mint YES tokens
+    const yesTx = new TransactionBuilder({ provider })
+      .addInput(yesMintingNft, sigTemplate.unlockP2PKH())
+      .addInput(feeUtxo, sigTemplate.unlockP2PKH())
+      // Output 0: Keep YES minting NFT
+      .addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: yesMintingNft.token!.category,
+          amount: 0n,
+          nft: {
+            capability: 'minting',
+            commitment: '',
+          },
+        },
+      })
+      // Output 1: YES tokens to recipient
+      .addOutput({
+        to: yesTokenAddr,
+        amount: 1000n,
+        token: {
+          category: yesMintingNft.token!.category,
+          amount: tokenAmount,
+        },
+      });
+    
+    // Change for YES tx
+    const yesFee = 500n;
+    const yesChange = yesMintingNft.satoshis + feeUtxo.satoshis - 2000n - yesFee;
+    if (yesChange > 546n) {
+      yesTx.addOutput({ to: coordinator.address, amount: yesChange });
+    }
+    
+    const yesResult = await yesTx.send();
+    const yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
+    console.log(`[Coordinator] ✅ YES tokens minted: ${yesTxid}`);
+    
+    // Wait a moment for the first transaction to propagate
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    
+    console.log(`[Coordinator] Minting NO tokens...`);
+    
+    // Get fresh fee UTXO for second transaction
+    const bchUtxos2 = await provider.getUtxos(coordinator.address);
+    const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
+    
+    if (!feeUtxo2) {
+      // Return partial success
+      return c.json({
+        success: true,
+        partial: true,
+        yesTxid,
+        amount: tokenAmount.toString(),
+        yesRecipient: yesTokenAddr,
+        error: 'Could not mint NO tokens - no fee UTXO available',
+      });
+    }
+    
+    // Transaction 2: Mint NO tokens
+    const noTx = new TransactionBuilder({ provider })
+      .addInput(noMintingNft, sigTemplate.unlockP2PKH())
+      .addInput(feeUtxo2, sigTemplate.unlockP2PKH())
+      // Output 0: Keep NO minting NFT
+      .addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: noMintingNft.token!.category,
+          amount: 0n,
+          nft: {
+            capability: 'minting',
+            commitment: '',
+          },
+        },
+      })
+      // Output 1: NO tokens to recipient
+      .addOutput({
+        to: noTokenAddr,
+        amount: 1000n,
+        token: {
+          category: noMintingNft.token!.category,
+          amount: tokenAmount,
+        },
+      });
+    
+    // Change for NO tx
+    const noFee = 500n;
+    const noChange = noMintingNft.satoshis + feeUtxo2.satoshis - 2000n - noFee;
+    if (noChange > 546n) {
+      noTx.addOutput({ to: coordinator.address, amount: noChange });
+    }
+    
+    const noResult = await noTx.send();
+    const noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
+    console.log(`[Coordinator] ✅ NO tokens minted: ${noTxid}`);
+    
+    const txid = `${yesTxid},${noTxid}`;
+    
+    // Update supply tracking
+    storedMarket.yesMintedSupply = (BigInt(storedMarket.yesMintedSupply || '0') + tokenAmount).toString();
+    storedMarket.noMintedSupply = (BigInt(storedMarket.noMintedSupply || '0') + tokenAmount).toString();
+    
+    console.log(`[Coordinator] ✅ Minted ${tokenAmount} YES + ${tokenAmount} NO tokens`);
+    console.log(`[Coordinator]   YES TX: ${yesTxid}`);
+    console.log(`[Coordinator]   NO TX: ${noTxid}`);
+    console.log(`[Coordinator]   YES Explorer: https://chipnet.imaginary.cash/tx/${yesTxid}`);
+    console.log(`[Coordinator]   NO Explorer: https://chipnet.imaginary.cash/tx/${noTxid}`);
+    
+    return c.json({
+      success: true,
+      txid: yesTxid, // Primary txid for backwards compatibility
+      yesTxid,
+      noTxid,
+      amount: tokenAmount.toString(),
+      yesRecipient: yesTokenAddr,
+      noRecipient: noTokenAddr,
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${yesTxid}`,
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Mint-pair failed:', error);
+    return c.json({ 
+      error: 'Minting pair failed',
+      message: error.message,
+    }, 500);
+  }
+});
+
+/**
+ * Distribute tokens from coordinator supply to buyers
+ * 
+ * Called when YES BUY + NO BUY orders match (cross-book match).
+ * Transfers pre-minted tokens from coordinator to buyers.
+ * 
+ * Body: {
+ *   amount: string,              // Token amount to distribute
+ *   yesRecipient: string,        // YES buyer's token address
+ *   noRecipient: string,         // NO buyer's token address
+ *   yesMusdAmount?: string,      // MUSD to collect from YES buyer
+ *   noMusdAmount?: string,       // MUSD to collect from NO buyer
+ * }
+ */
+app.post('/markets/:id/distribute', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { 
+      amount, 
+      yesRecipient, 
+      noRecipient,
+      yesMusdAmount,
+      noMusdAmount,
+    } = body;
+    
+    const storedMarket = marketRegistry.get(id);
+    if (!storedMarket) {
+      return c.json({ error: 'Market not found' }, 404);
+    }
+    
+    if (storedMarket.status !== 'active') {
+      return c.json({ 
+        error: 'Market not active',
+        message: 'Market must be created before distribution',
+      }, 400);
+    }
+    
+    if (!amount || !yesRecipient || !noRecipient) {
+      return c.json({
+        error: 'Missing required fields',
+        required: ['amount', 'yesRecipient', 'noRecipient'],
+      }, 400);
+    }
+    
+    const tokenAmount = BigInt(amount);
+    
+    // Check we have enough tokens in supply
+    const yesCirculating = BigInt(storedMarket.yesCirculating || '0');
+    const noCirculating = BigInt(storedMarket.noCirculating || '0');
+    const totalSupply = BigInt(storedMarket.totalSupply || TOTAL_TOKEN_SUPPLY.toString());
+    const yesAvailable = totalSupply - yesCirculating;
+    const noAvailable = totalSupply - noCirculating;
+    
+    if (tokenAmount > yesAvailable || tokenAmount > noAvailable) {
+      return c.json({
+        error: 'Insufficient token supply',
+        requested: tokenAmount.toString(),
+        yesAvailable: yesAvailable.toString(),
+        noAvailable: noAvailable.toString(),
+      }, 400);
+    }
+    
+    // Convert recipient addresses to token addresses (z-prefix)
+    let yesTokenAddr: string;
+    let noTokenAddr: string;
+    
+    try {
+      yesTokenAddr = toTokenAddress(ensurePrefixGlobal(yesRecipient));
+    } catch (e: any) {
+      return c.json({
+        error: 'Invalid YES recipient address',
+        message: e.message,
+      }, 400);
+    }
+    
+    try {
+      noTokenAddr = toTokenAddress(ensurePrefixGlobal(noRecipient));
+    } catch (e: any) {
+      return c.json({
+        error: 'Invalid NO recipient address',
+        message: e.message,
+      }, 400);
+    }
+    
+    console.log(`\n[Coordinator] 🎯 Distributing tokens for cross-book match...`);
+    console.log(`  Market: ${id}`);
+    console.log(`  Amount: ${tokenAmount} tokens`);
+    console.log(`  YES recipient: ${yesTokenAddr}`);
+    console.log(`  NO recipient: ${noTokenAddr}`);
+    if (yesMusdAmount) console.log(`  YES MUSD: ${formatMusd(BigInt(yesMusdAmount))} MUSD`);
+    if (noMusdAmount) console.log(`  NO MUSD: ${formatMusd(BigInt(noMusdAmount))} MUSD`);
+    
+    // Find coordinator's token UTXOs
+    const coordinatorTokens = await provider.getUtxos(coordinator.tokenAddress);
+    
+    const yesTokenUtxo = coordinatorTokens.find(u =>
+      u.token?.category === storedMarket.yesCategoryTxid &&
+      !u.token?.nft && // Fungible only (not the state NFT)
+      u.token?.amount >= tokenAmount
+    );
+    
+    const noTokenUtxo = coordinatorTokens.find(u =>
+      u.token?.category === storedMarket.noCategoryTxid &&
+      !u.token?.nft && // Fungible only
+      u.token?.amount >= tokenAmount
+    );
+    
+    if (!yesTokenUtxo) {
+      return c.json({ 
+        error: 'Insufficient YES token balance',
+        message: 'Coordinator does not have enough YES tokens',
+      }, 500);
+    }
+    
+    if (!noTokenUtxo) {
+      return c.json({ 
+        error: 'Insufficient NO token balance',
+        message: 'Coordinator does not have enough NO tokens',
+      }, 500);
+    }
+    
+    console.log(`[Coordinator] ✅ Found YES tokens: ${yesTokenUtxo.token?.amount}`);
+    console.log(`[Coordinator] ✅ Found NO tokens: ${noTokenUtxo.token?.amount}`);
+    
+    // Get BCH for fees
+    const bchUtxos = await provider.getUtxos(coordinator.address);
+    const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
+    
+    if (!feeUtxo) {
+      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+    }
+    
+    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    
+    // Distribute YES and NO tokens in separate transactions for simplicity
+    // Transaction 1: YES tokens to buyer
+    console.log(`[Coordinator] Sending YES tokens...`);
+    
+    let yesTx = new TransactionBuilder({ provider })
+      .addInput(yesTokenUtxo, sigTemplate.unlockP2PKH())
+      .addInput(feeUtxo, sigTemplate.unlockP2PKH())
+      // Output 0: YES tokens to recipient
+      .addOutput({
+        to: yesTokenAddr,
+        amount: 1000n,
+        token: {
+          category: yesTokenUtxo.token!.category,
+          amount: tokenAmount,
+        },
+      });
+    
+    // YES token change back to coordinator
+    const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
+    if (yesTokenChange > 0n) {
+      yesTx = yesTx.addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: yesTokenUtxo.token!.category,
+          amount: yesTokenChange,
+        },
+      });
+    }
+    
+    // BCH change
+    const yesFee = 500n;
+    const yesBchChange = yesTokenUtxo.satoshis + feeUtxo.satoshis - 1000n - (yesTokenChange > 0n ? 1000n : 0n) - yesFee;
+    if (yesBchChange > 546n) {
+      yesTx = yesTx.addOutput({ to: coordinator.address, amount: yesBchChange });
+    }
+    
+    const yesResult = await yesTx.send();
+    const yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
+    console.log(`[Coordinator] ✅ YES tokens sent: ${yesTxid}`);
+    
+    // Wait for propagation
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    
+    // Transaction 2: NO tokens to buyer
+    console.log(`[Coordinator] Sending NO tokens...`);
+    
+    // Get fresh fee UTXO
+    const bchUtxos2 = await provider.getUtxos(coordinator.address);
+    const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
+    
+    if (!feeUtxo2) {
+      return c.json({
+        success: true,
+        partial: true,
+        yesTxid,
+        amount: tokenAmount.toString(),
+        yesRecipient: yesTokenAddr,
+        error: 'Could not send NO tokens - no fee UTXO available',
+      });
+    }
+    
+    let noTx = new TransactionBuilder({ provider })
+      .addInput(noTokenUtxo, sigTemplate.unlockP2PKH())
+      .addInput(feeUtxo2, sigTemplate.unlockP2PKH())
+      // Output 0: NO tokens to recipient
+      .addOutput({
+        to: noTokenAddr,
+        amount: 1000n,
+        token: {
+          category: noTokenUtxo.token!.category,
+          amount: tokenAmount,
+        },
+      });
+    
+    // NO token change back to coordinator
+    const noTokenChange = noTokenUtxo.token!.amount - tokenAmount;
+    if (noTokenChange > 0n) {
+      noTx = noTx.addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: noTokenUtxo.token!.category,
+          amount: noTokenChange,
+        },
+      });
+    }
+    
+    // BCH change
+    const noFee = 500n;
+    const noBchChange = noTokenUtxo.satoshis + feeUtxo2.satoshis - 1000n - (noTokenChange > 0n ? 1000n : 0n) - noFee;
+    if (noBchChange > 546n) {
+      noTx = noTx.addOutput({ to: coordinator.address, amount: noBchChange });
+    }
+    
+    const noResult = await noTx.send();
+    const noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
+    console.log(`[Coordinator] ✅ NO tokens sent: ${noTxid}`);
+    
+    // Update circulating supply
+    storedMarket.yesCirculating = (yesCirculating + tokenAmount).toString();
+    storedMarket.noCirculating = (noCirculating + tokenAmount).toString();
+    
+    // Update MUSD collateral (if provided)
+    if (yesMusdAmount || noMusdAmount) {
+      const currentMusd = BigInt(storedMarket.musdCollateral || '0');
+      const newMusd = currentMusd + BigInt(yesMusdAmount || '0') + BigInt(noMusdAmount || '0');
+      storedMarket.musdCollateral = newMusd.toString();
+    }
+    
+    marketRegistry.set(id, storedMarket);
+    
+    console.log(`[Coordinator] ✅ Distribution complete!`);
+    console.log(`[Coordinator]   YES TX: ${yesTxid}`);
+    console.log(`[Coordinator]   NO TX: ${noTxid}`);
+    console.log(`[Coordinator]   Circulating: YES=${storedMarket.yesCirculating}, NO=${storedMarket.noCirculating}`);
+    
+    return c.json({
+      success: true,
+      yesTxid,
+      noTxid,
+      amount: tokenAmount.toString(),
+      yesRecipient: yesTokenAddr,
+      noRecipient: noTokenAddr,
+      yesCirculating: storedMarket.yesCirculating,
+      noCirculating: storedMarket.noCirculating,
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${yesTxid}`,
+    });
+    
+  } catch (error: any) {
+    console.error('[Coordinator] Distribution failed:', error);
+    return c.json({ 
+      error: 'Distribution failed',
       message: error.message,
     }, 500);
   }

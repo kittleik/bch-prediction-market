@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 16, 2025  
+**Last Updated:** December 21, 2025  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -13,7 +13,9 @@ The BCH Prediction Market is a decentralized prediction market platform using Bi
 
 **Key Features:**
 - **MUSD Payments**: All collateral in MUSD stablecoin ($1 USD)
-- **On-the-Fly Minting**: Tokens created when first complementary trade occurs
+- **Instant Market Creation**: Markets are immediately active with pre-minted token supply
+- **Pre-minted Tokens**: 1 billion YES + 1 billion NO tokens created at genesis
+- **Cross-Book Matching**: Complementary YES/NO buy orders trigger token distribution
 - **Price Sum Validation**: Guarantees 1:1 collateral (YES + NO prices = 1 MUSD)
 - **Linked Binary Markets**: Multi-outcome events via multiple linked YES/NO markets
 - **Atomic Swaps**: Trustless covenant-to-covenant trading
@@ -22,44 +24,50 @@ The BCH Prediction Market is a decentralized prediction market platform using Bi
 
 ## Architecture Overview
 
-### On-the-Fly Minting Model
+### Instant Market Creation (Pre-mint Model)
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│                    MARKET REGISTRATION (Off-chain)                   │
-│  • Market registered with coordinator (pending status)               │
-│  • Order book collects YES and NO buy orders                         │
-│  • No on-chain transaction yet                                       │
-└─────────────────────────────────────────────────────────────────────┘
-                                  │
-                                  ▼ (First complementary match)
-                                  │ (MUST sum to 1 MUSD per token)
-┌─────────────────────────────────────────────────────────────────────┐
-│                    MARKET ACTIVATION (On-chain)                      │
-│  Single atomic transaction:                                          │
-│  1. Create YES token category (genesis)                              │
-│  2. Create NO token category (genesis)                               │
-│  3. Deploy contract with state NFT                                   │
-│  4. Mint exact token amounts for matched orders                      │
-│  5. Distribute tokens to YES/NO buyers                               │
-│  6. Lock MUSD collateral (coordinator escrow)                        │
+│                    MARKET CREATION (Instant)                        │
+│  Coordinator creates market in a single atomic transaction:        │
+│  1. Create YES token category (genesis) - 1 billion tokens         │
+│  2. Create NO token category (genesis) - 1 billion tokens          │
+│  3. Deploy contract with state NFT                                 │
+│  4. All tokens held by coordinator for distribution                │
+│  → Market is IMMEDIATELY ACTIVE for trading                        │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│                    TRADING (Order Book)                              │
-│  • Central Limit Order Book (CLOB) for YES/NO tokens                 │
-│  • Covenant-locked orders for trustless trading                      │
-│  • Atomic swaps between buy/sell covenants                           │
+│                    CROSS-BOOK MATCHING                              │
+│  When YES BUY + NO BUY orders sum to >= $1.00:                     │
+│  1. Orderbook detects complementary match                          │
+│  2. Coordinator distributes tokens from pre-minted supply          │
+│  3. Both buyers receive their tokens                               │
+│  4. MUSD collateral collected (tracked for redemption)             │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│                    RESOLUTION & REDEMPTION                           │
-│  • Oracle resolves market (YES or NO wins)                           │
-│  • Winners redeem tokens for MUSD (1 MUSD per winning token)         │
+│                    SECONDARY TRADING (Order Book)                   │
+│  • Central Limit Order Book (CLOB) for YES/NO tokens               │
+│  • Covenant-locked orders for trustless trading                    │
+│  • Atomic swaps between buy/sell covenants                         │
+└─────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                    RESOLUTION & REDEMPTION                          │
+│  • Oracle resolves market (YES or NO wins)                         │
+│  • Winners redeem tokens for MUSD (1 MUSD per winning token)       │
 └─────────────────────────────────────────────────────────────────────┘
 ```
+
+### Why Pre-mint Instead of On-the-Fly Minting?
+
+**CashToken Limitation:** CashToken's "minting" NFT capability only creates new NFTs, not fungible tokens. Fungible tokens must be created at genesis time.
+
+**Solution:** Pre-mint the full token supply (1 billion of each type) at market creation and distribute tokens on demand when matching orders are found.
 
 ### Linked Binary Markets (Multi-Outcome)
 
@@ -100,28 +108,30 @@ Benefits:
 |-----------|-------|
 | MUSD Value | 1 MUSD = $1.00 USD (stablecoin) |
 | MUSD Decimals | 6 (1,000,000 base units = 1 MUSD) |
-| Share Value | 1 token = 1 MUSD max payout |
-| Token Scale | 1 token = 1 MUSD at redemption |
+| TOKEN_SCALE | 100,000 raw units = 1 share |
+| PRICE_SCALE | 100,000,000 = $1.00 USD |
+| Total Token Supply | 1 billion per outcome (YES/NO) |
 
 ### Price Sum Validation (1:1 Collateral Guarantee)
 
-Markets only activate when YES + NO prices sum to exactly 1 MUSD per token:
+Cross-book matching only occurs when YES + NO buy prices sum to >= $1.00:
 
 ```
 ✅ Valid:   YES @ $0.65 + NO @ $0.35 = $1.00 (1:1 ratio)
-✅ Valid:   YES @ $0.40 + NO @ $0.60 = $1.00 (1:1 ratio)
-❌ Invalid: YES @ $0.60 + NO @ $0.60 = $1.20 (over-funded, rejected)
-❌ Invalid: YES @ $0.40 + NO @ $0.40 = $0.80 (under-funded, rejected)
+✅ Valid:   YES @ $0.60 + NO @ $0.40 = $1.00 (1:1 ratio)
+✅ Valid:   YES @ $0.70 + NO @ $0.40 = $1.10 (price improvement!)
+❌ No match: YES @ $0.60 + NO @ $0.30 = $0.90 (under-funded)
 ```
 
-This validation is enforced at:
-1. **Order Book**: When matching complementary buy orders for activation
-2. **MarketFactory**: As a double-check during market activation
+**Price Improvement (FIFO):** When prices sum to > $1.00:
+- First order gets their exact limit price
+- Later order gets price improvement (pays less)
+- Example: YES @ $0.65 (first) + NO @ $0.40 (second) → YES @ $0.65, NO @ $0.35
 
 **Example Trade:**
-- Buy 1000 YES @ $0.65 = 650 MUSD
-- Buy 1000 NO @ $0.35 = 350 MUSD
-- Total collateral: 1000 MUSD = 1000 tokens (guaranteed 1:1)
+- Buy 10 YES @ $0.60 = 6 MUSD
+- Buy 10 NO @ $0.40 = 4 MUSD
+- Total collateral: 10 MUSD = 10 token pairs (guaranteed 1:1)
 
 **Advantages of MUSD:**
 - No BCH/USD conversion needed
@@ -137,8 +147,8 @@ This validation is enforced at:
 
 | Service | Port | Purpose | Status |
 |---------|------|---------|--------|
-| **Coordinator** | 3002 | Market registration, activation, resolution, redemption | ✅ Working |
-| **Order Book** | 3003 | Order matching, price discovery, trade execution | ✅ Working |
+| **Coordinator** | 3002 | Market creation, token distribution, resolution, redemption | ✅ Working |
+| **Order Book** | 3003 | Order matching, cross-book detection, price discovery | ✅ Working |
 | **MongoDB** | 27017 | Market/trade persistence, price history | ✅ Working |
 
 ### Frontend
@@ -156,9 +166,9 @@ This validation is enforced at:
 | Contract | Purpose | Status |
 |----------|---------|--------|
 | `ConditionalTokensMVP.cash` | Binary market (YES/NO tokens, MUSD collateral) | ✅ Working |
-| `MintingOrder.cash` | Pre-activation orders (MUSD locked for minting) | ✅ Tested |
 | `BuyOrder.cash` | Covenant-locked buy orders (MUSD → tokens) | ✅ Working |
 | `SellOrder.cash` | Covenant-locked sell orders (tokens → MUSD) | ✅ Working |
+| `MintingOrder.cash` | Pre-activation orders (legacy, kept for reference) | ⚠️ Deprecated |
 
 All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 
@@ -166,9 +176,8 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 
 | Module | Purpose | Status |
 |--------|---------|--------|
-| `MarketFactory.ts` | Market creation, activation, token distribution | ✅ Working |
+| `MarketFactory.ts` | Market creation, resolution, redemption | ✅ Working |
 | `OrderCovenant.ts` | Covenant-locked order creation, fill, cancel, atomic swap | ✅ Working |
-| `MintingOrderCovenant.ts` | Pre-activation covenant operations | ✅ Tested |
 | `types.ts` | TypeScript interfaces for orders, markets, tokens | ✅ Complete |
 | `musd.ts` | MUSD configuration and utilities | ✅ Working |
 
@@ -181,10 +190,12 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
 | GET | `/` | Health check |
-| GET | `/markets` | List all binary markets |
-| POST | `/markets` | Register new pending market |
+| GET | `/config` | Get coordinator config (addresses, MUSD category) |
+| GET | `/markets` | List all markets |
+| POST | `/markets` | Create new instant market (pre-minted tokens) |
 | GET | `/markets/:id` | Get market details |
-| POST | `/markets/:id/activate` | Activate market with MUSD collateral |
+| GET | `/markets/:id/supply` | Get token supply status |
+| POST | `/markets/:id/distribute` | Distribute tokens (called by orderbook) |
 | POST | `/markets/:id/resolve` | Resolve market (oracle) |
 | POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD |
 
@@ -224,18 +235,21 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 {
   _id: "market_xxx",
   question: string,
-  status: "pending" | "active" | "resolved",
-  yesCategory: string | null,
-  noCategory: string | null,
-  contractAddress: string | null,
-  musdCollateral: string | null,  // MUSD locked (bigint as string)
+  status: "active" | "resolved",  // No more "pending" state
+  yesCategory: string,
+  noCategory: string,
+  contractAddress: string,
+  tokenSupply: string,            // Pre-minted supply (1B)
+  yesCirculating: string,         // Distributed YES tokens
+  noCirculating: string,          // Distributed NO tokens
+  musdCollateral: string,         // MUSD collected from distributions
   outcome: "yes" | "no" | null,   // Resolution outcome
   lastYesPrice: number | null,
   lastNoPrice: number | null,
   linkedGroupId: string | null,   // For linked markets
   linkedOutcomeIndex: number | null,
   createdAt: number,
-  activatedAt: number | null,
+  activatedAt: number,            // Same as createdAt (instant)
   resolvedAt: number | null
 }
 ```
@@ -263,6 +277,21 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 }
 ```
 
+### Trades Collection
+```javascript
+{
+  _id: ObjectId,
+  marketId: string,
+  side: "yes" | "no",
+  price: number,
+  amount: number,
+  maker: string,
+  taker: string | null,
+  txHash: string | null,
+  createdAt: number
+}
+```
+
 ---
 
 ## File Structure
@@ -282,18 +311,17 @@ bch-prediction-market/
 │   ├── config/
 │   │   └── musd.ts                  # MUSD configuration
 │   ├── coordinator/
-│   │   └── server.ts                # Coordinator API
+│   │   └── server.ts                # Coordinator API (instant creation)
 │   ├── orderbook/
-│   │   ├── server.ts                # Order book API
+│   │   ├── server.ts                # Order book API (cross-book matching)
 │   │   ├── OrderBook.ts             # Matching engine
 │   │   └── settlement.ts            # Trade settlement
 │   └── db/
 │       └── index.ts                 # MongoDB module
 ├── scripts/
 │   ├── mint-tmusd.ts                # Mint test MUSD on chipnet
-│   ├── test-musd-binary-market.ts   # Binary market test
-│   ├── test-linked-markets.ts       # Linked markets test
-│   ├── test-musd-orders.ts          # Covenant order tests
+│   ├── test-instant-market.ts       # Test instant market creation
+│   ├── check-coordinator-utxos.ts   # Check coordinator wallet
 │   └── common.ts                    # Wallet utilities
 └── CURRENT_STATE.md                 # This file
 ```
@@ -329,6 +357,9 @@ npm run dev
 ### Run Tests
 
 ```bash
+# Test instant market creation
+npx tsx scripts/test-instant-market.ts
+
 # Test MUSD binary market lifecycle
 npm run test:musd-binary
 
@@ -353,7 +384,7 @@ npm run mint:tmusd
 
 | Wallet | Purpose | Address |
 |--------|---------|---------|
-| Coordinator | Market ops, escrow | `bchtest:qr22waedklejd424gha7m9p7r8gth7e9dqmv53v2dg` |
+| Coordinator | Market ops, token distribution | `bchtest:qr22waedklejd424gha7m9p7r8gth7e9dqmv53v2dg` |
 | Alice | Test buyer (YES) | `bchtest:qqftcumd36cyhfwtjp9qnjfuhl0j8wcfruejntd2xt` |
 | Bob | Test buyer (NO) | `bchtest:qqw2eecy8ksd547zcyjajeg3rrqqh7y8usrn0wqaaz` |
 | Oracle | Market resolution | `bchtest:qpz4wh04x689muttv06a35q76yvdz7awjglyqf6ds9` |
@@ -366,28 +397,24 @@ npm run mint:tmusd
 
 ### ✅ Completed
 - [x] MUSD stablecoin integration (all contracts)
-- [x] Binary market lifecycle (create, activate, resolve, redeem)
+- [x] **Instant market creation** (pre-minted tokens)
+- [x] **Cross-book matching** (YES BUY + NO BUY → distribution)
+- [x] Token distribution from coordinator
+- [x] Price tracking and last trade display
+- [x] Binary market lifecycle (create, resolve, redeem)
 - [x] Covenant-locked orders (BuyOrder, SellOrder)
-- [x] MintingOrder covenants for pre-activation orders (prevents ghost orders)
 - [x] Atomic swaps between covenants
 - [x] Price sum validation (1:1 collateral guarantee)
 - [x] Linked binary markets (multi-outcome via linked YES/NO)
 - [x] MongoDB persistence
 - [x] Order book with matching engine
-- [x] Partial fills for market activation (different amounts supported)
-- [x] Multi-order aggregation at same price level
+- [x] Partial fills for orders
 - [x] Price improvement for overlapping orders (FIFO priority)
-- [x] Automatic order migration post-activation
 - [x] WalletConnect address prefix handling
-- [x] Automatic order migration to active market post-activation
-- [x] MintingOrder cancel flow (users can reclaim MUSD)
-- [x] Frontend covenant locking UI for pending markets (MintingOrder)
-- [x] Frontend covenant locking UI for active markets (BuyOrder/SellOrder)
-
-### 🚧 In Progress
-- [ ] Linked markets test script fixes (pending market object issue)
+- [x] Frontend limit order covenant locking (BuyOrder/SellOrder)
 
 ### 📋 Future
+- [ ] Frontend redemption UI
 - [ ] Production MUSD integration (mainnet)
 - [ ] Price charts and trade history UI
 - [ ] Mobile-responsive design
@@ -395,44 +422,32 @@ npm run mint:tmusd
 
 ---
 
-## Recent Changes (December 14-18, 2025)
+## Recent Changes (December 21, 2025)
 
-1. **MUSD Stablecoin Integration** - All contracts now use MUSD instead of BCH
-2. **Price Sum Validation** - Markets only activate when prices sum to 1 MUSD
-3. **Linked Binary Markets** - Multi-outcome events via linked YES/NO markets
-4. **Atomic Swaps** - Trustless covenant-to-covenant trading
-5. **tMUSD Minting** - Script to create test MUSD on chipnet
-6. **Coordinator Escrow** - MUSD held by coordinator during market lifecycle
-7. **Enhanced Order Matching** - Partial fills, multi-order aggregation, automatic migration:
-   - Orders no longer require exact amount matching for activation
-   - Multiple orders at same price level are aggregated
-   - Remaining orders automatically migrate to active market orderbook
-8. **Price Improvement (FIFO)** - Orders matching when `yesPrice + noPrice >= $1.00`
-   - First-in order gets their exact limit price
-   - Later order gets price improvement (pays less)
-   - Example: YES @ $0.65 + NO @ $0.40 → YES executes at $0.65, NO at $0.35
-9. **WalletConnect Address Fix** - Proper `bchtest:` prefix handling for chipnet
-10. **UI Liquidity Warnings** - Shows price source (Ask/Bid/Last) with low liquidity alerts
-11. **MintingOrder Covenants** - Prevents ghost orders by requiring on-chain MUSD locks:
-    - New `MintingOrder.cash` contract for pre-activation orders
-    - Orderbook validates covenant UTXOs before accepting orders
-    - Users can cancel and reclaim MUSD at any time
-    - Coordinator fills covenants atomically during market activation
-    - Test scripts: `test-minting-order.ts`, `test-minting-order-match.ts`, `test-minting-order-cancel.ts`
-12. **Frontend Covenant Integration** - Full covenant locking support for all market types:
-    - **Pending Markets (MintingOrder)**: `frontendMintingOrderService.ts` builds lock transactions
-    - **Active Markets (BuyOrder/SellOrder)**: `frontendActiveOrderService.ts` builds lock transactions
-    - `useCovenantLocking.ts` hook with `lockMusd`, `lockBuyOrder`, `lockSellOrder`, `cancelActiveOrder`
-    - WalletConnect transaction format updated for Cashonize compatibility (stringified Uint8Array)
-    - Public key recovery from signatures when wallet doesn't provide it
-    - TradeForm shows step-by-step locking flow for both pending and active markets
-13. **Dynamic Price Source Labels** - Limit order form shows price origin:
-    - "Ask: $X.XX" when using best ask from orderbook
-    - "Bid: $X.XX" when using best bid from orderbook
-    - "Last: $X.XX" when using last trade price (orderbook empty)
-    - "Est: $X.XX" when using initial market probability (no trades)
-14. **Fresh Market Warning** - New info banner for pending markets with no activity
+### Major: Instant Market Creation with Pre-minted Supply
+
+1. **Eliminated Pending Market State** - Markets are now instantly active upon creation
+2. **Pre-minted Token Supply** - 1 billion YES + 1 billion NO tokens minted at genesis
+3. **Coordinator Token Holding** - All tokens held by coordinator, distributed on demand
+4. **Cross-Book Matching** - When YES BUY + NO BUY orders sum to >= $1.00:
+   - Orderbook detects the match
+   - Coordinator distributes tokens from pre-minted supply
+   - Trade prices recorded for UI display
+5. **Removed MintingOrder Dependency** - No longer needed since markets are instant
+
+### Bug Fixes
+
+6. **MUSD Calculation Fix** - Formula was dividing by 10B instead of 10M (1000x error)
+7. **Market Database Registration** - Active markets now properly created in MongoDB
+8. **Price Tracking** - Last traded prices recorded and displayed on YES/NO buttons
+9. **Fresh Market UI** - Simplified info text for new markets without trades
+
+### Architecture Simplification
+
+10. **Simplified Market States** - Only "active" and "resolved" (no "pending")
+11. **Simplified Frontend** - Removed all pending market logic from TradeForm
+12. **Unified Order Flow** - All orders use the same BuyOrder/SellOrder covenants
 
 ---
 
-*Report generated: December 18, 2025*
+*Report generated: December 21, 2025*

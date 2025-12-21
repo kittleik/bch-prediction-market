@@ -93,12 +93,16 @@ export function calculateMusdRequired(tokenAmount: bigint, pricePerToken: bigint
   // pricePerToken is in PRICE_SCALE (100M = $1.00)
   // Result should be in MUSD units (1M = $1.00)
   // 
+  // Formula: (amount × price × ONE_MUSD) / (TOKEN_SCALE × PRICE_SCALE)
+  // 
   // For 1 share @ $0.60:
   //   tokenAmount = 100,000
   //   pricePerToken = 60,000,000
-  //   MUSD = 100,000 * 60,000,000 / 100,000,000 = 60,000,000 / 100 = 600,000 raw MUSD
-  //   = 0.6 MUSD = $0.60 ✓
-  return (tokenAmount * pricePerToken) / PRICE_SCALE;
+  //   MUSD = (100,000 * 60,000,000 * 1,000,000) / (100,000 * 100,000,000)
+  //        = (100,000 * 60,000,000) / 10,000,000
+  //        = 6,000,000,000,000 / 10,000,000
+  //        = 600,000 raw MUSD = 0.6 MUSD = $0.60 ✓
+  return (tokenAmount * pricePerToken * ONE_MUSD) / (TOKEN_SCALE * PRICE_SCALE);
 }
 
 // =============================================================================

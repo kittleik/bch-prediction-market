@@ -23,39 +23,22 @@ export enum MarketOutcome {
 }
 
 // =============================================================================
-// On-the-Fly Minting Types (NEW)
+// Pre-Minted Market Types (Instant Market Creation)
 // =============================================================================
 
-/**
- * Market activation status
- * 
- * Markets start as 'pending' (off-chain only) and become 'active'
- * when the first complementary orders match and tokens are created.
- */
-export enum MarketActivationStatus {
-  /** Market registered but no tokens created yet */
-  Pending = 'pending',
-  /** First trade completed, tokens exist on-chain */
-  Active = 'active',
-}
+/** Total token supply for each outcome (1 billion with 6 decimals) */
+export const TOTAL_TOKEN_SUPPLY = 1_000_000_000_000_000n;
+
+/** Token decimals (same as MUSD) */
+export const TOKEN_DECIMALS = 6;
 
 /**
- * UTXO reference for minting NFTs
- * Used to track the coordinator's ability to mint more tokens
- */
-export interface MintingNftUtxo {
-  txid: string;
-  vout: number;
-  satoshis?: bigint;
-}
-
-/**
- * A pending market (before first trade activates it)
+ * A prediction market with pre-minted tokens
  * 
- * No on-chain transactions have occurred yet.
- * Token categories are unknown until activation.
+ * Markets are created instantly with full token supply (1B YES + 1B NO).
+ * All tokens start with the coordinator and are distributed on order matches.
  */
-export interface PendingMarket {
+export interface InstantMarket {
   /** Unique market identifier */
   id: string;
   /** Market question/description */
@@ -64,83 +47,34 @@ export interface PendingMarket {
   oraclePk: Uint8Array;
   /** Minimum block height for resolution */
   minResolutionBlock: number;
-  /** Market activation status - always 'pending' for this type */
-  status: MarketActivationStatus.Pending;
-  /** Creation timestamp */
-  createdAt: Date;
-}
-
-/**
- * An active market (after first trade, tokens exist)
- * 
- * First complementary trade has occurred:
- * - YES/NO token categories created
- * - Contract deployed with state NFT
- * - MUSD collateral held by coordinator (escrow)
- * - Minting NFTs held by coordinator for future mints
- */
-export interface ActiveMarket {
-  /** Unique market identifier */
-  id: string;
-  /** Market question/description */
-  question: string;
-  /** Oracle's public key */
-  oraclePk: Uint8Array;
-  /** Minimum resolution block */
-  minResolutionBlock: number;
-  /** Market activation status - always 'active' for this type */
-  status: MarketActivationStatus.Active;
   /** YES token category */
   yesCategory: TokenCategory;
   /** NO token category */
   noCategory: TokenCategory;
-  /** Contract instance */
+  /** Contract instance (for resolution) */
   contract: Contract;
-  /** Contract address (for receiving BCH) */
+  /** Contract address (for receiving BCH/state NFT) */
   address: string;
-  /** Contract token address (for receiving tokens) */
+  /** Contract token address */
   tokenAddress: string;
-  /** Creation timestamp (when registered) */
+  /** Creation timestamp */
   createdAt: Date;
-  /** Activation timestamp (when first trade happened) */
-  activatedAt: Date;
-  /** Genesis transaction ID (combined genesis + distribution) */
+  /** Genesis transaction ID */
   genesisTxid: string;
-  /** YES minting NFT UTXO (for future on-demand minting) */
-  yesMintingNftUtxo: MintingNftUtxo;
-  /** NO minting NFT UTXO (for future on-demand minting) */
-  noMintingNftUtxo: MintingNftUtxo;
-  /** Total YES tokens minted so far */
-  yesMintedSupply: bigint;
-  /** Total NO tokens minted so far */
-  noMintedSupply: bigint;
-  /** Total MUSD collateral held by coordinator (escrow) */
-  musdCollateral?: bigint;
+  /** Total supply (same for YES and NO) */
+  totalSupply: bigint;
+  /** YES tokens distributed to users */
+  yesCirculating: bigint;
+  /** NO tokens distributed to users */
+  noCirculating: bigint;
+  /** Total MUSD collateral collected */
+  musdCollateral: bigint;
 }
 
 /**
- * Union type for any market (pending or active)
+ * Parameters for creating a new instant market
  */
-export type AnyMarket = PendingMarket | ActiveMarket;
-
-/**
- * Type guard to check if a market is active
- */
-export function isActiveMarket(market: AnyMarket): market is ActiveMarket {
-  return market.status === MarketActivationStatus.Active;
-}
-
-/**
- * Type guard to check if a market is pending
- */
-export function isPendingMarket(market: AnyMarket): market is PendingMarket {
-  return market.status === MarketActivationStatus.Pending;
-}
-
-/**
- * Parameters for registering a new market (off-chain only)
- */
-export interface RegisterMarketParams {
+export interface CreateInstantMarketParams {
   /** Human-readable market question/description */
   question: string;
   /** Oracle's public key (33 bytes compressed) */
@@ -150,67 +84,183 @@ export interface RegisterMarketParams {
 }
 
 /**
- * First trade order for market activation
- * Represents one side of the complementary match
+ * Result of instant market creation
+ */
+export interface CreateInstantMarketResult {
+  /** The created market */
+  market: InstantMarket;
+  /** Pre-genesis transaction ID for YES category */
+  yesPreGenesisTxid: string;
+  /** Pre-genesis transaction ID for NO category */
+  noPreGenesisTxid: string;
+  /** Combined genesis transaction ID */
+  genesisTxid: string;
+}
+
+/**
+ * Parameters for token distribution (when orders match)
+ */
+export interface DistributeTokensParams {
+  /** Market ID */
+  marketId: string;
+  /** Amount of tokens to distribute (same for YES and NO) */
+  amount: bigint;
+  /** Recipient for YES tokens (token-aware address) */
+  yesRecipient: string;
+  /** Recipient for NO tokens (token-aware address) */
+  noRecipient: string;
+  /** YES buyer's covenant info */
+  yesCovenant?: {
+    txid: string;
+    vout: number;
+    address: string;
+  };
+  /** NO buyer's covenant info */
+  noCovenant?: {
+    txid: string;
+    vout: number;
+    address: string;
+  };
+}
+
+/**
+ * Result of token distribution
+ */
+export interface DistributeTokensResult {
+  /** YES token distribution transaction ID */
+  yesTxid: string;
+  /** NO token distribution transaction ID */
+  noTxid: string;
+  /** Amount distributed */
+  amount: bigint;
+  /** Updated circulating supply (YES) */
+  yesCirculating: bigint;
+  /** Updated circulating supply (NO) */
+  noCirculating: bigint;
+}
+
+// =============================================================================
+// Legacy Types (for backwards compatibility during transition)
+// =============================================================================
+
+/**
+ * @deprecated Use InstantMarket instead. Markets are now created instantly.
+ */
+export enum MarketActivationStatus {
+  Pending = 'pending',
+  Active = 'active',
+}
+
+/**
+ * @deprecated No longer needed - tokens are pre-minted at genesis.
+ */
+export interface MintingNftUtxo {
+  txid: string;
+  vout: number;
+  satoshis?: bigint;
+}
+
+/**
+ * @deprecated Use CreateInstantMarketParams instead.
+ */
+export interface RegisterMarketParams {
+  question: string;
+  oraclePk: Uint8Array;
+  minResolutionBlock: number;
+}
+
+/**
+ * @deprecated Markets no longer have a pending state.
+ */
+export interface PendingMarket {
+  id: string;
+  question: string;
+  oraclePk: Uint8Array;
+  minResolutionBlock: number;
+  status: MarketActivationStatus.Pending;
+  createdAt: Date;
+}
+
+/**
+ * @deprecated Use InstantMarket instead.
+ */
+export interface ActiveMarket {
+  id: string;
+  question: string;
+  oraclePk: Uint8Array;
+  minResolutionBlock: number;
+  status: MarketActivationStatus.Active;
+  yesCategory: TokenCategory;
+  noCategory: TokenCategory;
+  contract: Contract;
+  address: string;
+  tokenAddress: string;
+  createdAt: Date;
+  activatedAt: Date;
+  genesisTxid: string;
+  yesMintingNftUtxo: MintingNftUtxo;
+  noMintingNftUtxo: MintingNftUtxo;
+  yesMintedSupply: bigint;
+  noMintedSupply: bigint;
+  musdCollateral?: bigint;
+}
+
+/**
+ * @deprecated Use InstantMarket instead.
+ */
+export type AnyMarket = PendingMarket | ActiveMarket | InstantMarket;
+
+/**
+ * Type guard for InstantMarket
+ */
+export function isInstantMarket(market: AnyMarket): market is InstantMarket {
+  return 'totalSupply' in market && 'yesCirculating' in market;
+}
+
+/**
+ * @deprecated Use isInstantMarket instead.
+ */
+export function isActiveMarket(market: AnyMarket): market is ActiveMarket {
+  return 'status' in market && (market as any).status === MarketActivationStatus.Active;
+}
+
+/**
+ * @deprecated Markets no longer have a pending state.
+ */
+export function isPendingMarket(market: AnyMarket): market is PendingMarket {
+  return 'status' in market && (market as any).status === MarketActivationStatus.Pending;
+}
+
+/**
+ * @deprecated Use BuyOrder covenant instead.
  */
 export interface ActivationOrder {
-  /** Wallet providing MUSD funding and signing */
   wallet: {
     privateKey: Uint8Array;
     publicKey: Uint8Array;
     address: string;
     tokenAddress: string;
   };
-  /** Token type this user wants (YES or NO) */
   tokenType: OrderTokenType;
-  /** Amount of tokens to receive */
   amount: bigint;
-  /** MUSD to pay as collateral (amount * price per token in MUSD) */
   musdAmount: bigint;
-  /** 
-   * @deprecated Use musdAmount instead. Kept for backwards compatibility.
-   */
   bchAmount?: bigint;
-  /** 
-   * Override address to receive tokens (optional)
-   * If provided, tokens go here instead of wallet.tokenAddress
-   * Used when funding wallet differs from the actual user's wallet
-   */
   recipientTokenAddress?: string;
-  
-  /**
-   * MintingOrder covenant info (for covenant-locked orders)
-   * 
-   * When provided, this indicates the user has locked MUSD in a MintingOrder
-   * covenant to back their order. The orderbook validates this UTXO exists
-   * before accepting the order (prevents ghost orders).
-   * 
-   * Note: Currently the coordinator uses its own MUSD for activation,
-   * but covenant info is tracked for future trustless activation.
-   */
   mintingOrderCovenant?: {
-    /** Lock transaction ID */
     lockTxid: string;
-    /** Lock output index */
     lockVout: number;
-    /** MintingOrder covenant address */
     covenantAddress: string;
-    /** Amount of MUSD locked in covenant */
     lockedMusdAmount: bigint;
   };
 }
 
 /**
- * Result of market activation (first trade)
+ * @deprecated Use CreateInstantMarketResult instead.
  */
 export interface ActivateMarketResult {
-  /** The now-active market */
   market: ActiveMarket;
-  /** Pre-genesis transaction ID for YES category */
   yesPreGenesisTxid: string;
-  /** Pre-genesis transaction ID for NO category */
   noPreGenesisTxid: string;
-  /** Combined genesis + distribution transaction ID */
   genesisTxid: string;
 }
 

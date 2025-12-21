@@ -178,15 +178,16 @@ const TradeForm: React.FC<TradeFormProps> = ({
   // Active market covenant lock result (BuyOrder or SellOrder)
   const [activeLockResult, setActiveLockResult] = useState<BuyOrderLockResult | SellOrderLockResult | null>(null);
   
-  // Check if market is activated (has token categories)
-  const isActivatedMarket = !!(yesTokenCategory && noTokenCategory);
+  // With instant market creation, all markets are immediately active
+  // The yesTokenCategory/noTokenCategory should always be present
+  const isActivatedMarket = true;
   
-  // Pending markets require MintingOrder covenant for limit orders
-  const isPendingMarket = !isActivatedMarket;
-  const requiresPendingCovenant = isPendingMarket && orderType === 'limit' && mode === 'buy';
+  // Legacy: pending markets no longer exist with instant creation
+  const isPendingMarket = false;
+  const requiresPendingCovenant = false; // No more MintingOrder covenants needed
   
-  // For activated markets, limit orders require BuyOrder/SellOrder covenant locking
-  const requiresCovenant = isActivatedMarket && orderType === 'limit';
+  // For active markets, limit orders require BuyOrder/SellOrder covenant locking
+  const requiresCovenant = orderType === 'limit';
 
   // Use live order book price if available, fallback to last traded price, then market.prob
   // Buy: use ask price (what you pay), Sell: use bid price (what you get)
@@ -937,18 +938,17 @@ const TradeForm: React.FC<TradeFormProps> = ({
           const noHasLiquidity = mode === 'buy' ? noBestAsk !== null : noBestBid !== null;
           const selectedHasLiquidity = outcome === OutcomeType.YES ? yesHasLiquidity : noHasLiquidity;
           const hasAnyLastPrice = lastYesPrice !== null || lastNoPrice !== null;
-          const isFreshPendingMarket = isPendingMarket && !yesHasLiquidity && !noHasLiquidity && !hasAnyLastPrice;
+          const isFreshMarket = !yesHasLiquidity && !noHasLiquidity && !hasAnyLastPrice;
           
-          // Fresh pending market - no trades yet
-          if (isFreshPendingMarket) {
+          // Fresh market - no trades yet
+          if (isFreshMarket) {
             return (
               <div className="mb-4 px-3 py-2.5 bg-blue-500/10 border border-blue-500/30 rounded-lg">
                 <div className="flex items-start gap-2">
                   <Info size={14} className="text-blue-400 mt-0.5 flex-shrink-0" />
                   <div className="text-xs text-blue-300">
-                    <p className="font-medium">New Market — No Price Yet</p>
+                    <p className="font-medium">New Market — No Trades Yet</p>
                     <p className="text-blue-400/80 mt-1">
-                      This market hasn't had any trades yet. There's no reference price available.{' '}
                       {orderType === 'market' ? (
                         <>
                           <button 
@@ -958,10 +958,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
                           >
                             Place a limit order
                           </button>
-                          {' '}to set your own price and be an early participant.
+                          {' '}to set the first price.
                         </>
                       ) : (
-                        'Set your price with a limit order to be an early participant.'
+                        'Set your price with a limit order to start trading.'
                       )}
                     </p>
                   </div>

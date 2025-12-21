@@ -190,8 +190,16 @@ export interface SubmitOrderResponse {
   orderId: OrderId;
   /** Order status */
   status: OrderStatus;
-  /** Matches found (if any) */
+  /** Matches found (if any) - same-book BUY/SELL matches */
   matches?: PendingMatch[];
+  /** Cross-book minting matches found (if any) - YES BUY + NO BUY with prices summing to >= $1.00 */
+  mintingMatches?: {
+    yesOrderId: OrderId;
+    noOrderId: OrderId;
+    matchAmount: string;
+    yesMusdAmount: string;
+    noMusdAmount: string;
+  }[];
 }
 
 /**

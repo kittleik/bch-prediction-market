@@ -3,10 +3,10 @@
  * 
  * REST API and WebSocket server using Bun + Hono.
  * 
- * ARCHITECTURE (On-the-Fly Minting):
- * - Markets can be registered as 'pending' (no tokens yet)
- * - When first complementary match occurs, triggers activation
- * - After activation, normal trading proceeds
+ * ARCHITECTURE (Instant Pre-Minted Markets):
+ * - Markets are created instantly with 1B YES + 1B NO tokens
+ * - All tokens held by coordinator, distributed on order matches
+ * - Cross-book matches (YES BUY + NO BUY) trigger distribution
  * 
  * Endpoints:
  * - GET  /markets              - List all markets
@@ -22,7 +22,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
-import { OrderBookManager, MarketOrderBook } from './OrderBook.js';
+import { OrderBookManager, MarketOrderBook, MintingMatch } from './OrderBook.js';
 import {
   Order,
   OrderSide,
@@ -51,6 +51,7 @@ import {
 import { createMarketFactory } from '../sdk/MarketFactory.js';
 import { binToHex, hexToBin } from '@bitauth/libauth';
 import * as db from '../db/index.js';
+import { formatMusd } from '../config/musd.js';
 
 // Covenant locking requirements
 // For ACTIVE markets (P2P trading): BuyOrder/SellOrder covenants optional but recommended
@@ -94,6 +95,57 @@ const pendingMarketOrders: Map<string, {
 
 /** Market status tracking */
 const marketStatus: Map<string, 'pending' | 'active'> = new Map();
+
+// =============================================================================
+// Cross-Book Distribution (Pre-Minted Tokens)
+// =============================================================================
+
+/**
+ * Execute a distribution match via the coordinator
+ * 
+ * This distributes pre-minted YES + NO tokens from coordinator to buyers.
+ * The coordinator holds 1B of each token type and transfers on match.
+ */
+async function executeDistribution(
+  marketId: string,
+  match: MintingMatch,
+): Promise<{ yesTxid: string; noTxid: string; yesRecipient: string; noRecipient: string }> {
+  console.log(`[Distribution] Executing cross-book distribution for market ${marketId}`);
+  console.log(`[Distribution]   Match amount: ${match.matchAmount} tokens`);
+  console.log(`[Distribution]   YES buyer: ${match.yesOrder.maker}`);
+  console.log(`[Distribution]   NO buyer: ${match.noOrder.maker}`);
+  
+  // Call coordinator's distribute endpoint
+  const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/distribute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      amount: match.matchAmount.toString(),
+      yesRecipient: match.yesOrder.maker,
+      noRecipient: match.noOrder.maker,
+      yesMusdAmount: match.yesMusdAmount.toString(),
+      noMusdAmount: match.noMusdAmount.toString(),
+    }),
+  });
+  
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ message: 'Unknown error' }));
+    throw new Error(`Coordinator distribution failed: ${error.message || error.error || response.statusText}`);
+  }
+  
+  const result = await response.json();
+  
+  console.log(`[Distribution] ✅ Distributed ${match.matchAmount} token pairs`);
+  console.log(`[Distribution]   YES TX: ${result.yesTxid}`);
+  console.log(`[Distribution]   NO TX: ${result.noTxid}`);
+  
+  return {
+    yesTxid: result.yesTxid,
+    noTxid: result.noTxid,
+    yesRecipient: match.yesOrder.maker,
+    noRecipient: match.noOrder.maker,
+  };
+}
 
 // =============================================================================
 // Hono App
@@ -270,6 +322,23 @@ app.post('/markets', async (c) => {
     // Clear any pending orders (they should be re-submitted)
     pendingMarketOrders.delete(body.marketId);
     
+    // Create or update market in database for price tracking
+    const existingMarket = await db.getMarket(body.marketId);
+    if (!existingMarket) {
+      // Create new market in DB
+      await db.createMarket(body.marketId, body.question || 'Unknown question');
+      // Activate it with the token categories (but no initial prices)
+      await db.activateMarket(
+        body.marketId,
+        body.yesCategoryTxid || body.yesCategory,
+        body.noCategoryTxid || body.noCategory,
+        body.contractAddress || '',
+        0, // Initial YES price (will be set on first trade)
+        0, // Initial NO price (will be set on first trade)
+      );
+      console.log(`[OrderBook] Created database entry for active market: ${body.marketId}`);
+    }
+    
     return c.json({
       success: true,
       marketId: market.marketId,
@@ -386,11 +455,15 @@ app.get('/markets/:id/price', async (c) => {
     }, 404);
   }
   
+  // Return null for prices that are 0 (not yet set) so frontend shows "—" instead of "$0.00"
+  const yesPrice = market.last_yes_price && market.last_yes_price > 0 ? market.last_yes_price : null;
+  const noPrice = market.last_no_price && market.last_no_price > 0 ? market.last_no_price : null;
+  
   return c.json({
     marketId,
     status: market.status,
-    yesPrice: market.last_yes_price,
-    noPrice: market.last_no_price,
+    yesPrice,
+    noPrice,
     yesCategory: market.yes_category,
     noCategory: market.no_category,
     contractAddress: market.contract_address,
@@ -583,8 +656,8 @@ app.post('/orders', async (c) => {
         // - Result is in raw MUSD units (1,000,000 = 1 MUSD)
         // Formula: (amount × price × MUSD_SCALE) / (TOKEN_SCALE × PRICE_SCALE)
         //        = (amount × price × 1,000,000) / (100,000 × 100,000,000)
-        //        = (amount × price) / 10,000,000,000
-        const requiredMusd = (orderAmount * orderPrice) / 10_000_000_000n;
+        //        = (amount × price) / 10,000,000
+        const requiredMusd = (orderAmount * orderPrice) / 10_000_000n;
         
         if (!covenantUtxo.token) {
           return c.json<ApiError>({
@@ -677,9 +750,94 @@ app.post('/orders', async (c) => {
       covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
     });
     
-    // Store pending matches
+    // Store pending matches (same-book BUY/SELL matches)
     for (const match of result.matches) {
       pendingMatches.set(match.id, match);
+    }
+    
+    // Check for cross-book minting matches (YES BUY + NO BUY)
+    // Only check if this is a BUY order (minting requires both sides to be buyers)
+    let mintingMatches: MintingMatch[] = [];
+    if (body.side === OrderSide.Buy) {
+      mintingMatches = market.findMintingMatches();
+      
+      if (mintingMatches.length > 0) {
+        console.log(`[Orders] 🎯 Found ${mintingMatches.length} cross-book minting match(es)!`);
+        
+        // Process the best match (largest fill)
+        const bestMatch = mintingMatches[0];
+        console.log(`[Orders]   Best match: ${bestMatch.matchAmount} tokens`);
+        console.log(`[Orders]   YES @ $${Number(bestMatch.effectiveYesPrice) / 100_000_000} (${formatMusd(bestMatch.yesMusdAmount)} MUSD)`);
+        console.log(`[Orders]   NO  @ $${Number(bestMatch.effectiveNoPrice) / 100_000_000} (${formatMusd(bestMatch.noMusdAmount)} MUSD)`);
+        
+        if (bestMatch.priceImprovement) {
+          const improvementUsd = Number(bestMatch.priceImprovement.amount) / 100_000_000;
+          console.log(`[Orders] 💰 Price improvement: ${bestMatch.priceImprovement.side.toUpperCase()} saves $${improvementUsd.toFixed(4)} per token!`);
+        }
+        
+        // Trigger distribution via coordinator
+        try {
+          const distResult = await executeDistribution(body.marketId, bestMatch);
+          console.log(`[Orders] ✅ Distribution executed: YES=${distResult.yesTxid}, NO=${distResult.noTxid}`);
+          
+          // Update order states after successful minting
+          bestMatch.yesOrder.filledAmount = (bestMatch.yesOrder.filledAmount ?? 0n) + bestMatch.matchAmount;
+          bestMatch.noOrder.filledAmount = (bestMatch.noOrder.filledAmount ?? 0n) + bestMatch.matchAmount;
+          
+          if (bestMatch.yesOrder.filledAmount >= bestMatch.yesOrder.amount) {
+            bestMatch.yesOrder.status = OrderStatus.Filled;
+          } else {
+            bestMatch.yesOrder.status = OrderStatus.PartiallyFilled;
+          }
+          
+          if (bestMatch.noOrder.filledAmount >= bestMatch.noOrder.amount) {
+            bestMatch.noOrder.status = OrderStatus.Filled;
+          } else {
+            bestMatch.noOrder.status = OrderStatus.PartiallyFilled;
+          }
+          
+          // Update database - order statuses
+          await db.updateOrderStatus(bestMatch.yesOrder.id, bestMatch.yesOrder.status === OrderStatus.Filled ? 'filled' : 'partial', bestMatch.yesOrder.filledAmount.toString());
+          await db.updateOrderStatus(bestMatch.noOrder.id, bestMatch.noOrder.status === OrderStatus.Filled ? 'filled' : 'partial', bestMatch.noOrder.filledAmount.toString());
+          
+          // Record trades and update market prices after successful distribution
+          const yesPrice = Number(bestMatch.effectiveYesPrice) / 100_000_000; // Convert from PRICE_SCALE to decimal
+          const noPrice = Number(bestMatch.effectiveNoPrice) / 100_000_000;
+          const tradeAmount = Number(bestMatch.matchAmount) / 100_000; // Convert from TOKEN_SCALE to shares
+          
+          // Record the trades
+          await db.recordTrade(
+            body.marketId,
+            'yes',
+            yesPrice,
+            tradeAmount,
+            bestMatch.yesOrder.maker,
+            undefined,
+            distResult.yesTxid,
+          );
+          await db.recordTrade(
+            body.marketId,
+            'no',
+            noPrice,
+            tradeAmount,
+            bestMatch.noOrder.maker,
+            undefined,
+            distResult.noTxid,
+          );
+          
+          // Update market's last traded prices
+          await db.updatePrices(body.marketId, yesPrice, noPrice);
+          console.log(`[Orders] 📊 Updated market prices: YES=$${yesPrice.toFixed(2)}, NO=$${noPrice.toFixed(2)}`);
+          
+          // Broadcast updates for both books
+          broadcastOrderBookUpdate(body.marketId, OrderTokenType.YES);
+          broadcastOrderBookUpdate(body.marketId, OrderTokenType.NO);
+          
+        } catch (mintError: any) {
+          console.error(`[Orders] ❌ Minting match execution failed:`, mintError.message);
+          // Order is still placed, minting just failed - could retry later
+        }
+      }
     }
     
     // Broadcast updates
@@ -697,6 +855,13 @@ app.post('/orders', async (c) => {
           : OrderStatus.PartiallyFilled)
         : OrderStatus.Open,
       matches: result.matches,
+      mintingMatches: mintingMatches.length > 0 ? mintingMatches.map(m => ({
+        yesOrderId: m.yesOrder.id,
+        noOrderId: m.noOrder.id,
+        matchAmount: bigIntToString(m.matchAmount),
+        yesMusdAmount: bigIntToString(m.yesMusdAmount),
+        noMusdAmount: bigIntToString(m.noMusdAmount),
+      })) : undefined,
     };
     
     return c.json({
@@ -1773,9 +1938,9 @@ app.get('/health', (c) => {
   
   return c.json({
     status: 'ok',
-    architecture: 'on-the-fly-minting',
+    architecture: 'instant-premint',
     markets: {
-      pending: pendingCount,
+      pending: pendingCount, // Legacy - should be 0 for new markets
       active: activeCount,
       total: pendingCount + activeCount,
     },
@@ -2348,7 +2513,7 @@ export { app, orderBookManager, pendingMatches, marketStatus, pendingMarketOrder
 export async function startServer(port: number = 3000): Promise<void> {
   console.log(`
 ╔═══════════════════════════════════════════════════════════════════╗
-║  BCH Prediction Market - Order Book Server (On-the-Fly Minting)   ║
+║  BCH Prediction Market - Order Book Server (Instant Pre-Mint)     ║
 ╚═══════════════════════════════════════════════════════════════════╝
 
 Starting server on port ${port}...
@@ -2383,15 +2548,15 @@ Starting server on port ${port}...
   console.log(`
 🚀 Server running at http://localhost:${port}
 
-Architecture: On-the-Fly Minting
-  - Markets start as 'pending' (no tokens)
-  - First complementary match triggers activation
-  - Coordinator creates tokens + deploys contract
-  - Then normal trading proceeds
+Architecture: Instant Pre-Minted Markets
+  - Markets created instantly with 1B YES + 1B NO tokens
+  - All tokens held by coordinator
+  - Cross-book matches trigger token distribution
+  - Immediate trading after market creation
 
 Endpoints:
   GET  /health                    - Health check
-  GET  /markets                   - List markets (pending + active)
+  GET  /markets                   - List markets
   POST /markets                   - Register market
   GET  /markets/:id               - Market details
   GET  /markets/:id/orderbook/:t  - Order book (YES/NO)
