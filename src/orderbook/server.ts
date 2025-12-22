@@ -1566,19 +1566,26 @@ app.post('/matches/:id/settle', async (c) => {
 app.get('/markets/:id/fillable', async (c) => {
   const marketId = c.req.param('id');
   const tokenType = c.req.query('tokenType')?.toUpperCase() as 'YES' | 'NO' | undefined;
-  
+
+  console.log(`[Fillable] Request for market: ${marketId}, tokenType: ${tokenType || 'all'}`);
+
   const status = marketStatus.get(marketId);
+  console.log(`[Fillable] Market status in memory: ${status || 'not in map'}`);
+
   if (status === 'pending') {
+    console.log(`[Fillable] Returning empty - market is pending`);
     return c.json({
       marketId,
       message: 'Market is pending activation - no fillable orders yet',
       orders: [],
     });
   }
-  
+
   try {
     // Get covenant-locked orders from database
+    console.log(`[Fillable] Querying database for locked orders...`);
     const orders = await db.getLockedOrders(marketId);
+    console.log(`[Fillable] Found ${orders.length} locked orders in database`);
     
     // Filter by token type if specified
     const filteredOrders = tokenType 
@@ -2535,10 +2542,120 @@ async function loadPendingOrdersFromDb(): Promise<void> {
 }
 
 // =============================================================================
+// Load Active Markets from Database
+// =============================================================================
+
+/**
+ * Load active markets from database on startup
+ * This ensures markets are registered even if the coordinator hasn't re-registered them yet
+ */
+async function loadActiveMarketsFromDb(): Promise<void> {
+  try {
+    console.log('[OrderBook] Loading active markets from MongoDB...');
+
+    const allMarkets = await db.getAllMarketsFromDb();
+    let activeCount = 0;
+
+    for (const market of allMarkets) {
+      // Only register markets that have token categories (indicating they're active)
+      if (market.yes_category && market.no_category && market.status === 'active') {
+        // Register with order book manager
+        orderBookManager.registerMarket(
+          market.id,
+          market.contract_address || '',
+          market.yes_category,
+          market.no_category,
+        );
+
+        // Set status as active
+        marketStatus.set(market.id, 'active');
+        activeCount++;
+
+        console.log(`[OrderBook] Registered active market: ${market.id}`);
+      }
+    }
+
+    console.log(`[OrderBook] Loaded ${activeCount} active markets from MongoDB`);
+  } catch (error) {
+    console.error('[OrderBook] Failed to load active markets from MongoDB:', error);
+  }
+}
+
+// =============================================================================
+// Load Covenant-Locked Orders into OrderBook
+// =============================================================================
+
+/**
+ * Load covenant-locked orders from database into in-memory order book
+ * This ensures the orderbook endpoint returns orders that were locked before restart
+ */
+async function loadLockedOrdersIntoOrderBook(): Promise<void> {
+  try {
+    console.log('[OrderBook] Loading covenant-locked orders into order book...');
+
+    // Get all active markets
+    const allMarkets = await db.getAllMarketsFromDb();
+    console.log(`[OrderBook] Found ${allMarkets.length} total markets in DB`);
+
+    let totalOrders = 0;
+    let activeMarketCount = 0;
+
+    for (const market of allMarkets) {
+      if (market.status !== 'active' || !market.yes_category || !market.no_category) {
+        continue;
+      }
+      activeMarketCount++;
+
+      // Get locked orders for this market
+      const lockedOrders = await db.getLockedOrders(market.id);
+      if (lockedOrders.length > 0) {
+        console.log(`[OrderBook] Market ${market.id}: found ${lockedOrders.length} locked orders`);
+      }
+
+      for (const order of lockedOrders) {
+        try {
+          // Convert DB order to the format expected by orderBookManager.submitOrder
+          // Use type assertion since Order doesn't have covenant fields but submitOrder spreads them
+          const bookOrder = {
+            maker: order.maker,
+            makerPk: hexToBin(order.maker_pk),
+            side: order.side === 'buy' ? OrderSide.Buy : OrderSide.Sell,
+            tokenCategory: order.token_type === 'yes' ? market.yes_category : market.no_category,
+            tokenType: order.token_type === 'yes' ? OrderTokenType.YES : OrderTokenType.NO,
+            amount: BigInt(order.amount) - BigInt(order.filled_amount), // Remaining amount
+            price: BigInt(order.price),
+            nonce: BigInt(order.nonce),
+            expiry: BigInt(order.expiry),
+            signature: hexToBin(order.signature),
+            // Include covenant info (spread into BookOrder by submitOrder)
+            lockTxid: order.lock_txid || undefined,
+            lockVout: order.lock_vout ?? undefined,
+            covenantAddress: order.covenant_address || undefined,
+            covenantPrice: order.price, // Store price for covenant operations
+          } as Order;
+
+          // Submit to order book manager (marketId is passed as first argument)
+          orderBookManager.submitOrder(market.id, bookOrder);
+          totalOrders++;
+
+          console.log(`[OrderBook] Loaded order ${order.id}: ${order.side.toUpperCase()} ${order.token_type.toUpperCase()} @ ${order.price}`);
+        } catch (err: any) {
+          console.error(`[OrderBook] Failed to load order ${order.id}:`, err.message);
+        }
+      }
+    }
+
+    console.log(`[OrderBook] Loaded ${totalOrders} covenant-locked orders from ${activeMarketCount} active markets`);
+  } catch (error) {
+    console.error('[OrderBook] Failed to load locked orders:', error);
+  }
+}
+
+// =============================================================================
 // Export
 // =============================================================================
 
-export { app, orderBookManager, pendingMatches, marketStatus, pendingMarketOrders, loadPendingOrdersFromDb };
+export { app, orderBookManager, pendingMatches, marketStatus, pendingMarketOrders, loadPendingOrdersFromDb, loadActiveMarketsFromDb, loadLockedOrdersIntoOrderBook };
 
 /**
  * Start the server
@@ -2552,8 +2669,14 @@ export async function startServer(port: number = 3000): Promise<void> {
 Starting server on port ${port}...
   `);
   
-  // Load pending orders from MongoDB
+  // Load active markets from MongoDB first
+  await loadActiveMarketsFromDb();
+
+  // Load pending orders from MongoDB (for pre-activation orders)
   await loadPendingOrdersFromDb();
+
+  // Load covenant-locked orders into the in-memory order book
+  await loadLockedOrdersIntoOrderBook();
   
   orderBookManager.setEventHandlers({
     onOrderAdded: (order) => {

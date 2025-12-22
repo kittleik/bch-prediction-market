@@ -11,7 +11,7 @@
  */
 
 import { serve } from '@hono/node-server';
-import { app, orderBookManager, loadPendingOrdersFromDb } from '../src/orderbook/server.js';
+import { app, orderBookManager, loadPendingOrdersFromDb, loadActiveMarketsFromDb, loadLockedOrdersIntoOrderBook } from '../src/orderbook/server.js';
 import { OrderSide, OrderTokenType } from '../src/sdk/types.js';
 
 // =============================================================================
@@ -59,13 +59,26 @@ const server = serve({
   port: PORT,
 });
 
-// Load pending orders from MongoDB
-loadPendingOrdersFromDb().then(() => {
-  console.log(`🚀 Server running at http://localhost:${PORT}`);
-}).catch(err => {
-  console.error('Failed to load pending orders:', err);
-  console.log(`🚀 Server running at http://localhost:${PORT}`);
-});
+// Load data from MongoDB on startup
+async function loadStartupData() {
+  try {
+    // 1. Load active markets first (registers them with orderBookManager)
+    await loadActiveMarketsFromDb();
+
+    // 2. Load pending orders (pre-activation orders)
+    await loadPendingOrdersFromDb();
+
+    // 3. Load covenant-locked orders into the in-memory orderbook
+    await loadLockedOrdersIntoOrderBook();
+
+    console.log(`🚀 Server running at http://localhost:${PORT}`);
+  } catch (err) {
+    console.error('Failed to load startup data:', err);
+    console.log(`🚀 Server running at http://localhost:${PORT}`);
+  }
+}
+
+loadStartupData();
 console.log(`
 REST API Endpoints:
   GET  /health                     - Health check

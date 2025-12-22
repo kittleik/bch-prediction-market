@@ -488,8 +488,11 @@ const TradeForm: React.FC<TradeFormProps> = ({
       }
       
       console.log('[TradeForm] Signed order:', signedOrder);
+      console.log('[TradeForm] activeLockResult:', activeLockResult);
+      console.log('[TradeForm] requiresCovenant:', requiresCovenant);
+      console.log('[TradeForm] Has covenant fields:', !!(orderPayload.lockTxid && orderPayload.lockVout !== undefined));
       console.log('[TradeForm] Submitting order payload:', JSON.stringify(orderPayload, null, 2));
-      
+
       // Submit to order book API
       const result = await submitToOrderBook(orderPayload);
 

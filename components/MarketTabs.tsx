@@ -1,17 +1,93 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Holder, Trade, OutcomeType, Market } from '../types';
 import { MOCK_HOLDERS, MOCK_TRADES } from '../constants';
-import { Users, Activity, BarChart3 } from 'lucide-react';
+import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2 } from 'lucide-react';
+import { useWallet } from '../src/wallet';
+import { getFillableOrders, FillableOrder } from '../src/services/orderBookApi';
 
 interface MarketTabsProps {
   market: Market;
   relatedMarkets: Market[];
+  /** Live market ID from coordinator (for fetching orders) */
+  liveMarketId?: string;
 }
 
-const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets }) => {
-  const [activeTab, setActiveTab] = useState<'volume' | 'holders' | 'activity'>('activity');
+// Constants for formatting
+const TOKEN_SCALE = 100000n;
+const PRICE_SCALE = 100000000n;
+const MUSD_SCALE = 1000000n;
+
+const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMarketId }) => {
+  const [activeTab, setActiveTab] = useState<'volume' | 'holders' | 'activity' | 'myorders'>('activity');
   const [filterOutcomeId, setFilterOutcomeId] = useState<string>('all');
+
+  // Wallet and orders state
+  const { isConnected, address, tokenAddress } = useWallet();
+  const [myOrders, setMyOrders] = useState<FillableOrder[]>([]);
+  const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+
+  // Fetch user's orders for this market
+  const fetchMyOrders = useCallback(async () => {
+    console.log('[MarketTabs] fetchMyOrders called:', { liveMarketId, address, tokenAddress });
+
+    if (!liveMarketId || !address) {
+      console.log('[MarketTabs] Missing liveMarketId or address, skipping');
+      setMyOrders([]);
+      return;
+    }
+
+    setIsLoadingOrders(true);
+    try {
+      console.log('[MarketTabs] Fetching fillable orders for market:', liveMarketId);
+      const response = await getFillableOrders(liveMarketId);
+      console.log('[MarketTabs] API response:', response);
+      console.log('[MarketTabs] Total fillable orders:', response.fillableOrders.length);
+
+      // Filter to only user's orders
+      const userOrders = response.fillableOrders.filter(
+        o => o.maker === address || o.maker === tokenAddress
+      );
+      console.log('[MarketTabs] User orders after filtering:', userOrders.length);
+      console.log('[MarketTabs] User addresses:', { address, tokenAddress });
+      if (response.fillableOrders.length > 0) {
+        console.log('[MarketTabs] Sample order makers:', response.fillableOrders.slice(0, 3).map(o => o.maker));
+      }
+
+      setMyOrders(userOrders);
+    } catch (err) {
+      console.error('[MarketTabs] Failed to fetch orders:', err);
+      setMyOrders([]);
+    } finally {
+      setIsLoadingOrders(false);
+    }
+  }, [liveMarketId, address, tokenAddress]);
+
+  // Fetch orders when tab is active or market changes
+  useEffect(() => {
+    if (activeTab === 'myorders' && isConnected) {
+      fetchMyOrders();
+      // Refresh every 10 seconds while tab is active
+      const interval = setInterval(fetchMyOrders, 10000);
+      return () => clearInterval(interval);
+    }
+  }, [activeTab, isConnected, fetchMyOrders]);
+
+  // Format helpers
+  const formatTokenAmount = (amount: string): string => {
+    const value = Number(BigInt(amount)) / Number(TOKEN_SCALE);
+    return value.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  };
+
+  const formatPrice = (price: string): string => {
+    const value = Number(BigInt(price)) / Number(PRICE_SCALE);
+    return `$${value.toFixed(2)}`;
+  };
+
+  const formatMusd = (amount: string): string => {
+    const value = Number(BigInt(amount)) / Number(MUSD_SCALE);
+    return `${value.toFixed(2)} MUSD`;
+  };
 
   // Combine markets to get all possible outcomes in the group
   const allMarkets = [market, ...relatedMarkets].sort((a, b) => {
@@ -111,6 +187,23 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets }) => {
         >
           <BarChart3 size={16} /> Volume
         </button>
+        {isConnected && (
+          <button
+            onClick={() => setActiveTab('myorders')}
+            className={`flex items-center gap-2 px-6 py-4 text-sm font-medium transition-colors border-b-2 ${
+              activeTab === 'myorders'
+                ? 'border-bch-green text-white bg-slate-800/50'
+                : 'border-transparent text-slate-400 hover:text-white hover:bg-slate-800/30'
+            }`}
+          >
+            <ClipboardList size={16} /> My Orders
+            {myOrders.length > 0 && (
+              <span className="bg-bch-green text-white text-[10px] px-1.5 py-0.5 rounded-full">
+                {myOrders.length}
+              </span>
+            )}
+          </button>
+        )}
         {/* Comments tab - commented out for now
         <button
           onClick={() => setActiveTab('comments')}
@@ -373,6 +466,124 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets }) => {
                    No activity found for this filter.
                  </div>
                )}
+            </div>
+          </div>
+        )}
+
+        {/* MY ORDERS */}
+        {activeTab === 'myorders' && (
+          <div>
+            <div className="divide-y divide-slate-700/50">
+              {/* Header */}
+              <div className="grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 grid-cols-6">
+                <span className="col-span-1">Type</span>
+                <span className="col-span-1">Side</span>
+                <span className="col-span-1 text-right">Amount</span>
+                <span className="col-span-1 text-right">Price</span>
+                <span className="col-span-1 text-right">Locked</span>
+                <span className="col-span-1 text-right">Action</span>
+              </div>
+
+              {/* Loading state */}
+              {isLoadingOrders && (
+                <div className="p-8 text-center">
+                  <Loader2 size={24} className="mx-auto text-slate-500 animate-spin mb-2" />
+                  <p className="text-sm text-slate-500">Loading orders...</p>
+                </div>
+              )}
+
+              {/* Orders list */}
+              {!isLoadingOrders && myOrders.length > 0 && myOrders.map((order) => {
+                // Calculate locked amount based on order type
+                const isBuyOrder = order.covenantType === 'buy';
+                const lockedAmount = order.remainingAmount;
+                // For buy orders, calculate MUSD locked: (amount * price) / 10,000,000
+                const musdLocked = isBuyOrder
+                  ? (BigInt(order.remainingAmount) * BigInt(order.price)) / 10000000n
+                  : 0n;
+
+                return (
+                  <div
+                    key={order.orderId}
+                    className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-6"
+                  >
+                    {/* Type */}
+                    <div className="col-span-1">
+                      <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
+                        isBuyOrder
+                          ? 'bg-emerald-900/30 text-emerald-400'
+                          : 'bg-rose-900/30 text-rose-400'
+                      }`}>
+                        {isBuyOrder ? 'BUY' : 'SELL'}
+                      </span>
+                    </div>
+
+                    {/* Side (YES/NO) */}
+                    <div className="col-span-1">
+                      <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
+                        order.tokenType === 'YES'
+                          ? 'bg-market-yes text-white'
+                          : 'bg-market-no text-white'
+                      }`}>
+                        {order.tokenType}
+                      </span>
+                    </div>
+
+                    {/* Amount */}
+                    <div className="col-span-1 text-right font-mono text-sm text-slate-300">
+                      {formatTokenAmount(order.remainingAmount)}
+                    </div>
+
+                    {/* Price */}
+                    <div className="col-span-1 text-right font-mono text-sm text-slate-200">
+                      {formatPrice(order.price)}
+                    </div>
+
+                    {/* Locked */}
+                    <div className="col-span-1 text-right font-mono text-sm text-white">
+                      {isBuyOrder
+                        ? formatMusd(musdLocked.toString())
+                        : `${formatTokenAmount(lockedAmount)} tokens`
+                      }
+                    </div>
+
+                    {/* Action */}
+                    <div className="col-span-1 text-right flex items-center justify-end gap-2">
+                      <button
+                        onClick={() => {
+                          const explorerUrl = `https://chipnet.imaginary.cash/tx/${order.lockTxid}`;
+                          window.open(explorerUrl, '_blank');
+                        }}
+                        className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
+                        title="View on explorer"
+                      >
+                        <ExternalLink size={14} />
+                      </button>
+                      <button
+                        className="text-xs px-2 py-1 rounded bg-rose-900/30 text-rose-400 hover:bg-rose-900/50 transition-colors"
+                        title="Cancel order (coming soon)"
+                        disabled
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Empty state */}
+              {!isLoadingOrders && myOrders.length === 0 && (
+                <div className="p-8 text-center">
+                  <ClipboardList size={32} className="mx-auto text-slate-600 mb-3" />
+                  <p className="text-sm text-slate-400 mb-1">No active orders</p>
+                  <p className="text-xs text-slate-500">
+                    {liveMarketId
+                      ? 'Place a limit order to see it here'
+                      : 'This market is not yet active on the orderbook'
+                    }
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -6,7 +6,6 @@ import OrderBook from './OrderBook';
 import TradeForm from './TradeForm';
 import MarketTabs from './MarketTabs';
 import MarketInfoModal from './MarketInfoModal';
-import FillableOrdersList from './FillableOrdersList';
 import { getOrderBook, getMultiOutcomeHistory } from '../constants';
 import { ArrowLeft, Share2, Star, Info } from 'lucide-react';
 import Button from './Button';
@@ -108,7 +107,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
           />
           
           {/* Tabs Section */}
-          <MarketTabs market={market} relatedMarkets={relatedMarkets} />
+          <MarketTabs market={market} relatedMarkets={relatedMarkets} liveMarketId={marketId} />
         </div>
 
         {/* Right Column: Trading & OrderBook (4/12) */}
@@ -127,23 +126,15 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             />
           </div>
           <div className="h-[450px]">
-            <OrderBook 
-              bids={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).bids} 
-              asks={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).asks} 
+            <OrderBook
+              bids={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).bids}
+              asks={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).asks}
               market={market}
               selectedSide={selectedSide}
               marketId={marketId}
               useLiveData={useLiveOrderBook}
             />
           </div>
-          
-          {/* Fillable Covenant Orders - Only show for activated markets */}
-          {yesTokenCategory && noTokenCategory && marketId && (
-            <FillableOrdersList 
-              marketId={marketId}
-              tokenType={selectedSide}
-            />
-          )}
         </div>
 
       </div>

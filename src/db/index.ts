@@ -619,16 +619,40 @@ export async function updateOrderCovenant(
  */
 export async function getLockedOrders(marketId: string): Promise<Order[]> {
   await ensureDb();
-  
+
+  const query = {
+    marketId,
+    status: 'open' as const,
+    lockTxid: { $ne: null },
+  };
+  console.log(`[DB] getLockedOrders query:`, JSON.stringify(query));
+
   const docs = await ordersCollection
-    .find({
-      marketId,
-      status: 'open',
-      lockTxid: { $ne: null },
-    })
+    .find(query)
     .sort({ createdAt: 1 })
     .toArray() as OrderDoc[];
-  
+
+  console.log(`[DB] getLockedOrders found ${docs.length} orders for market ${marketId}`);
+  if (docs.length > 0) {
+    console.log(`[DB] Sample order:`, JSON.stringify({
+      id: docs[0]._id,
+      status: docs[0].status,
+      lockTxid: docs[0].lockTxid,
+      maker: docs[0].maker,
+    }));
+  }
+
+  // Also check how many orders exist for this market (for debugging)
+  const allDocs = await ordersCollection.find({ marketId }).toArray() as OrderDoc[];
+  console.log(`[DB] Total orders in market ${marketId}: ${allDocs.length}`);
+  if (allDocs.length > 0 && docs.length === 0) {
+    console.log(`[DB] Sample non-matching order:`, JSON.stringify({
+      id: allDocs[0]._id,
+      status: allDocs[0].status,
+      lockTxid: allDocs[0].lockTxid,
+    }));
+  }
+
   return docs.map(docToOrder);
 }
 

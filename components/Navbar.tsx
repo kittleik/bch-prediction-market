@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import Button from './Button';
 import ConnectModal from './ConnectModal';
-import { Search, Menu, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker } from 'lucide-react';
+import PortfolioDropdown from './PortfolioDropdown';
+import { Menu, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker } from 'lucide-react';
 import { useWallet } from '../src/wallet';
 
 const NavLinks: React.FC = () => {
@@ -98,16 +99,10 @@ const Navbar: React.FC = () => {
             <NavLinks />
           </div>
 
-          {/* Search & Wallet */}
+          {/* Portfolio & Wallet */}
           <div className="flex items-center gap-4">
-            <div className="hidden md:flex relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" size={16} />
-              <input 
-                type="text" 
-                placeholder="Search markets..." 
-                className="bg-slate-800 border border-slate-700 rounded-full py-1.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500 w-64"
-              />
-            </div>
+            {/* Portfolio Dropdown (only shows when connected) */}
+            <PortfolioDropdown />
 
             {isConnected && displayAddress ? (
               <div className="relative">
