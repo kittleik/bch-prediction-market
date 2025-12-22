@@ -26,6 +26,7 @@ import {
   hash160,
 } from '@bitauth/libauth';
 import { OrderSide, OrderTokenType, ActiveMarket } from './types.js';
+import { getMusdCategoryBytes } from '../config/musd.js';
 
 // Import contract artifacts
 import BuyOrderArtifact from '../../artifacts/BuyOrder.json' with { type: 'json' };
@@ -248,11 +249,12 @@ export class OrderCovenant {
     // Derive maker's token address pubkey hash (same key, different format)
     // For simplicity, we'll use the same pkh since the locking bytecode is identical
     const makerTokenPkh = makerPkh;
+    const musdCategory = getMusdCategoryBytes();
     
     // Create the BuyOrder contract
     const contract = new Contract(
       BuyOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh],
+      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory],
       { provider: this.provider },
     );
     
@@ -343,12 +345,13 @@ export class OrderCovenant {
     
     // Derive maker's pubkey hash
     const makerPkh = hash160(wallet.publicKey);
-    const makerBchPkh = makerPkh;
+    const makerMusdPkh = makerPkh; // Maker receives MUSD at same address
+    const musdCategory = getMusdCategoryBytes();
     
     // Create the SellOrder contract
     const contract = new Contract(
       SellOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerBchPkh],
+      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory],
       { provider: this.provider },
     );
     
@@ -451,35 +454,47 @@ export class OrderCovenant {
     const remainingBch = covenantUtxo.satoshis - bchAmount;
     const isPartialFill = remainingBch > 1000n;
     
-    // Build fill transaction using contract function
-    const txBuilder = contract.functions.fill(fillAmount)
-      .from(covenantUtxo)
-      .fromP2PKH(tokenUtxo, sigTemplate);
+    // Build fill transaction using TransactionBuilder API
+    let txBuilder = new TransactionBuilder({ provider: this.provider })
+      .addInput(covenantUtxo, contract.unlock.fill(fillAmount))
+      .addInput(tokenUtxo, sigTemplate.unlockP2PKH());
     
     if (isPartialFill) {
       // Partial fill: covenant continues + tokens to maker + BCH to filler
-      txBuilder
-        .to(contract.address, remainingBch - 500n)  // Covenant continues
-        .to(makerTokenAddress, 546n, {              // Tokens to maker
-          category: tokenUtxo.token.category,
-          amount: fillAmount,
+      txBuilder = txBuilder
+        .addOutput({ to: contract.address, amount: remainingBch - 500n })  // Covenant continues
+        .addOutput({
+          to: makerTokenAddress,
+          amount: 546n,
+          token: {
+            category: tokenUtxo.token.category,
+            amount: fillAmount,
+          },
         })
-        .to(fillerWallet.address, bchAmount - 500n); // BCH to filler
+        .addOutput({ to: fillerWallet.address, amount: bchAmount - 500n }); // BCH to filler
     } else {
       // Full fill: tokens to maker + BCH to filler
-      txBuilder
-        .to(makerTokenAddress, 546n, {              // Tokens to maker
-          category: tokenUtxo.token.category,
-          amount: fillAmount,
+      txBuilder = txBuilder
+        .addOutput({
+          to: makerTokenAddress,
+          amount: 546n,
+          token: {
+            category: tokenUtxo.token.category,
+            amount: fillAmount,
+          },
         })
-        .to(fillerWallet.address, bchAmount - 500n); // BCH to filler
+        .addOutput({ to: fillerWallet.address, amount: bchAmount - 500n }); // BCH to filler
     }
     
     // Handle remaining tokens if filler had more
     if (tokenUtxo.token.amount > fillAmount) {
-      txBuilder.to(fillerWallet.tokenAddress, 546n, {
-        category: tokenUtxo.token.category,
-        amount: tokenUtxo.token.amount - fillAmount,
+      txBuilder = txBuilder.addOutput({
+        to: fillerWallet.tokenAddress,
+        amount: 546n,
+        token: {
+          category: tokenUtxo.token.category,
+          amount: tokenUtxo.token.amount - fillAmount,
+        },
       });
     }
     
@@ -535,37 +550,49 @@ export class OrderCovenant {
     const remainingTokens = covenantUtxo.token.amount - fillAmount;
     const isPartialFill = remainingTokens > 0n;
     
-    // Build fill transaction
-    const txBuilder = contract.functions.fill(fillAmount)
-      .from(covenantUtxo)
-      .fromP2PKH(bchUtxo, sigTemplate);
+    // Build fill transaction using TransactionBuilder API
+    let txBuilder = new TransactionBuilder({ provider: this.provider })
+      .addInput(covenantUtxo, contract.unlock.fill(fillAmount))
+      .addInput(bchUtxo, sigTemplate.unlockP2PKH());
     
     if (isPartialFill) {
       // Partial fill: covenant continues + BCH to maker + tokens to filler
-      txBuilder
-        .to(contract.tokenAddress, 1000n, {         // Covenant continues with remaining tokens
-          category: covenantUtxo.token.category,
-          amount: remainingTokens,
+      txBuilder = txBuilder
+        .addOutput({
+          to: contract.tokenAddress,
+          amount: 1000n,
+          token: {
+            category: covenantUtxo.token.category,
+            amount: remainingTokens,
+          },
         })
-        .to(makerBchAddress, bchAmount - 500n)      // BCH to maker
-        .to(fillerWallet.tokenAddress, 546n, {      // Tokens to filler
-          category: covenantUtxo.token.category,
-          amount: fillAmount,
+        .addOutput({ to: makerBchAddress, amount: bchAmount - 500n })      // BCH to maker
+        .addOutput({
+          to: fillerWallet.tokenAddress,
+          amount: 546n,
+          token: {
+            category: covenantUtxo.token.category,
+            amount: fillAmount,
+          },
         });
     } else {
       // Full fill: BCH to maker + tokens to filler
-      txBuilder
-        .to(makerBchAddress, bchAmount - 500n)      // BCH to maker
-        .to(fillerWallet.tokenAddress, 546n, {      // Tokens to filler
-          category: covenantUtxo.token.category,
-          amount: fillAmount,
+      txBuilder = txBuilder
+        .addOutput({ to: makerBchAddress, amount: bchAmount - 500n })      // BCH to maker
+        .addOutput({
+          to: fillerWallet.tokenAddress,
+          amount: 546n,
+          token: {
+            category: covenantUtxo.token.category,
+            amount: fillAmount,
+          },
         });
     }
     
     // Change for filler's BCH
     const bchChange = bchUtxo.satoshis - bchAmount - 500n;
     if (bchChange > 546n) {
-      txBuilder.to(fillerWallet.address, bchChange);
+      txBuilder = txBuilder.addOutput({ to: fillerWallet.address, amount: bchChange });
     }
     
     const result = await txBuilder.send();
@@ -758,20 +785,24 @@ export class OrderCovenant {
       // Cancel buy order - return BCH to maker
       const bchAmount = covenantUtxo.satoshis - 500n;
       
-      txBuilder = contract.functions.cancel(wallet.publicKey, sigTemplate)
-        .from(covenantUtxo)
-        .to(wallet.address, bchAmount);
+      txBuilder = new TransactionBuilder({ provider: this.provider })
+        .addInput(covenantUtxo, contract.unlock.cancel(wallet.publicKey, sigTemplate))
+        .addOutput({ to: wallet.address, amount: bchAmount });
     } else {
       // Cancel sell order - return tokens to maker
       if (!covenantUtxo.token) {
         throw new Error('Sell order covenant has no tokens');
       }
       
-      txBuilder = contract.functions.cancel(wallet.publicKey, sigTemplate)
-        .from(covenantUtxo)
-        .to(wallet.tokenAddress, 546n, {
-          category: covenantUtxo.token.category,
-          amount: covenantUtxo.token.amount,
+      txBuilder = new TransactionBuilder({ provider: this.provider })
+        .addInput(covenantUtxo, contract.unlock.cancel(wallet.publicKey, sigTemplate))
+        .addOutput({
+          to: wallet.tokenAddress,
+          amount: 546n,
+          token: {
+            category: covenantUtxo.token.category,
+            amount: covenantUtxo.token.amount,
+          },
         });
     }
     
@@ -797,9 +828,10 @@ export class OrderCovenant {
     pricePerToken: bigint,
     makerTokenPkh: Uint8Array,
   ): Contract {
+    const musdCategory = getMusdCategoryBytes();
     return new Contract(
       BuyOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh],
+      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory],
       { provider: this.provider },
     );
   }
@@ -811,11 +843,12 @@ export class OrderCovenant {
     makerPkh: Uint8Array,
     tokenCategory: Uint8Array,
     pricePerToken: bigint,
-    makerBchPkh: Uint8Array,
+    makerMusdPkh: Uint8Array,
   ): Contract {
+    const musdCategory = getMusdCategoryBytes();
     return new Contract(
       SellOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerBchPkh],
+      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory],
       { provider: this.provider },
     );
   }

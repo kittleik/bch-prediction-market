@@ -9,6 +9,7 @@ import { Contract, ElectrumNetworkProvider, Utxo, TransactionBuilder } from 'cas
 import { binToHex, hexToBin, hash160 } from '@bitauth/libauth';
 import BuyOrderArtifact from '../../artifacts/BuyOrder.json';
 import SellOrderArtifact from '../../artifacts/SellOrder.json';
+import { getMusdCategoryBytes } from '../config/musd.js';
 
 // =============================================================================
 // Types
@@ -107,9 +108,10 @@ export function createBuyOrderContract(
   pricePerToken: bigint,
   makerTokenPkh: Uint8Array,
 ): Contract {
+  const musdCategory = getMusdCategoryBytes();
   return new Contract(
     BuyOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerTokenPkh],
+    [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory],
     { provider },
   );
 }
@@ -122,11 +124,12 @@ export function createSellOrderContract(
   makerPkh: Uint8Array,
   tokenCategory: Uint8Array,
   pricePerToken: bigint,
-  makerBchPkh: Uint8Array,
+  makerMusdPkh: Uint8Array,
 ): Contract {
+  const musdCategory = getMusdCategoryBytes();
   return new Contract(
     SellOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerBchPkh],
+    [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory],
     { provider },
   );
 }

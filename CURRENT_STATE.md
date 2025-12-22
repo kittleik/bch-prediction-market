@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 21, 2025  
+**Last Updated:** December 22, 2025  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -399,6 +399,7 @@ npm run mint:tmusd
 - [x] MUSD stablecoin integration (all contracts)
 - [x] **Instant market creation** (pre-minted tokens)
 - [x] **Cross-book matching** (YES BUY + NO BUY → distribution)
+- [x] **Covenant MUSD collection** (coordinator fills BuyOrder covenants, collects MUSD)
 - [x] Token distribution from coordinator
 - [x] Price tracking and last trade display
 - [x] Binary market lifecycle (create, resolve, redeem)
@@ -422,9 +423,38 @@ npm run mint:tmusd
 
 ---
 
-## Recent Changes (December 21, 2025)
+## Recent Changes
 
-### Major: Instant Market Creation with Pre-minted Supply
+### December 22, 2025: Covenant MUSD Collection Fix
+
+**Major: Cross-Book Matching with Covenant MUSD Collection**
+
+The coordinator now properly collects MUSD from BuyOrder covenants when matching complementary YES/NO orders.
+
+**Issues Fixed:**
+
+1. **Token Category Format** - MUSD token category must be used directly from the covenant UTXO (`covenantUtxo.token!.category`) rather than constants, ensuring exact byte-for-byte match for TransactionBuilder validation.
+
+2. **Address Encoding Return Type** - libauth's `encodeCashAddress()` returns an object `{ address: '...' }` rather than a string directly. Fixed by extracting the `.address` property.
+
+3. **BCH Change Validation** - Added validation to prevent negative BCH change amounts from being passed to transaction outputs.
+
+**Working Flow:**
+```
+YES BUY @ $0.60 + NO BUY @ $0.40 = $1.00 match
+   │
+   ├─► Coordinator fills YES BuyOrder covenant
+   │   └─► Collects 6 MUSD, distributes YES tokens to buyer
+   │
+   └─► Coordinator fills NO BuyOrder covenant
+       └─► Collects 4 MUSD, distributes NO tokens to buyer
+
+Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
+```
+
+### December 21, 2025: Instant Market Creation
+
+**Major: Instant Market Creation with Pre-minted Supply**
 
 1. **Eliminated Pending Market State** - Markets are now instantly active upon creation
 2. **Pre-minted Token Supply** - 1 billion YES + 1 billion NO tokens minted at genesis
@@ -435,14 +465,14 @@ npm run mint:tmusd
    - Trade prices recorded for UI display
 5. **Removed MintingOrder Dependency** - No longer needed since markets are instant
 
-### Bug Fixes
+**Bug Fixes:**
 
 6. **MUSD Calculation Fix** - Formula was dividing by 10B instead of 10M (1000x error)
 7. **Market Database Registration** - Active markets now properly created in MongoDB
 8. **Price Tracking** - Last traded prices recorded and displayed on YES/NO buttons
 9. **Fresh Market UI** - Simplified info text for new markets without trades
 
-### Architecture Simplification
+**Architecture Simplification:**
 
 10. **Simplified Market States** - Only "active" and "resolved" (no "pending")
 11. **Simplified Frontend** - Removed all pending market logic from TradeForm
@@ -450,4 +480,4 @@ npm run mint:tmusd
 
 ---
 
-*Report generated: December 21, 2025*
+*Report generated: December 22, 2025*

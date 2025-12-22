@@ -321,6 +321,7 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 ### ✅ Working
 - **Instant Market Creation** - Markets active immediately with pre-minted tokens
 - **Cross-Book Matching** - YES/NO buy orders matched and tokens distributed
+- **Covenant MUSD Collection** - Coordinator fills BuyOrder covenants and collects locked MUSD
 - **MUSD Stablecoin Integration** - All contracts use MUSD
 - Order submission and storage
 - Order book display with live prices

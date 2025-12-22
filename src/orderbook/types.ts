@@ -37,6 +37,10 @@ export interface BookOrder extends Order {
   covenantAddress?: string;
   /** Type of covenant (buy or sell) */
   covenantType?: 'buy' | 'sell';
+  /** Maker's public key hash (for BuyOrder covenant reconstruction) */
+  makerPkh?: string;
+  /** Price per token used in covenant (for reconstruction) */
+  covenantPrice?: string;
 }
 
 /**
@@ -180,6 +184,10 @@ export interface SubmitOrderRequest {
   lockVout?: number;
   /** Covenant contract address */
   covenantAddress?: string;
+  /** Maker's public key hash (for BuyOrder covenant reconstruction) */
+  makerPkh?: string;
+  /** Price per token used in covenant (for reconstruction) */
+  covenantPrice?: string;
 }
 
 /**

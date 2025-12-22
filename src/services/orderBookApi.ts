@@ -89,6 +89,14 @@ export interface SubmitOrderRequest {
   makerPk: string;
   maker: string;
   signature: string;
+  // Covenant-locked order fields (required for active market orders)
+  lockTxid?: string;
+  lockVout?: number;
+  covenantAddress?: string;
+  covenantType?: 'buy' | 'sell' | 'minting';
+  // For BuyOrder covenant reconstruction during MUSD collection
+  makerPkh?: string;
+  covenantPrice?: string;
 }
 
 export interface SubmitOrderResponse {

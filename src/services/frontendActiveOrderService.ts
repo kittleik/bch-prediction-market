@@ -147,6 +147,27 @@ export const PRICE_SCALE = 100000000n;
 /** ONE_MUSD: 1,000,000 raw units = 1 MUSD (6 decimals) */
 export const ONE_MUSD = 1000000n;
 
+/**
+ * Convert price from PRICE_SCALE format to contract format
+ * 
+ * Contract expects: fillAmount * pricePerToken = musdAmount
+ * Where:
+ * - fillAmount is in TOKEN_SCALE units (e.g., 1,000,000 for 10 tokens)
+ * - musdAmount is in raw MUSD (e.g., 6,000,000 for 6 MUSD)
+ * - pricePerToken is raw MUSD per TOKEN_SCALE unit
+ * 
+ * Example for $0.60 per token:
+ * - priceInPriceScale = 60,000,000 ($0.60 in PRICE_SCALE)
+ * - For 10 tokens: fillAmount = 1,000,000, musdAmount = 6,000,000
+ * - pricePerToken = 6,000,000 / 1,000,000 = 6
+ * 
+ * Formula: (priceInPriceScale * ONE_MUSD) / (PRICE_SCALE * TOKEN_SCALE)
+ *        = (60M * 1M) / (100M * 100K) = 60T / 10T = 6 ✓
+ */
+export function priceToContractFormat(priceInPriceScale: bigint): bigint {
+  return (priceInPriceScale * ONE_MUSD) / (PRICE_SCALE * TOKEN_SCALE);
+}
+
 /** Minimum sats for covenant output */
 const COVENANT_DUST = 1000n;
 
@@ -316,12 +337,18 @@ export async function buildLockBuyOrderTransaction(
   const tokenCategoryBytes = categoryTxidToBytes(tokenCategory);
   const musdCategoryBytes = categoryTxidToBytes(musdCategory);
   
-  // Create covenant
+  // Convert price to contract format
+  // Contract expects: fillAmount * pricePerToken = musdAmount
+  const pricePerTokenContract = priceToContractFormat(pricePerToken);
+  console.log(`  Price (PRICE_SCALE): ${pricePerToken}`);
+  console.log(`  Price (contract format): ${pricePerTokenContract}`);
+  
+  // Create covenant with contract-compatible price
   const covenant = createBuyOrderCovenant(
     provider,
     makerPkhBytes,
     tokenCategoryBytes,
-    pricePerToken,
+    pricePerTokenContract,
     makerPkhBytes, // Same PKH for receiving tokens
     musdCategoryBytes,
   );
@@ -434,7 +461,8 @@ export async function buildLockBuyOrderTransaction(
     covenantParams: {
       makerPkh: makerPkhHex,
       tokenCategory: binToHex(tokenCategoryBytes),
-      pricePerToken: pricePerToken.toString(),
+      // Store contract-format price (used to reconstruct covenant in coordinator)
+      pricePerToken: pricePerTokenContract.toString(),
       makerTokenPkh: makerPkhHex,
       musdCategory: binToHex(musdCategoryBytes),
     },
@@ -491,12 +519,17 @@ export async function buildLockSellOrderTransaction(
   const tokenCategoryBytes = categoryTxidToBytes(tokenCategory);
   const musdCategoryBytes = categoryTxidToBytes(musdCategory);
   
-  // Create covenant
+  // Convert price to contract format
+  const pricePerTokenContract = priceToContractFormat(pricePerToken);
+  console.log(`  Price (PRICE_SCALE): ${pricePerToken}`);
+  console.log(`  Price (contract format): ${pricePerTokenContract}`);
+  
+  // Create covenant with contract-compatible price
   const covenant = createSellOrderCovenant(
     provider,
     makerPkhBytes,
     tokenCategoryBytes,
-    pricePerToken,
+    pricePerTokenContract,
     makerPkhBytes, // Same PKH for receiving MUSD
     musdCategoryBytes,
   );
@@ -609,7 +642,8 @@ export async function buildLockSellOrderTransaction(
     covenantParams: {
       makerPkh: makerPkhHex,
       tokenCategory: binToHex(tokenCategoryBytes),
-      pricePerToken: pricePerToken.toString(),
+      // Store contract-format price (used to reconstruct covenant in coordinator)
+      pricePerToken: pricePerTokenContract.toString(),
       makerMusdPkh: makerPkhHex,
       musdCategory: binToHex(musdCategoryBytes),
     },

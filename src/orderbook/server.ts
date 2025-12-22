@@ -115,6 +115,30 @@ async function executeDistribution(
   console.log(`[Distribution]   YES buyer: ${match.yesOrder.maker}`);
   console.log(`[Distribution]   NO buyer: ${match.noOrder.maker}`);
   
+  // Build covenant info if orders have covenants locked
+  const yesCovenant = match.yesOrder.covenantAddress ? {
+    lockTxid: match.yesOrder.lockTxid,
+    lockVout: match.yesOrder.lockVout,
+    address: match.yesOrder.covenantAddress,
+    makerPkh: match.yesOrder.makerPkh,
+    price: match.yesOrder.covenantPrice,
+  } : undefined;
+  
+  const noCovenant = match.noOrder.covenantAddress ? {
+    lockTxid: match.noOrder.lockTxid,
+    lockVout: match.noOrder.lockVout,
+    address: match.noOrder.covenantAddress,
+    makerPkh: match.noOrder.makerPkh,
+    price: match.noOrder.covenantPrice,
+  } : undefined;
+  
+  if (yesCovenant) {
+    console.log(`[Distribution]   YES covenant: ${yesCovenant.lockTxid}:${yesCovenant.lockVout}`);
+  }
+  if (noCovenant) {
+    console.log(`[Distribution]   NO covenant: ${noCovenant.lockTxid}:${noCovenant.lockVout}`);
+  }
+  
   // Call coordinator's distribute endpoint
   const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/distribute`, {
     method: 'POST',
@@ -125,6 +149,9 @@ async function executeDistribution(
       noRecipient: match.noOrder.maker,
       yesMusdAmount: match.yesMusdAmount.toString(),
       noMusdAmount: match.noMusdAmount.toString(),
+      // Include covenant details for MUSD collection
+      yesCovenant,
+      noCovenant,
     }),
   });
   
@@ -138,6 +165,9 @@ async function executeDistribution(
   console.log(`[Distribution] ✅ Distributed ${match.matchAmount} token pairs`);
   console.log(`[Distribution]   YES TX: ${result.yesTxid}`);
   console.log(`[Distribution]   NO TX: ${result.noTxid}`);
+  if (result.musdCollected) {
+    console.log(`[Distribution]   MUSD collected: ${result.musdCollected}`);
+  }
   
   return {
     yesTxid: result.yesTxid,
@@ -726,6 +756,9 @@ app.post('/orders', async (c) => {
       lockVout: body.lockVout,
       covenantAddress: body.covenantAddress,
       covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
+      // For BuyOrder covenant reconstruction during distribution
+      makerPkh: body.makerPkh,
+      covenantPrice: body.covenantPrice,
     };
     
     const result = orderBookManager.submitOrder(body.marketId, bookOrder);

@@ -61,12 +61,25 @@ export interface CreateMarketResponse {
   message: string;
 }
 
+/**
+ * Covenant info for BuyOrder contract reconstruction
+ */
+export interface CovenantInfo {
+  lockTxid: string;        // Transaction ID where covenant UTXO was created
+  lockVout: number;        // Output index of the covenant UTXO
+  address: string;         // Covenant contract address
+  makerPkh: string;        // Maker's public key hash (hex, 40 chars)
+  price: string;           // Price per token used in covenant
+}
+
 export interface DistributeTokensRequest {
   amount: string;           // Token amount to distribute
   yesRecipient: string;     // YES buyer's token address
   noRecipient: string;      // NO buyer's token address
   yesMusdAmount?: string;   // MUSD to collect from YES buyer
   noMusdAmount?: string;    // MUSD to collect from NO buyer
+  yesCovenant?: CovenantInfo; // YES buyer's covenant info (for MUSD collection)
+  noCovenant?: CovenantInfo;  // NO buyer's covenant info (for MUSD collection)
 }
 
 export interface DistributeTokensResponse {
@@ -78,6 +91,7 @@ export interface DistributeTokensResponse {
   noRecipient: string;
   yesCirculating: string;
   noCirculating: string;
+  musdCollected: string;    // Actual MUSD collected from covenants
   explorerUrl: string;
 }
 

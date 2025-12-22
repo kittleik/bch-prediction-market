@@ -49,6 +49,7 @@ import {
 } from '../sdk/types.js';
 import { Contract } from 'cashscript';
 import ConditionalTokensArtifact from '../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
+import BuyOrderArtifact from '../../artifacts/BuyOrder.json' with { type: 'json' };
 import { 
   resolveMarket as dbResolveMarket, 
   getAllMarketsFromDb,
@@ -1196,12 +1197,29 @@ app.post('/markets/:id/mint-pair', async (c) => {
  * Called when YES BUY + NO BUY orders match (cross-book match).
  * Transfers pre-minted tokens from coordinator to buyers.
  * 
+ * If buyers have covenant-locked MUSD (BuyOrder contracts), this endpoint
+ * will fill those covenants and collect MUSD for the coordinator.
+ * 
  * Body: {
  *   amount: string,              // Token amount to distribute
  *   yesRecipient: string,        // YES buyer's token address
  *   noRecipient: string,         // NO buyer's token address
  *   yesMusdAmount?: string,      // MUSD to collect from YES buyer
  *   noMusdAmount?: string,       // MUSD to collect from NO buyer
+ *   yesCovenant?: {              // YES buyer's covenant info (optional)
+ *     lockTxid: string,
+ *     lockVout: number,
+ *     address: string,
+ *     makerPkh: string,
+ *     price: string,
+ *   },
+ *   noCovenant?: {               // NO buyer's covenant info (optional)
+ *     lockTxid: string,
+ *     lockVout: number,
+ *     address: string,
+ *     makerPkh: string,
+ *     price: string,
+ *   },
  * }
  */
 app.post('/markets/:id/distribute', async (c) => {
@@ -1214,6 +1232,8 @@ app.post('/markets/:id/distribute', async (c) => {
       noRecipient,
       yesMusdAmount,
       noMusdAmount,
+      yesCovenant,
+      noCovenant,
     } = body;
     
     const storedMarket = marketRegistry.get(id);
@@ -1282,6 +1302,8 @@ app.post('/markets/:id/distribute', async (c) => {
     console.log(`  NO recipient: ${noTokenAddr}`);
     if (yesMusdAmount) console.log(`  YES MUSD: ${formatMusd(BigInt(yesMusdAmount))} MUSD`);
     if (noMusdAmount) console.log(`  NO MUSD: ${formatMusd(BigInt(noMusdAmount))} MUSD`);
+    if (yesCovenant) console.log(`  YES covenant: ${yesCovenant.lockTxid}:${yesCovenant.lockVout}`);
+    if (noCovenant) console.log(`  NO covenant: ${noCovenant.lockTxid}:${noCovenant.lockVout}`);
     
     // Find coordinator's token UTXOs
     const coordinatorTokens = await provider.getUtxos(coordinator.tokenAddress);
@@ -1315,124 +1337,662 @@ app.post('/markets/:id/distribute', async (c) => {
     console.log(`[Coordinator] ✅ Found YES tokens: ${yesTokenUtxo.token?.amount}`);
     console.log(`[Coordinator] ✅ Found NO tokens: ${noTokenUtxo.token?.amount}`);
     
-    // Get BCH for fees
-    const bchUtxos = await provider.getUtxos(coordinator.address);
-    const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
-    
-    if (!feeUtxo) {
-      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
-    }
-    
     const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    let musdCollected = 0n;
     
-    // Distribute YES and NO tokens in separate transactions for simplicity
-    // Transaction 1: YES tokens to buyer
-    console.log(`[Coordinator] Sending YES tokens...`);
+    // =========================================================================
+    // Transaction 1: Distribute YES tokens
+    // If yesCovenant is provided, fill the BuyOrder covenant and collect MUSD
+    // Otherwise, just send tokens directly (fallback for non-covenant orders)
+    // =========================================================================
+    let yesTxid: string;
     
-    let yesTx = new TransactionBuilder({ provider })
-      .addInput(yesTokenUtxo, sigTemplate.unlockP2PKH())
-      .addInput(feeUtxo, sigTemplate.unlockP2PKH())
-      // Output 0: YES tokens to recipient
-      .addOutput({
-        to: yesTokenAddr,
-        amount: 1000n,
-        token: {
-          category: yesTokenUtxo.token!.category,
-          amount: tokenAmount,
-        },
+    if (yesCovenant && yesCovenant.lockTxid && yesCovenant.makerPkh && yesCovenant.price) {
+      console.log(`[Coordinator] Filling YES BuyOrder covenant...`);
+      
+      // Reconstruct the BuyOrder contract
+      const makerPkhBytes = hexToBin(yesCovenant.makerPkh);
+      const tokenCategoryBytes = hexToBin(storedMarket.yesCategory!);
+      const pricePerToken = BigInt(yesCovenant.price);
+      const makerTokenPkhBytes = makerPkhBytes; // Same as maker (tokens go to same address)
+      const musdCategoryBytes = getMusdCategoryBytes();
+      
+      const buyOrderContract = new Contract(
+        BuyOrderArtifact,
+        [makerPkhBytes, tokenCategoryBytes, pricePerToken, makerTokenPkhBytes, musdCategoryBytes],
+        { provider },
+      );
+      
+      console.log(`[Coordinator]   Reconstructed BuyOrder at: ${buyOrderContract.address}`);
+      
+      // Derive the recipient address from makerTokenPkh (this MUST match the contract's expectation)
+      // The contract builds: bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac
+      // So we need to send to a P2PKH address derived from makerTokenPkh
+      const yesBuyerTokenAddrResult = encodeCashAddress({
+        prefix: 'bchtest',
+        type: CashAddressType.p2pkhWithTokens, // Token-aware z-prefix address
+        payload: makerTokenPkhBytes,
       });
-    
-    // YES token change back to coordinator
-    const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
-    if (yesTokenChange > 0n) {
-      yesTx = yesTx.addOutput({
-        to: coordinator.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: yesTokenUtxo.token!.category,
-          amount: yesTokenChange,
-        },
-      });
+
+      // encodeCashAddress returns either a string or an object with 'address' property
+      let yesBuyerTokenAddr: string;
+      if (typeof yesBuyerTokenAddrResult === 'string') {
+        yesBuyerTokenAddr = yesBuyerTokenAddrResult;
+      } else if (typeof yesBuyerTokenAddrResult === 'object' && 'address' in yesBuyerTokenAddrResult) {
+        yesBuyerTokenAddr = yesBuyerTokenAddrResult.address;
+      } else {
+        console.error(`[Coordinator] ❌ Failed to encode buyer token address:`, yesBuyerTokenAddrResult);
+        return c.json({ error: 'Invalid buyer address encoding' }, 500);
+      }
+
+      console.log(`[Coordinator]   Buyer token address (from PKH): ${yesBuyerTokenAddr}`);
+      
+      // Get the covenant UTXO
+      // First try exact txid:vout match, then fall back to finding any MUSD UTXO at the address
+      // (needed for partial fills where the covenant recreates at a new txid:vout)
+      const covenantUtxos = await provider.getUtxos(buyOrderContract.address);
+      let covenantUtxo = covenantUtxos.find(u => 
+        u.txid === yesCovenant.lockTxid && 
+        u.vout === yesCovenant.lockVout
+      );
+      
+      // If not found by exact match, look for any MUSD UTXO with sufficient amount
+      if (!covenantUtxo) {
+        const requiredMusd = BigInt(yesMusdAmount || '0');
+        covenantUtxo = covenantUtxos.find(u => 
+          u.token?.category === MUSD_CATEGORY_TXID && 
+          u.token?.amount >= requiredMusd
+        );
+        if (covenantUtxo) {
+          console.log(`[Coordinator]   Found covenant UTXO at different location: ${covenantUtxo.txid}:${covenantUtxo.vout}`);
+        }
+      }
+      
+      if (!covenantUtxo) {
+        console.log(`[Coordinator] ⚠️ YES covenant UTXO not found at ${buyOrderContract.address}, falling back to direct send`);
+        // Fall back to direct send
+        const bchUtxos = await provider.getUtxos(coordinator.address);
+        const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
+        
+        if (!feeUtxo) {
+          return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+        }
+        
+        let yesTx = new TransactionBuilder({ provider })
+          .addInput(yesTokenUtxo, sigTemplate.unlockP2PKH())
+          .addInput(feeUtxo, sigTemplate.unlockP2PKH())
+          .addOutput({
+            to: yesTokenAddr,
+            amount: 1000n,
+            token: {
+              category: yesTokenUtxo.token!.category,
+              amount: tokenAmount,
+            },
+          });
+        
+        const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
+        if (yesTokenChange > 0n) {
+          yesTx = yesTx.addOutput({
+            to: coordinator.tokenAddress,
+            amount: 1000n,
+            token: {
+              category: yesTokenUtxo.token!.category,
+              amount: yesTokenChange,
+            },
+          });
+        }
+        
+        const yesFee = 500n;
+        const yesBchChange = yesTokenUtxo.satoshis + feeUtxo.satoshis - 1000n - (yesTokenChange > 0n ? 1000n : 0n) - yesFee;
+        if (yesBchChange > 546n) {
+          yesTx = yesTx.addOutput({ to: coordinator.address, amount: yesBchChange });
+        }
+        
+        const yesResult = await yesTx.send();
+        yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
+      } else {
+        // Fill the BuyOrder covenant using BuyOrder.fill()
+        // 
+        // BuyOrder.fill() expects:
+        // - Input 0: BuyOrder covenant (MUSD locked)
+        // - Input 1: Filler's outcome tokens (coordinator's YES tokens)
+        // - Input 2+: BCH for fees (optional)
+        //
+        // For FULL fill:
+        // - Output 0: Outcome tokens to maker (buyer)
+        // - Output 1: MUSD to filler (coordinator)
+        //
+        // For PARTIAL fill:
+        // - Output 0: Covenant continues with remaining MUSD
+        // - Output 1: Outcome tokens to maker (buyer)
+        // - Output 2: MUSD to filler (coordinator)
+        
+        const covenantMusd = covenantUtxo.token?.amount || 0n;
+        const fillMusdAmount = BigInt(yesMusdAmount || '0');
+        const remainingMusd = covenantMusd - fillMusdAmount;
+        const isPartialFill = remainingMusd > 0n;
+        
+        console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
+        console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
+        console.log(`[Coordinator]   MUSD to collect: ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
+        
+        // Get BCH for fees
+        const bchUtxos = await provider.getUtxos(coordinator.address);
+        const feeUtxo = bchUtxos.find(u => u.satoshis >= 3000n && !u.token);
+        
+        if (!feeUtxo) {
+          return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+        }
+        
+        // Build fill transaction using new TransactionBuilder API
+        let fillTx = new TransactionBuilder({ provider })
+          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount))
+          .addInput(yesTokenUtxo, sigTemplate.unlockP2PKH())
+          .addInput(feeUtxo, sigTemplate.unlockP2PKH());
+
+        // Use MUSD category directly from covenant UTXO (same format as provider returns)
+        const musdCategory = covenantUtxo.token!.category;
+
+        // Build outputs based on full vs partial fill
+        // IMPORTANT: Must use yesBuyerTokenAddr (derived from contract's makerTokenPkh)
+        // NOT yesTokenAddr (from request), because the contract verifies the output
+        // matches the P2PKH built from makerTokenPkh
+        if (isPartialFill) {
+          // Partial fill: covenant continues
+          fillTx = fillTx
+            // Output 0: Covenant continues with remaining MUSD
+            .addOutput({
+              to: buyOrderContract.tokenAddress,
+              amount: 1000n,
+              token: {
+                category: musdCategory,
+                amount: remainingMusd,
+              },
+            })
+            // Output 1: YES tokens to buyer (must use address from contract's makerTokenPkh)
+            .addOutput({
+              to: yesBuyerTokenAddr,
+              amount: 1000n,
+              token: {
+                category: yesTokenUtxo.token!.category,
+                amount: tokenAmount,
+              },
+            })
+            // Output 2: MUSD to coordinator
+            .addOutput({
+              to: coordinator.tokenAddress,
+              amount: 1000n,
+              token: {
+                category: musdCategory,
+                amount: fillMusdAmount,
+              },
+            });
+        } else {
+          // Full fill: covenant consumed
+          fillTx = fillTx
+            // Output 0: YES tokens to buyer (must use address from contract's makerTokenPkh)
+            .addOutput({
+              to: yesBuyerTokenAddr,
+              amount: 1000n,
+              token: {
+                category: yesTokenUtxo.token!.category,
+                amount: tokenAmount,
+              },
+            })
+            // Output 1: MUSD to coordinator
+            .addOutput({
+              to: coordinator.tokenAddress,
+              amount: 1000n,
+              token: {
+                category: musdCategory,
+                amount: fillMusdAmount,
+              },
+            });
+        }
+
+        // Handle YES token change if we have more than needed
+        const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
+        if (yesTokenChange > 0n) {
+          fillTx = fillTx.addOutput({
+            to: coordinator.tokenAddress,
+            amount: 1000n,
+            token: {
+              category: yesTokenUtxo.token!.category,
+              amount: yesTokenChange,
+            },
+          });
+        }
+        
+        // Calculate BCH change manually (no automatic change in TransactionBuilder)
+        const totalBchIn = covenantUtxo.satoshis + yesTokenUtxo.satoshis + feeUtxo.satoshis;
+        const numOutputs = isPartialFill ? (yesTokenChange > 0n ? 4 : 3) : (yesTokenChange > 0n ? 3 : 2);
+        const bchInOutputs = BigInt(numOutputs) * 1000n;
+        const estimatedFee = 1500n;
+        const bchChange = totalBchIn - bchInOutputs - estimatedFee;
+
+        // Validate BCH is sufficient
+        if (bchChange < 0n) {
+          throw new Error(`Insufficient BCH in inputs for YES fill: need ${bchInOutputs + estimatedFee} sats, have ${totalBchIn} sats`);
+        }
+        if (bchChange > 546n) {
+          fillTx = fillTx.addOutput({ to: coordinator.address, amount: bchChange });
+        }
+        
+        const yesResult = await fillTx.send();
+        yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
+        musdCollected += fillMusdAmount;
+        
+        console.log(`[Coordinator] ✅ YES BuyOrder filled: ${yesTxid}`);
+        console.log(`[Coordinator]   MUSD collected: ${formatMusd(fillMusdAmount)}`);
+      }
+    } else {
+      // No covenant - direct token send (legacy/fallback mode)
+      console.log(`[Coordinator] Sending YES tokens directly (no covenant)...`);
+      
+      const bchUtxos = await provider.getUtxos(coordinator.address);
+      const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
+      
+      if (!feeUtxo) {
+        return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+      }
+      
+      let yesTx = new TransactionBuilder({ provider })
+        .addInput(yesTokenUtxo, sigTemplate.unlockP2PKH())
+        .addInput(feeUtxo, sigTemplate.unlockP2PKH())
+        .addOutput({
+          to: yesTokenAddr,
+          amount: 1000n,
+          token: {
+            category: yesTokenUtxo.token!.category,
+            amount: tokenAmount,
+          },
+        });
+      
+      const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
+      if (yesTokenChange > 0n) {
+        yesTx = yesTx.addOutput({
+          to: coordinator.tokenAddress,
+          amount: 1000n,
+          token: {
+            category: yesTokenUtxo.token!.category,
+            amount: yesTokenChange,
+          },
+        });
+      }
+      
+      const yesFee = 500n;
+      const yesBchChange = yesTokenUtxo.satoshis + feeUtxo.satoshis - 1000n - (yesTokenChange > 0n ? 1000n : 0n) - yesFee;
+      if (yesBchChange > 546n) {
+        yesTx = yesTx.addOutput({ to: coordinator.address, amount: yesBchChange });
+      }
+      
+      const yesResult = await yesTx.send();
+      yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
     }
     
-    // BCH change
-    const yesFee = 500n;
-    const yesBchChange = yesTokenUtxo.satoshis + feeUtxo.satoshis - 1000n - (yesTokenChange > 0n ? 1000n : 0n) - yesFee;
-    if (yesBchChange > 546n) {
-      yesTx = yesTx.addOutput({ to: coordinator.address, amount: yesBchChange });
-    }
-    
-    const yesResult = await yesTx.send();
-    const yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
     console.log(`[Coordinator] ✅ YES tokens sent: ${yesTxid}`);
     
     // Wait for propagation
     await new Promise(resolve => setTimeout(resolve, 2000));
     
-    // Transaction 2: NO tokens to buyer
-    console.log(`[Coordinator] Sending NO tokens...`);
+    // =========================================================================
+    // Transaction 2: Distribute NO tokens
+    // Same logic as YES tokens - fill covenant if provided, otherwise direct send
+    // =========================================================================
+    let noTxid: string;
     
-    // Get fresh fee UTXO
-    const bchUtxos2 = await provider.getUtxos(coordinator.address);
-    const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
-    
-    if (!feeUtxo2) {
-      return c.json({
-        success: true,
-        partial: true,
-        yesTxid,
-        amount: tokenAmount.toString(),
-        yesRecipient: yesTokenAddr,
-        error: 'Could not send NO tokens - no fee UTXO available',
+    if (noCovenant && noCovenant.lockTxid && noCovenant.makerPkh && noCovenant.price) {
+      console.log(`[Coordinator] Filling NO BuyOrder covenant...`);
+      
+      // Reconstruct the BuyOrder contract
+      const noMakerPkhBytes = hexToBin(noCovenant.makerPkh);
+      const noTokenCategoryBytes = hexToBin(storedMarket.noCategory!);
+      const noPricePerToken = BigInt(noCovenant.price);
+      const noMakerTokenPkhBytes = noMakerPkhBytes;
+      const noMusdCategoryBytes = getMusdCategoryBytes();
+      
+      const buyOrderContract = new Contract(
+        BuyOrderArtifact,
+        [noMakerPkhBytes, noTokenCategoryBytes, noPricePerToken, noMakerTokenPkhBytes, noMusdCategoryBytes],
+        { provider },
+      );
+      
+      console.log(`[Coordinator]   Reconstructed BuyOrder at: ${buyOrderContract.address}`);
+
+      // Derive the recipient address from makerTokenPkh (must match contract's expectation)
+      const noBuyerTokenAddrResult = encodeCashAddress({
+        prefix: 'bchtest',
+        type: CashAddressType.p2pkhWithTokens,
+        payload: noMakerTokenPkhBytes,
       });
+
+      // encodeCashAddress returns either a string or an object with 'address' property
+      let noBuyerTokenAddr: string;
+      if (typeof noBuyerTokenAddrResult === 'string') {
+        noBuyerTokenAddr = noBuyerTokenAddrResult;
+      } else if (typeof noBuyerTokenAddrResult === 'object' && 'address' in noBuyerTokenAddrResult) {
+        noBuyerTokenAddr = noBuyerTokenAddrResult.address;
+      } else {
+        console.error(`[Coordinator] ❌ Failed to encode NO buyer token address:`, noBuyerTokenAddrResult);
+        return c.json({ error: 'Invalid NO buyer address encoding' }, 500);
+      }
+
+      console.log(`[Coordinator]   Buyer token address (from PKH): ${noBuyerTokenAddr}`);
+      
+      // Get the covenant UTXO
+      // First try exact txid:vout match, then fall back to finding any MUSD UTXO at the address
+      // (needed for partial fills where the covenant recreates at a new txid:vout)
+      const covenantUtxos = await provider.getUtxos(buyOrderContract.address);
+      let covenantUtxo = covenantUtxos.find(u => 
+        u.txid === noCovenant.lockTxid && 
+        u.vout === noCovenant.lockVout
+      );
+      
+      // If not found by exact match, look for any MUSD UTXO with sufficient amount
+      if (!covenantUtxo) {
+        const requiredMusd = BigInt(noMusdAmount || '0');
+        covenantUtxo = covenantUtxos.find(u => 
+          u.token?.category === MUSD_CATEGORY_TXID && 
+          u.token?.amount >= requiredMusd
+        );
+        if (covenantUtxo) {
+          console.log(`[Coordinator]   Found covenant UTXO at different location: ${covenantUtxo.txid}:${covenantUtxo.vout}`);
+        }
+      }
+      
+      if (!covenantUtxo) {
+        console.log(`[Coordinator] ⚠️ NO covenant UTXO not found at ${buyOrderContract.address}, falling back to direct send`);
+        // Fall back to direct send
+        const bchUtxos2 = await provider.getUtxos(coordinator.address);
+        const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
+        
+        if (!feeUtxo2) {
+          return c.json({
+            success: true,
+            partial: true,
+            yesTxid,
+            amount: tokenAmount.toString(),
+            yesRecipient: yesTokenAddr,
+            error: 'Could not send NO tokens - no fee UTXO available',
+          });
+        }
+        
+        // Refresh NO token UTXO (might have changed after YES tx)
+        const coordinatorTokens2 = await provider.getUtxos(coordinator.tokenAddress);
+        const noTokenUtxo2 = coordinatorTokens2.find(u =>
+          u.token?.category === storedMarket.noCategoryTxid &&
+          !u.token?.nft &&
+          u.token?.amount >= tokenAmount
+        );
+        
+        if (!noTokenUtxo2) {
+          return c.json({
+            success: true,
+            partial: true,
+            yesTxid,
+            error: 'NO token UTXO not found after YES distribution',
+          });
+        }
+        
+        let noTx = new TransactionBuilder({ provider })
+          .addInput(noTokenUtxo2, sigTemplate.unlockP2PKH())
+          .addInput(feeUtxo2, sigTemplate.unlockP2PKH())
+          .addOutput({
+            to: noTokenAddr,
+            amount: 1000n,
+            token: {
+              category: noTokenUtxo2.token!.category,
+              amount: tokenAmount,
+            },
+          });
+        
+        const noTokenChange = noTokenUtxo2.token!.amount - tokenAmount;
+        if (noTokenChange > 0n) {
+          noTx = noTx.addOutput({
+            to: coordinator.tokenAddress,
+            amount: 1000n,
+            token: {
+              category: noTokenUtxo2.token!.category,
+              amount: noTokenChange,
+            },
+          });
+        }
+        
+        const noFee = 500n;
+        const noBchChange = noTokenUtxo2.satoshis + feeUtxo2.satoshis - 1000n - (noTokenChange > 0n ? 1000n : 0n) - noFee;
+        if (noBchChange > 546n) {
+          noTx = noTx.addOutput({ to: coordinator.address, amount: noBchChange });
+        }
+        
+        const noResult = await noTx.send();
+        noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
+      } else {
+        // Fill the NO BuyOrder covenant
+        const covenantMusd = covenantUtxo.token?.amount || 0n;
+        const fillMusdAmount = BigInt(noMusdAmount || '0');
+        const remainingMusd = covenantMusd - fillMusdAmount;
+        const isPartialFill = remainingMusd > 0n;
+        
+        console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
+        console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
+        console.log(`[Coordinator]   MUSD to collect: ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
+        
+        // Refresh NO token UTXO (might have changed after YES tx)
+        const coordinatorTokens2 = await provider.getUtxos(coordinator.tokenAddress);
+        const noTokenUtxo2 = coordinatorTokens2.find(u =>
+          u.token?.category === storedMarket.noCategoryTxid &&
+          !u.token?.nft &&
+          u.token?.amount >= tokenAmount
+        );
+        
+        if (!noTokenUtxo2) {
+          return c.json({
+            success: true,
+            partial: true,
+            yesTxid,
+            musdCollected: musdCollected.toString(),
+            error: 'NO token UTXO not found after YES distribution',
+          });
+        }
+        
+        // Get BCH for fees
+        const bchUtxos2 = await provider.getUtxos(coordinator.address);
+        const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 3000n && !u.token);
+        
+        if (!feeUtxo2) {
+          return c.json({
+            success: true,
+            partial: true,
+            yesTxid,
+            musdCollected: musdCollected.toString(),
+            error: 'Could not send NO tokens - no fee UTXO available',
+          });
+        }
+        
+        // Build fill transaction using new TransactionBuilder API
+        let fillTx2 = new TransactionBuilder({ provider })
+          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount))
+          .addInput(noTokenUtxo2, sigTemplate.unlockP2PKH())
+          .addInput(feeUtxo2, sigTemplate.unlockP2PKH());
+
+        // Use MUSD category directly from covenant UTXO (same format as provider returns)
+        const musdCategory2 = covenantUtxo.token!.category;
+
+        // Build outputs based on full vs partial fill
+        // IMPORTANT: Must use noBuyerTokenAddr (derived from contract's makerTokenPkh)
+        if (isPartialFill) {
+          fillTx2 = fillTx2
+            // Output 0: Covenant continues with remaining MUSD
+            .addOutput({
+              to: buyOrderContract.tokenAddress,
+              amount: 1000n,
+              token: {
+                category: musdCategory2,
+                amount: remainingMusd,
+              },
+            })
+            // Output 1: NO tokens to buyer (must use address from contract's makerTokenPkh)
+            .addOutput({
+              to: noBuyerTokenAddr,
+              amount: 1000n,
+              token: {
+                category: noTokenUtxo2.token!.category,
+                amount: tokenAmount,
+              },
+            })
+            // Output 2: MUSD to coordinator
+            .addOutput({
+              to: coordinator.tokenAddress,
+              amount: 1000n,
+              token: {
+                category: musdCategory2,
+                amount: fillMusdAmount,
+              },
+            });
+        } else {
+          fillTx2 = fillTx2
+            // Output 0: NO tokens to buyer (must use address from contract's makerTokenPkh)
+            .addOutput({
+              to: noBuyerTokenAddr,
+              amount: 1000n,
+              token: {
+                category: noTokenUtxo2.token!.category,
+                amount: tokenAmount,
+              },
+            })
+            // Output 1: MUSD to coordinator
+            .addOutput({
+              to: coordinator.tokenAddress,
+              amount: 1000n,
+              token: {
+                category: musdCategory2,
+                amount: fillMusdAmount,
+              },
+            });
+        }
+
+        // Handle NO token change
+        const noTokenChange = noTokenUtxo2.token!.amount - tokenAmount;
+        if (noTokenChange > 0n) {
+          fillTx2 = fillTx2.addOutput({
+            to: coordinator.tokenAddress,
+            amount: 1000n,
+            token: {
+              category: noTokenUtxo2.token!.category,
+              amount: noTokenChange,
+            },
+          });
+        }
+        
+        // Calculate BCH change manually
+        const totalBchIn = covenantUtxo.satoshis + noTokenUtxo2.satoshis + feeUtxo2.satoshis;
+        const numOutputs = isPartialFill ? (noTokenChange > 0n ? 4 : 3) : (noTokenChange > 0n ? 3 : 2);
+        const bchInOutputs = BigInt(numOutputs) * 1000n;
+        const estimatedFee = 1500n;
+        const bchChange = totalBchIn - bchInOutputs - estimatedFee;
+
+        // Validate BCH is sufficient
+        if (bchChange < 0n) {
+          throw new Error(`Insufficient BCH in inputs for NO fill: need ${bchInOutputs + estimatedFee} sats, have ${totalBchIn} sats`);
+        }
+        if (bchChange > 546n) {
+          fillTx2 = fillTx2.addOutput({ to: coordinator.address, amount: bchChange });
+        }
+        
+        const noResult = await fillTx2.send();
+        noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
+        musdCollected += fillMusdAmount;
+        
+        console.log(`[Coordinator] ✅ NO BuyOrder filled: ${noTxid}`);
+        console.log(`[Coordinator]   MUSD collected: ${formatMusd(fillMusdAmount)}`);
+      }
+    } else {
+      // No covenant - direct token send (legacy/fallback mode)
+      console.log(`[Coordinator] Sending NO tokens directly (no covenant)...`);
+      
+      const bchUtxos2 = await provider.getUtxos(coordinator.address);
+      const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
+      
+      if (!feeUtxo2) {
+        return c.json({
+          success: true,
+          partial: true,
+          yesTxid,
+          amount: tokenAmount.toString(),
+          yesRecipient: yesTokenAddr,
+          error: 'Could not send NO tokens - no fee UTXO available',
+        });
+      }
+      
+      // Refresh NO token UTXO
+      const coordinatorTokens2 = await provider.getUtxos(coordinator.tokenAddress);
+      const noTokenUtxo2 = coordinatorTokens2.find(u =>
+        u.token?.category === storedMarket.noCategoryTxid &&
+        !u.token?.nft &&
+        u.token?.amount >= tokenAmount
+      );
+      
+      if (!noTokenUtxo2) {
+        return c.json({
+          success: true,
+          partial: true,
+          yesTxid,
+          error: 'NO token UTXO not found after YES distribution',
+        });
+      }
+      
+      let noTx = new TransactionBuilder({ provider })
+        .addInput(noTokenUtxo2, sigTemplate.unlockP2PKH())
+        .addInput(feeUtxo2, sigTemplate.unlockP2PKH())
+        .addOutput({
+          to: noTokenAddr,
+          amount: 1000n,
+          token: {
+            category: noTokenUtxo2.token!.category,
+            amount: tokenAmount,
+          },
+        });
+      
+      const noTokenChange = noTokenUtxo2.token!.amount - tokenAmount;
+      if (noTokenChange > 0n) {
+        noTx = noTx.addOutput({
+          to: coordinator.tokenAddress,
+          amount: 1000n,
+          token: {
+            category: noTokenUtxo2.token!.category,
+            amount: noTokenChange,
+          },
+        });
+      }
+      
+      const noFee = 500n;
+      const noBchChange = noTokenUtxo2.satoshis + feeUtxo2.satoshis - 1000n - (noTokenChange > 0n ? 1000n : 0n) - noFee;
+      if (noBchChange > 546n) {
+        noTx = noTx.addOutput({ to: coordinator.address, amount: noBchChange });
+      }
+      
+      const noResult = await noTx.send();
+      noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
     }
     
-    let noTx = new TransactionBuilder({ provider })
-      .addInput(noTokenUtxo, sigTemplate.unlockP2PKH())
-      .addInput(feeUtxo2, sigTemplate.unlockP2PKH())
-      // Output 0: NO tokens to recipient
-      .addOutput({
-        to: noTokenAddr,
-        amount: 1000n,
-        token: {
-          category: noTokenUtxo.token!.category,
-          amount: tokenAmount,
-        },
-      });
-    
-    // NO token change back to coordinator
-    const noTokenChange = noTokenUtxo.token!.amount - tokenAmount;
-    if (noTokenChange > 0n) {
-      noTx = noTx.addOutput({
-        to: coordinator.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: noTokenUtxo.token!.category,
-          amount: noTokenChange,
-        },
-      });
-    }
-    
-    // BCH change
-    const noFee = 500n;
-    const noBchChange = noTokenUtxo.satoshis + feeUtxo2.satoshis - 1000n - (noTokenChange > 0n ? 1000n : 0n) - noFee;
-    if (noBchChange > 546n) {
-      noTx = noTx.addOutput({ to: coordinator.address, amount: noBchChange });
-    }
-    
-    const noResult = await noTx.send();
-    const noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
     console.log(`[Coordinator] ✅ NO tokens sent: ${noTxid}`);
     
     // Update circulating supply
     storedMarket.yesCirculating = (yesCirculating + tokenAmount).toString();
     storedMarket.noCirculating = (noCirculating + tokenAmount).toString();
     
-    // Update MUSD collateral (if provided)
-    if (yesMusdAmount || noMusdAmount) {
+    // Update MUSD collateral (actual collected amount)
+    if (musdCollected > 0n) {
       const currentMusd = BigInt(storedMarket.musdCollateral || '0');
-      const newMusd = currentMusd + BigInt(yesMusdAmount || '0') + BigInt(noMusdAmount || '0');
-      storedMarket.musdCollateral = newMusd.toString();
+      storedMarket.musdCollateral = (currentMusd + musdCollected).toString();
+      console.log(`[Coordinator] 💰 Total MUSD collected: ${formatMusd(musdCollected)}`);
+    } else if (yesMusdAmount || noMusdAmount) {
+      // Legacy tracking (no covenants, just record expected amounts)
+      const currentMusd = BigInt(storedMarket.musdCollateral || '0');
+      const expectedMusd = BigInt(yesMusdAmount || '0') + BigInt(noMusdAmount || '0');
+      storedMarket.musdCollateral = (currentMusd + expectedMusd).toString();
     }
     
     marketRegistry.set(id, storedMarket);
@@ -1441,6 +2001,7 @@ app.post('/markets/:id/distribute', async (c) => {
     console.log(`[Coordinator]   YES TX: ${yesTxid}`);
     console.log(`[Coordinator]   NO TX: ${noTxid}`);
     console.log(`[Coordinator]   Circulating: YES=${storedMarket.yesCirculating}, NO=${storedMarket.noCirculating}`);
+    console.log(`[Coordinator]   MUSD collateral: ${formatMusd(BigInt(storedMarket.musdCollateral || '0'))}`);
     
     return c.json({
       success: true,
@@ -1451,6 +2012,7 @@ app.post('/markets/:id/distribute', async (c) => {
       noRecipient: noTokenAddr,
       yesCirculating: storedMarket.yesCirculating,
       noCirculating: storedMarket.noCirculating,
+      musdCollected: musdCollected.toString(),
       explorerUrl: `https://chipnet.imaginary.cash/tx/${yesTxid}`,
     });
     
