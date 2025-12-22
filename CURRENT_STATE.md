@@ -425,6 +425,36 @@ npm run mint:tmusd
 
 ## Recent Changes
 
+### December 22, 2025: Decimal Price Precision & Public Key Recovery
+
+**Major: Support for Decimal Prices ($0.55, $0.45, etc.)**
+
+Two critical fixes enabling proper handling of decimal prices and correct token distribution:
+
+**1. Contract Formula Change (BuyOrder.cash, SellOrder.cash)**
+- Changed parameter from `pricePerToken` to `pricePerShare`
+- New formula: `musdAmount = (fillAmount * pricePerShare) / 10000000`
+- Division happens AFTER multiplication to preserve precision
+- Supports prices like $0.55/$0.45 without truncation errors
+
+**2. Public Key Recovery Fix (walletconnect.ts)**
+- Fixed Bitcoin message hash format (was missing prefix length byte)
+- Correct format: `varint(24) + "Bitcoin Signed Message:\n" + varint(msg_len) + msg`
+- Added verification to ensure recovered key matches signing address
+- Tries all 4 recovery IDs if needed to find correct key
+
+**Example - Decimal Prices Now Work:**
+```
+YES BUY @ $0.55 + NO BUY @ $0.45 = $1.00 match
+   │
+   ├─► Coordinator fills YES BuyOrder: 5.5 MUSD collected ✓
+   └─► Coordinator fills NO BuyOrder: 4.5 MUSD collected ✓
+
+Total: 10 MUSD collected, tokens distributed to correct addresses
+```
+
+---
+
 ### December 22, 2025: Covenant MUSD Collection Fix
 
 **Major: Cross-Book Matching with Covenant MUSD Collection**
