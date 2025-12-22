@@ -13,10 +13,13 @@ pragma cashscript ^0.12.0;
  * Parameters:
  *   - makerPkh: Hash of maker's public key (for cancel authorization)
  *   - tokenCategory: Outcome token category being sold (YES or NO token)
- *   - pricePerToken: Price per token in MUSD base units
+ *   - pricePerShare: Price per share in PRICE_SCALE (100,000,000 = $1.00)
  *   - makerMusdPkh: Where to send MUSD when filled
  *   - musdCategory: MUSD stablecoin token category
- * 
+ *
+ * MUSD calculation: (fillAmount * pricePerShare) / 10,000,000
+ * This preserves full precision for decimal prices like $0.55
+ *
  * Tokens locked = total amount being sold (set at creation time)
  * 
  * Note: BCH is still required for dust outputs (~800 sats per token output)
@@ -26,7 +29,7 @@ pragma cashscript ^0.12.0;
 contract SellOrder(
     bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
     bytes32 tokenCategory,   // Outcome token category being sold
-    int pricePerToken,       // Price per token in MUSD base units
+    int pricePerShare,       // Price per share in PRICE_SCALE (100M = $1.00)
     bytes20 makerMusdPkh,    // Maker's MUSD address (p2pkh hash)
     bytes32 musdCategory     // MUSD stablecoin token category
 ) {
@@ -54,12 +57,15 @@ contract SellOrder(
     function fill(int fillAmount) {
         // Must be first input (the covenant)
         require(this.activeInputIndex == 0, "Must be input 0");
-        
+
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
-        
+
         // Calculate MUSD amount for this fill
-        int musdAmount = fillAmount * pricePerToken;
+        // Formula: (fillAmount * pricePerShare) / 10,000,000
+        // Where: fillAmount is in raw tokens, pricePerShare is in PRICE_SCALE
+        // Divisor = (TOKEN_SCALE * PRICE_SCALE) / MUSD_SCALE = 10,000,000
+        int musdAmount = (fillAmount * pricePerShare) / 10000000;
         
         // Verify covenant has the outcome tokens
         require(
@@ -208,12 +214,12 @@ contract SellOrder(
     function atomicFill(int fillAmount, bytes25 buyerLockingBytecode) {
         // Must be input 0 (SellOrder provides tokens)
         require(this.activeInputIndex == 0, "Must be input 0");
-        
+
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
-        
-        // Calculate MUSD amount for this fill
-        int musdAmount = fillAmount * pricePerToken;
+
+        // Calculate MUSD amount for this fill (same formula as fill())
+        int musdAmount = (fillAmount * pricePerShare) / 10000000;
         
         // Verify covenant has the outcome tokens
         require(

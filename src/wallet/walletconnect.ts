@@ -6,13 +6,16 @@
  */
 
 import SignClient from '@walletconnect/sign-client';
-import { 
-  stringify, 
+import {
+  stringify,
   secp256k1,
   binToHex,
   hexToBin,
   utf8ToBin,
   sha256,
+  hash160,
+  encodeCashAddress,
+  CashAddressType,
 } from '@bitauth/libauth';
 
 // =============================================================================
@@ -340,85 +343,164 @@ export async function getAddresses(): Promise<WcAddress[]> {
 
 /**
  * Recover public key from a Bitcoin signed message.
- * 
+ *
  * Bitcoin message signatures are 65 bytes:
  * - Byte 0: Recovery header (27-34 for uncompressed, 31-34 for compressed)
  * - Bytes 1-32: r component of signature
  * - Bytes 33-64: s component of signature
- * 
+ *
  * The message is hashed as: sha256(sha256(prefix + message))
  * Where prefix = "Bitcoin Signed Message:\n" + varint(message.length)
+ *
+ * @param message The original message that was signed
+ * @param signatureBase64 The base64-encoded signature
+ * @param expectedAddress Optional address to verify the recovered key against
  */
-function recoverPublicKeyFromSignature(message: string, signatureBase64: string): string | null {
+function recoverPublicKeyFromSignature(
+  message: string,
+  signatureBase64: string,
+  expectedAddress?: string
+): string | null {
   try {
     // Decode base64 signature
     const sigBytes = Uint8Array.from(atob(signatureBase64), c => c.charCodeAt(0));
-    
+
     if (sigBytes.length !== 65) {
       console.warn('[WC] Invalid signature length for recovery:', sigBytes.length);
       return null;
     }
-    
+
     // Extract recovery header and signature components
     const header = sigBytes[0];
     const r = sigBytes.slice(1, 33);
     const s = sigBytes.slice(33, 65);
-    
-    // Determine recovery id (0-3) from header
-    // Header 27-30: uncompressed, recovery id = header - 27
-    // Header 31-34: compressed, recovery id = header - 31
-    let recoveryId: number;
-    let compressed: boolean;
-    
-    if (header >= 27 && header <= 30) {
-      recoveryId = header - 27;
-      compressed = false;
-    } else if (header >= 31 && header <= 34) {
-      recoveryId = header - 31;
-      compressed = true;
-    } else {
-      console.warn('[WC] Invalid signature header byte:', header);
-      return null;
-    }
-    
+
     // Create Bitcoin message hash
+    // Format: <prefix_length_varint><prefix><message_length_varint><message>
     const prefix = 'Bitcoin Signed Message:\n';
     const prefixBytes = utf8ToBin(prefix);
     const messageBytes = utf8ToBin(message);
-    
-    // Varint encode message length
-    const lengthVarint = encodeVarint(messageBytes.length);
-    
-    // Full message: prefix + length varint + message
-    const fullMessage = new Uint8Array(prefixBytes.length + lengthVarint.length + messageBytes.length);
-    fullMessage.set(prefixBytes, 0);
-    fullMessage.set(lengthVarint, prefixBytes.length);
-    fullMessage.set(messageBytes, prefixBytes.length + lengthVarint.length);
-    
+
+    // Varint encode both lengths
+    const prefixLengthVarint = encodeVarint(prefixBytes.length); // Should be 0x18 (24)
+    const messageLengthVarint = encodeVarint(messageBytes.length);
+
+    // Full message: prefix_length + prefix + message_length + message
+    const fullMessage = new Uint8Array(
+      prefixLengthVarint.length + prefixBytes.length + messageLengthVarint.length + messageBytes.length
+    );
+    let offset = 0;
+    fullMessage.set(prefixLengthVarint, offset);
+    offset += prefixLengthVarint.length;
+    fullMessage.set(prefixBytes, offset);
+    offset += prefixBytes.length;
+    fullMessage.set(messageLengthVarint, offset);
+    offset += messageLengthVarint.length;
+    fullMessage.set(messageBytes, offset);
+
     // Double SHA256 hash
     const hash1 = sha256.hash(fullMessage);
     const messageHash = sha256.hash(hash1);
-    
+
     // Build compact signature for recovery (r || s)
     const compactSig = new Uint8Array(64);
     compactSig.set(r, 0);
     compactSig.set(s, 32);
-    
-    // Recover public key
+
+    // Helper to verify if a public key matches the expected address
+    const verifyPublicKey = (pubKey: Uint8Array): boolean => {
+      if (!expectedAddress) return true; // No verification needed
+
+      const pkh = hash160(pubKey);
+      const prefix = expectedAddress.startsWith('bchtest:') ? 'bchtest' : 'bitcoincash';
+
+      // Detect address type from expected address:
+      // 'q' = p2pkh, 'z' = p2pkhWithTokens (token-aware), 'p' = p2sh, 'r' = p2shWithTokens
+      const addrWithoutPrefix = expectedAddress.replace(/^(bitcoincash:|bchtest:)/, '');
+      const firstChar = addrWithoutPrefix[0];
+      let addressType: CashAddressType;
+
+      if (firstChar === 'q') {
+        addressType = CashAddressType.p2pkh;
+      } else if (firstChar === 'z') {
+        addressType = CashAddressType.p2pkhWithTokens;
+      } else if (firstChar === 'p') {
+        addressType = CashAddressType.p2sh;
+      } else if (firstChar === 'r') {
+        addressType = CashAddressType.p2shWithTokens;
+      } else {
+        // Default to p2pkh
+        addressType = CashAddressType.p2pkh;
+      }
+
+      const result = encodeCashAddress({
+        prefix,
+        type: addressType,
+        payload: pkh,
+      });
+
+      const derivedAddr = typeof result === 'string' ? result : result.address;
+      const normalizedExpected = addrWithoutPrefix;
+      const normalizedDerived = derivedAddr.replace(/^(bitcoincash:|bchtest:)/, '');
+
+      return normalizedExpected === normalizedDerived;
+    };
+
+    // Try recovery with the header-indicated recovery ID first
+    let recoveryId: number;
+    if (header >= 27 && header <= 30) {
+      recoveryId = header - 27;
+    } else if (header >= 31 && header <= 34) {
+      recoveryId = header - 31;
+    } else {
+      console.warn('[WC] Invalid signature header byte:', header);
+      recoveryId = 0; // Try starting from 0
+    }
+
+    // Try the indicated recovery ID first
     const recoveredKey = secp256k1.recoverPublicKeyCompressed(
       compactSig,
       recoveryId as 0 | 1 | 2 | 3,
       messageHash
     );
-    
-    if (typeof recoveredKey === 'string') {
-      console.warn('[WC] Public key recovery failed:', recoveredKey);
-      return null;
+
+    if (typeof recoveredKey !== 'string' && verifyPublicKey(recoveredKey)) {
+      const pubKeyHex = binToHex(recoveredKey);
+      console.log('[WC] Recovered public key (verified):', pubKeyHex);
+      return pubKeyHex;
     }
-    
-    const pubKeyHex = binToHex(recoveredKey);
-    console.log('[WC] Recovered public key:', pubKeyHex);
-    return pubKeyHex;
+
+    // If verification failed or recovery failed, try all 4 recovery IDs
+    if (expectedAddress) {
+      console.log('[WC] Trying all recovery IDs to find matching public key...');
+      for (let tryId = 0; tryId < 4; tryId++) {
+        if (tryId === recoveryId) continue; // Already tried
+
+        const tryKey = secp256k1.recoverPublicKeyCompressed(
+          compactSig,
+          tryId as 0 | 1 | 2 | 3,
+          messageHash
+        );
+
+        if (typeof tryKey !== 'string' && verifyPublicKey(tryKey)) {
+          const pubKeyHex = binToHex(tryKey);
+          console.log(`[WC] Found matching public key with recovery ID ${tryId}:`, pubKeyHex);
+          return pubKeyHex;
+        }
+      }
+
+      console.warn('[WC] Could not find public key matching expected address');
+    }
+
+    // Return the first recovered key if no verification was requested
+    if (typeof recoveredKey !== 'string') {
+      const pubKeyHex = binToHex(recoveredKey);
+      console.log('[WC] Recovered public key (unverified):', pubKeyHex);
+      return pubKeyHex;
+    }
+
+    console.warn('[WC] Public key recovery failed');
+    return null;
   } catch (err) {
     console.error('[WC] Public key recovery error:', err);
     return null;
@@ -487,16 +569,66 @@ export async function signMessage(params: SignMessageParams): Promise<SignMessag
     signature = typedResult.signature;
     publicKey = typedResult.publicKey || '';
   }
-  
-  // If wallet didn't provide public key, try to recover it from signature
-  if (!publicKey && signature) {
-    console.log('[WC] Attempting to recover public key from signature...');
-    const recovered = recoverPublicKeyFromSignature(params.message, signature);
-    if (recovered) {
-      publicKey = recovered;
+
+  // Helper to verify a public key matches the expected address
+  const verifyPublicKeyMatchesAddress = (pubKeyHex: string, address: string): boolean => {
+    try {
+      const pkh = hash160(hexToBin(pubKeyHex));
+      const prefix = address.startsWith('bchtest:') ? 'bchtest' : 'bitcoincash';
+      const addrWithoutPrefix = address.replace(/^(bitcoincash:|bchtest:)/, '');
+      const firstChar = addrWithoutPrefix[0];
+
+      // Detect address type from first character
+      let addressType: CashAddressType;
+      if (firstChar === 'q') {
+        addressType = CashAddressType.p2pkh;
+      } else if (firstChar === 'z') {
+        addressType = CashAddressType.p2pkhWithTokens;
+      } else if (firstChar === 'p') {
+        addressType = CashAddressType.p2sh;
+      } else if (firstChar === 'r') {
+        addressType = CashAddressType.p2shWithTokens;
+      } else {
+        addressType = CashAddressType.p2pkh;
+      }
+
+      const result = encodeCashAddress({ prefix, type: addressType, payload: pkh });
+      const derivedAddr = typeof result === 'string' ? result : result.address;
+      const normalizedExpected = addrWithoutPrefix;
+      const normalizedDerived = derivedAddr.replace(/^(bitcoincash:|bchtest:)/, '');
+
+      return normalizedExpected === normalizedDerived;
+    } catch {
+      return false;
+    }
+  };
+
+  // Verify public key matches the signing address (whether provided by wallet or recovered)
+  let needsRecovery = !publicKey;
+
+  if (publicKey && params.address) {
+    const matches = verifyPublicKeyMatchesAddress(publicKey, params.address);
+    if (!matches) {
+      console.warn('[WC] Wallet-provided public key does NOT match signing address, will recover from signature');
+      console.log('[WC]   Signing address:', params.address);
+      needsRecovery = true;
+    } else {
+      console.log('[WC] Wallet-provided public key verified against signing address');
     }
   }
-  
+
+  // Recover public key from signature if needed
+  if (needsRecovery && signature) {
+    console.log('[WC] Recovering public key from signature...');
+    const recovered = recoverPublicKeyFromSignature(params.message, signature, params.address);
+    if (recovered) {
+      publicKey = recovered;
+      console.log('[WC] Recovered and verified public key:', publicKey.substring(0, 20) + '...');
+    } else {
+      console.error('[WC] Failed to recover public key matching the signing address');
+    }
+  }
+
   return { signature, publicKey };
 }
 

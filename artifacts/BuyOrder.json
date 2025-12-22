@@ -10,7 +10,7 @@
       "type": "bytes32"
     },
     {
-      "name": "pricePerToken",
+      "name": "pricePerShare",
       "type": "int"
     },
     {
@@ -59,42 +59,42 @@
       ]
     }
   ],
-  "bytecode": "OP_5 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_6 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_6 OP_PICK OP_3 OP_ROLL OP_MUL OP_0 OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_0 OP_UTXOTOKENAMOUNT OP_2DUP OP_LESSTHANOREQUAL OP_VERIFY OP_1 OP_UTXOTOKENCATEGORY OP_4 OP_PICK OP_EQUALVERIFY OP_1 OP_UTXOTOKENAMOUNT OP_8 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_SUB 76a914 OP_5 OP_ROLL OP_CAT 88ac OP_CAT 2003 OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_7 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_3 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_2 OP_PICK OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_6 OP_PICK OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_9 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_2 OP_OUTPUTBYTECODE OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_2 OP_OUTPUTTOKENCATEGORY OP_7 OP_PICK OP_EQUALVERIFY OP_2 OP_OUTPUTTOKENAMOUNT OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_2 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_ELSE OP_0 OP_OUTPUTBYTECODE OP_2 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_6 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_9 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_7 OP_PICK OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_ENDIF OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_5 OP_PICK OP_1 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_1 OP_NUMEQUALVERIFY OP_6 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_6 OP_PICK OP_3 OP_ROLL OP_MUL OP_0 OP_UTXOTOKENCATEGORY OP_3 OP_PICK OP_EQUALVERIFY OP_0 OP_UTXOTOKENAMOUNT OP_7 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_1 OP_UTXOTOKENAMOUNT OP_2DUP OP_LESSTHANOREQUAL OP_VERIFY OP_OVER OP_SUB OP_0 OP_NUMEQUALVERIFY 76a914 OP_4 OP_ROLL OP_CAT 88ac OP_CAT 2003 OP_0 OP_OUTPUTBYTECODE OP_9 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_6 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_3 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_ROT OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_3 OP_ROLL OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_4 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE OP_LESSTHANOREQUAL OP_NIP OP_NIP OP_ELSE OP_5 OP_ROLL OP_2 OP_NUMEQUALVERIFY OP_5 OP_PICK OP_HASH160 OP_OVER OP_EQUALVERIFY OP_6 OP_ROLL OP_6 OP_ROLL OP_CHECKSIGVERIFY 76a914 OP_SWAP OP_CAT 88ac OP_CAT OP_0 OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_4 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_0 OP_UTXOTOKENAMOUNT OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE 2003 OP_GREATERTHANOREQUAL OP_VERIFY OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_ENDIF OP_ENDIF",
-  "source": "pragma cashscript ^0.12.0;\n\n/**\n * BuyOrder Covenant - Trustless Limit Buy Order (MUSD Version)\n * \n * Locks MUSD stablecoin tokens in a covenant that can be:\n * 1. Filled by anyone providing the correct outcome tokens\n * 2. Cancelled by the maker to reclaim MUSD\n * \n * This enables trustless order books where buy orders are backed\n * by actual locked MUSD, not just signatures.\n * \n * Parameters:\n *   - makerPkh: Hash of maker's public key (for cancel authorization)\n *   - tokenCategory: Required outcome token category (YES or NO token)\n *   - pricePerToken: Price in MUSD base units per outcome token\n *   - makerTokenPkh: Where to send outcome tokens when filled\n *   - musdCategory: MUSD stablecoin token category\n * \n * MUSD locked = amount * pricePerToken (set at creation time)\n * \n * Note: BCH is still required for dust outputs (~800 sats per token output)\n * \n * Partial fills are supported - covenant recreates with remaining MUSD.\n */\ncontract BuyOrder(\n    bytes20 makerPkh,        // Maker's pubkey hash (for cancel)\n    bytes32 tokenCategory,   // Outcome token category to buy\n    int pricePerToken,       // Price per token in MUSD base units\n    bytes20 makerTokenPkh,   // Maker's token address (p2pkh hash)\n    bytes32 musdCategory     // MUSD stablecoin token category\n) {\n    /**\n     * Fill the buy order by providing outcome tokens\n     * \n     * Anyone can call this to sell outcome tokens to the order maker.\n     * The filler receives MUSD, maker receives outcome tokens.\n     * \n     * Input 0: This covenant (MUSD locked)\n     * Input 1: Filler's outcome tokens\n     * Input 2+: BCH for fees/dust (optional)\n     * \n     * For full fill:\n     *   Output 0: Outcome tokens to maker\n     *   Output 1: MUSD to filler\n     * \n     * For partial fill:\n     *   Output 0: Covenant continues with remaining MUSD\n     *   Output 1: Outcome tokens to maker\n     *   Output 2: MUSD to filler\n     * \n     * @param fillAmount - Amount of outcome tokens to fill\n     */\n    function fill(int fillAmount) {\n        // Must be first input (the covenant)\n        require(this.activeInputIndex == 0, \"Must be input 0\");\n        \n        // Validate fill amount\n        require(fillAmount > 0, \"Fill must be positive\");\n        \n        // Calculate MUSD amount for this fill\n        int musdAmount = fillAmount * pricePerToken;\n        \n        // Verify covenant has MUSD tokens\n        require(\n            tx.inputs[0].tokenCategory == musdCategory,\n            \"Covenant must hold MUSD\"\n        );\n        int covenantMusd = tx.inputs[0].tokenAmount;\n        require(covenantMusd >= musdAmount, \"Insufficient MUSD in order\");\n        \n        // Input 1 must provide the correct outcome tokens\n        require(\n            tx.inputs[1].tokenCategory == tokenCategory,\n            \"Wrong token category\"\n        );\n        require(\n            tx.inputs[1].tokenAmount >= fillAmount,\n            \"Insufficient tokens\"\n        );\n        \n        // Check if this is a partial or full fill\n        int remainingMusd = covenantMusd - musdAmount;\n        \n        // Build maker's P2PKH locking bytecode for outcome tokens\n        bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;\n        \n        // Minimum dust for token outputs\n        int minDust = 800;\n        \n        if (remainingMusd > 0) {\n            // PARTIAL FILL: Covenant continues with remaining MUSD\n            // Output 0: Covenant continues with remaining MUSD\n            require(\n                tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n                \"Covenant must continue\"\n            );\n            require(\n                tx.outputs[0].tokenCategory == musdCategory,\n                \"Covenant MUSD category\"\n            );\n            require(\n                tx.outputs[0].tokenAmount >= remainingMusd,\n                \"Covenant MUSD incorrect\"\n            );\n            require(\n                tx.outputs[0].value >= minDust,\n                \"Covenant dust required\"\n            );\n            \n            // Output 1: Outcome tokens to maker\n            require(\n                tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,\n                \"Tokens to maker\"\n            );\n            require(\n                tx.outputs[1].tokenCategory == tokenCategory,\n                \"Token category mismatch\"\n            );\n            require(\n                tx.outputs[1].tokenAmount >= fillAmount,\n                \"Token amount mismatch\"\n            );\n            require(\n                tx.outputs[1].value >= minDust,\n                \"Token dust required\"\n            );\n            \n            // Output 2: MUSD to filler (from input 1's locking bytecode)\n            require(\n                tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,\n                \"MUSD to filler\"\n            );\n            require(\n                tx.outputs[2].tokenCategory == musdCategory,\n                \"Filler MUSD category\"\n            );\n            require(\n                tx.outputs[2].tokenAmount >= musdAmount,\n                \"MUSD amount incorrect\"\n            );\n            require(\n                tx.outputs[2].value >= minDust,\n                \"Filler dust required\"\n            );\n            \n            console.log(fillAmount);\n        } else {\n            // FULL FILL: Covenant consumed entirely\n            // Output 0: Outcome tokens to maker\n            require(\n                tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,\n                \"Tokens to maker\"\n            );\n            require(\n                tx.outputs[0].tokenCategory == tokenCategory,\n                \"Token category mismatch\"\n            );\n            require(\n                tx.outputs[0].tokenAmount >= fillAmount,\n                \"Token amount mismatch\"\n            );\n            require(\n                tx.outputs[0].value >= minDust,\n                \"Token dust required\"\n            );\n            \n            // Output 1: MUSD to filler\n            require(\n                tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,\n                \"MUSD to filler\"\n            );\n            require(\n                tx.outputs[1].tokenCategory == musdCategory,\n                \"Filler MUSD category\"\n            );\n            require(\n                tx.outputs[1].tokenAmount >= musdAmount,\n                \"MUSD amount incorrect\"\n            );\n            require(\n                tx.outputs[1].value >= minDust,\n                \"Filler dust required\"\n            );\n            \n            console.log(fillAmount);\n        }\n    }\n    \n    /**\n     * Atomic fill for covenant-to-covenant swaps\n     * \n     * Used when matching SellOrder (input 0) with BuyOrder (input 1) directly.\n     * Unlike regular fill(), the seller address is passed as parameter since\n     * input 0 is a covenant, not a P2PKH wallet.\n     * \n     * Input 0: SellOrder covenant (outcome tokens locked)\n     * Input 1: This BuyOrder covenant (MUSD locked)\n     * \n     * Output 0: MUSD to seller (SellOrder's maker)\n     * Output 1: Outcome tokens to buyer (this maker)\n     * \n     * Only supports full fills - partial atomic swaps not implemented.\n     * \n     * @param fillAmount - Amount of outcome tokens to swap\n     * @param sellerLockingBytecode - P2PKH locking bytecode of seller (25 bytes)\n     */\n    function atomicFill(int fillAmount, bytes25 sellerLockingBytecode) {\n        // Must be input 1 (BuyOrder provides MUSD, SellOrder is input 0)\n        require(this.activeInputIndex == 1, \"Must be input 1\");\n        \n        // Validate fill amount\n        require(fillAmount > 0, \"Fill must be positive\");\n        \n        // Calculate MUSD amount for this fill\n        int musdAmount = fillAmount * pricePerToken;\n        \n        // Input 0 (SellOrder covenant) must provide correct outcome tokens\n        require(\n            tx.inputs[0].tokenCategory == tokenCategory,\n            \"Wrong token category\"\n        );\n        require(\n            tx.inputs[0].tokenAmount >= fillAmount,\n            \"Insufficient tokens in SellOrder\"\n        );\n        \n        // Verify this covenant has sufficient MUSD\n        require(\n            tx.inputs[1].tokenCategory == musdCategory,\n            \"BuyOrder must hold MUSD\"\n        );\n        int covenantMusd = tx.inputs[1].tokenAmount;\n        require(covenantMusd >= musdAmount, \"Insufficient MUSD in order\");\n        \n        // Atomic swaps only support full fills\n        int remainingMusd = covenantMusd - musdAmount;\n        require(remainingMusd == 0, \"Atomic swap requires full fill\");\n        \n        // Build maker's P2PKH locking bytecode for tokens\n        bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;\n        \n        // Minimum dust for token outputs\n        int minDust = 800;\n        \n        // Output 0: MUSD to seller (passed as parameter)\n        require(\n            tx.outputs[0].lockingBytecode == sellerLockingBytecode,\n            \"MUSD to seller\"\n        );\n        require(\n            tx.outputs[0].tokenCategory == musdCategory,\n            \"Seller MUSD category\"\n        );\n        require(\n            tx.outputs[0].tokenAmount >= musdAmount,\n            \"MUSD amount incorrect\"\n        );\n        require(\n            tx.outputs[0].value >= minDust,\n            \"Seller dust required\"\n        );\n        \n        // Output 1: Outcome tokens to buyer (this maker)\n        require(\n            tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,\n            \"Tokens to buyer\"\n        );\n        require(\n            tx.outputs[1].tokenCategory == tokenCategory,\n            \"Buyer token category\"\n        );\n        require(\n            tx.outputs[1].tokenAmount >= fillAmount,\n            \"Buyer token amount\"\n        );\n        require(\n            tx.outputs[1].value >= minDust,\n            \"Buyer dust required\"\n        );\n        \n        console.log(fillAmount);\n    }\n    \n    /**\n     * Cancel the order and reclaim MUSD\n     * \n     * Only the maker can cancel. Requires signature proof.\n     * \n     * Input 0: This covenant (with MUSD)\n     * Output 0: MUSD returned to maker\n     * \n     * @param makerPk - Maker's public key (must hash to makerPkh)\n     * @param makerSig - Signature over the transaction\n     */\n    function cancel(pubkey makerPk, sig makerSig) {\n        // Verify maker identity\n        require(hash160(makerPk) == makerPkh, \"Not maker\");\n        \n        // Verify signature (standard SIGHASH_ALL)\n        require(checkSig(makerSig, makerPk), \"Invalid signature\");\n        \n        // Build maker's P2PKH locking bytecode for MUSD return\n        bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;\n        \n        // Verify covenant has MUSD\n        require(\n            tx.inputs[0].tokenCategory == musdCategory,\n            \"Covenant must hold MUSD\"\n        );\n        \n        // Output 0: MUSD returned to maker\n        require(\n            tx.outputs[0].lockingBytecode == makerLockingBytecode,\n            \"MUSD to maker\"\n        );\n        require(\n            tx.outputs[0].tokenCategory == musdCategory,\n            \"Return MUSD category\"\n        );\n        require(\n            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,\n            \"Return all MUSD\"\n        );\n        require(\n            tx.outputs[0].value >= 800,\n            \"Dust required\"\n        );\n        \n        // Only one output allowed (no splitting)\n        require(tx.outputs.length == 1, \"Single output only\");\n    }\n}\n",
+  "bytecode": "OP_5 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_6 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_6 OP_PICK OP_3 OP_ROLL OP_MUL 80969800 OP_DIV OP_0 OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_0 OP_UTXOTOKENAMOUNT OP_2DUP OP_LESSTHANOREQUAL OP_VERIFY OP_1 OP_UTXOTOKENCATEGORY OP_4 OP_PICK OP_EQUALVERIFY OP_1 OP_UTXOTOKENAMOUNT OP_8 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_SUB 76a914 OP_5 OP_ROLL OP_CAT 88ac OP_CAT 2003 OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_7 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_3 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_2 OP_PICK OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_6 OP_PICK OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_9 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_2 OP_OUTPUTBYTECODE OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_2 OP_OUTPUTTOKENCATEGORY OP_7 OP_PICK OP_EQUALVERIFY OP_2 OP_OUTPUTTOKENAMOUNT OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_2 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_ELSE OP_0 OP_OUTPUTBYTECODE OP_2 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_6 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_9 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_7 OP_PICK OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_ENDIF OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_5 OP_PICK OP_1 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_1 OP_NUMEQUALVERIFY OP_6 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_6 OP_PICK OP_3 OP_ROLL OP_MUL 80969800 OP_DIV OP_0 OP_UTXOTOKENCATEGORY OP_3 OP_PICK OP_EQUALVERIFY OP_0 OP_UTXOTOKENAMOUNT OP_7 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_1 OP_UTXOTOKENAMOUNT OP_2DUP OP_LESSTHANOREQUAL OP_VERIFY OP_OVER OP_SUB OP_0 OP_NUMEQUALVERIFY 76a914 OP_4 OP_ROLL OP_CAT 88ac OP_CAT 2003 OP_0 OP_OUTPUTBYTECODE OP_9 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_6 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_3 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE OP_OVER OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTBYTECODE OP_ROT OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_3 OP_ROLL OP_EQUALVERIFY OP_1 OP_OUTPUTTOKENAMOUNT OP_4 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE OP_LESSTHANOREQUAL OP_NIP OP_NIP OP_ELSE OP_5 OP_ROLL OP_2 OP_NUMEQUALVERIFY OP_5 OP_PICK OP_HASH160 OP_OVER OP_EQUALVERIFY OP_6 OP_ROLL OP_6 OP_ROLL OP_CHECKSIGVERIFY 76a914 OP_SWAP OP_CAT 88ac OP_CAT OP_0 OP_UTXOTOKENCATEGORY OP_5 OP_PICK OP_EQUALVERIFY OP_0 OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_4 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_0 OP_UTXOTOKENAMOUNT OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE 2003 OP_GREATERTHANOREQUAL OP_VERIFY OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUAL OP_NIP OP_NIP OP_NIP OP_ENDIF OP_ENDIF",
+  "source": "pragma cashscript ^0.12.0;\n\n/**\n * BuyOrder Covenant - Trustless Limit Buy Order (MUSD Version)\n * \n * Locks MUSD stablecoin tokens in a covenant that can be:\n * 1. Filled by anyone providing the correct outcome tokens\n * 2. Cancelled by the maker to reclaim MUSD\n * \n * This enables trustless order books where buy orders are backed\n * by actual locked MUSD, not just signatures.\n * \n * Parameters:\n *   - makerPkh: Hash of maker's public key (for cancel authorization)\n *   - tokenCategory: Required outcome token category (YES or NO token)\n *   - pricePerShare: Price per share in PRICE_SCALE (100,000,000 = $1.00)\n *   - makerTokenPkh: Where to send outcome tokens when filled\n *   - musdCategory: MUSD stablecoin token category\n *\n * MUSD calculation: (fillAmount * pricePerShare) / 10,000,000\n * This preserves full precision for decimal prices like $0.55\n * \n * Note: BCH is still required for dust outputs (~800 sats per token output)\n * \n * Partial fills are supported - covenant recreates with remaining MUSD.\n */\ncontract BuyOrder(\n    bytes20 makerPkh,        // Maker's pubkey hash (for cancel)\n    bytes32 tokenCategory,   // Outcome token category to buy\n    int pricePerShare,       // Price per share in PRICE_SCALE (100M = $1.00)\n    bytes20 makerTokenPkh,   // Maker's token address (p2pkh hash)\n    bytes32 musdCategory     // MUSD stablecoin token category\n) {\n    /**\n     * Fill the buy order by providing outcome tokens\n     * \n     * Anyone can call this to sell outcome tokens to the order maker.\n     * The filler receives MUSD, maker receives outcome tokens.\n     * \n     * Input 0: This covenant (MUSD locked)\n     * Input 1: Filler's outcome tokens\n     * Input 2+: BCH for fees/dust (optional)\n     * \n     * For full fill:\n     *   Output 0: Outcome tokens to maker\n     *   Output 1: MUSD to filler\n     * \n     * For partial fill:\n     *   Output 0: Covenant continues with remaining MUSD\n     *   Output 1: Outcome tokens to maker\n     *   Output 2: MUSD to filler\n     * \n     * @param fillAmount - Amount of outcome tokens to fill\n     */\n    function fill(int fillAmount) {\n        // Must be first input (the covenant)\n        require(this.activeInputIndex == 0, \"Must be input 0\");\n\n        // Validate fill amount\n        require(fillAmount > 0, \"Fill must be positive\");\n\n        // Calculate MUSD amount for this fill\n        // Formula: (fillAmount * pricePerShare) / 10,000,000\n        // Where: fillAmount is in raw tokens, pricePerShare is in PRICE_SCALE\n        // Divisor = (TOKEN_SCALE * PRICE_SCALE) / MUSD_SCALE = 10,000,000\n        int musdAmount = (fillAmount * pricePerShare) / 10000000;\n        \n        // Verify covenant has MUSD tokens\n        require(\n            tx.inputs[0].tokenCategory == musdCategory,\n            \"Covenant must hold MUSD\"\n        );\n        int covenantMusd = tx.inputs[0].tokenAmount;\n        require(covenantMusd >= musdAmount, \"Insufficient MUSD in order\");\n        \n        // Input 1 must provide the correct outcome tokens\n        require(\n            tx.inputs[1].tokenCategory == tokenCategory,\n            \"Wrong token category\"\n        );\n        require(\n            tx.inputs[1].tokenAmount >= fillAmount,\n            \"Insufficient tokens\"\n        );\n        \n        // Check if this is a partial or full fill\n        int remainingMusd = covenantMusd - musdAmount;\n        \n        // Build maker's P2PKH locking bytecode for outcome tokens\n        bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;\n        \n        // Minimum dust for token outputs\n        int minDust = 800;\n        \n        if (remainingMusd > 0) {\n            // PARTIAL FILL: Covenant continues with remaining MUSD\n            // Output 0: Covenant continues with remaining MUSD\n            require(\n                tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,\n                \"Covenant must continue\"\n            );\n            require(\n                tx.outputs[0].tokenCategory == musdCategory,\n                \"Covenant MUSD category\"\n            );\n            require(\n                tx.outputs[0].tokenAmount >= remainingMusd,\n                \"Covenant MUSD incorrect\"\n            );\n            require(\n                tx.outputs[0].value >= minDust,\n                \"Covenant dust required\"\n            );\n            \n            // Output 1: Outcome tokens to maker\n            require(\n                tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,\n                \"Tokens to maker\"\n            );\n            require(\n                tx.outputs[1].tokenCategory == tokenCategory,\n                \"Token category mismatch\"\n            );\n            require(\n                tx.outputs[1].tokenAmount >= fillAmount,\n                \"Token amount mismatch\"\n            );\n            require(\n                tx.outputs[1].value >= minDust,\n                \"Token dust required\"\n            );\n            \n            // Output 2: MUSD to filler (from input 1's locking bytecode)\n            require(\n                tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,\n                \"MUSD to filler\"\n            );\n            require(\n                tx.outputs[2].tokenCategory == musdCategory,\n                \"Filler MUSD category\"\n            );\n            require(\n                tx.outputs[2].tokenAmount >= musdAmount,\n                \"MUSD amount incorrect\"\n            );\n            require(\n                tx.outputs[2].value >= minDust,\n                \"Filler dust required\"\n            );\n            \n            console.log(fillAmount);\n        } else {\n            // FULL FILL: Covenant consumed entirely\n            // Output 0: Outcome tokens to maker\n            require(\n                tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,\n                \"Tokens to maker\"\n            );\n            require(\n                tx.outputs[0].tokenCategory == tokenCategory,\n                \"Token category mismatch\"\n            );\n            require(\n                tx.outputs[0].tokenAmount >= fillAmount,\n                \"Token amount mismatch\"\n            );\n            require(\n                tx.outputs[0].value >= minDust,\n                \"Token dust required\"\n            );\n            \n            // Output 1: MUSD to filler\n            require(\n                tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,\n                \"MUSD to filler\"\n            );\n            require(\n                tx.outputs[1].tokenCategory == musdCategory,\n                \"Filler MUSD category\"\n            );\n            require(\n                tx.outputs[1].tokenAmount >= musdAmount,\n                \"MUSD amount incorrect\"\n            );\n            require(\n                tx.outputs[1].value >= minDust,\n                \"Filler dust required\"\n            );\n            \n            console.log(fillAmount);\n        }\n    }\n    \n    /**\n     * Atomic fill for covenant-to-covenant swaps\n     * \n     * Used when matching SellOrder (input 0) with BuyOrder (input 1) directly.\n     * Unlike regular fill(), the seller address is passed as parameter since\n     * input 0 is a covenant, not a P2PKH wallet.\n     * \n     * Input 0: SellOrder covenant (outcome tokens locked)\n     * Input 1: This BuyOrder covenant (MUSD locked)\n     * \n     * Output 0: MUSD to seller (SellOrder's maker)\n     * Output 1: Outcome tokens to buyer (this maker)\n     * \n     * Only supports full fills - partial atomic swaps not implemented.\n     * \n     * @param fillAmount - Amount of outcome tokens to swap\n     * @param sellerLockingBytecode - P2PKH locking bytecode of seller (25 bytes)\n     */\n    function atomicFill(int fillAmount, bytes25 sellerLockingBytecode) {\n        // Must be input 1 (BuyOrder provides MUSD, SellOrder is input 0)\n        require(this.activeInputIndex == 1, \"Must be input 1\");\n\n        // Validate fill amount\n        require(fillAmount > 0, \"Fill must be positive\");\n\n        // Calculate MUSD amount for this fill (same formula as fill())\n        int musdAmount = (fillAmount * pricePerShare) / 10000000;\n        \n        // Input 0 (SellOrder covenant) must provide correct outcome tokens\n        require(\n            tx.inputs[0].tokenCategory == tokenCategory,\n            \"Wrong token category\"\n        );\n        require(\n            tx.inputs[0].tokenAmount >= fillAmount,\n            \"Insufficient tokens in SellOrder\"\n        );\n        \n        // Verify this covenant has sufficient MUSD\n        require(\n            tx.inputs[1].tokenCategory == musdCategory,\n            \"BuyOrder must hold MUSD\"\n        );\n        int covenantMusd = tx.inputs[1].tokenAmount;\n        require(covenantMusd >= musdAmount, \"Insufficient MUSD in order\");\n        \n        // Atomic swaps only support full fills\n        int remainingMusd = covenantMusd - musdAmount;\n        require(remainingMusd == 0, \"Atomic swap requires full fill\");\n        \n        // Build maker's P2PKH locking bytecode for tokens\n        bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;\n        \n        // Minimum dust for token outputs\n        int minDust = 800;\n        \n        // Output 0: MUSD to seller (passed as parameter)\n        require(\n            tx.outputs[0].lockingBytecode == sellerLockingBytecode,\n            \"MUSD to seller\"\n        );\n        require(\n            tx.outputs[0].tokenCategory == musdCategory,\n            \"Seller MUSD category\"\n        );\n        require(\n            tx.outputs[0].tokenAmount >= musdAmount,\n            \"MUSD amount incorrect\"\n        );\n        require(\n            tx.outputs[0].value >= minDust,\n            \"Seller dust required\"\n        );\n        \n        // Output 1: Outcome tokens to buyer (this maker)\n        require(\n            tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,\n            \"Tokens to buyer\"\n        );\n        require(\n            tx.outputs[1].tokenCategory == tokenCategory,\n            \"Buyer token category\"\n        );\n        require(\n            tx.outputs[1].tokenAmount >= fillAmount,\n            \"Buyer token amount\"\n        );\n        require(\n            tx.outputs[1].value >= minDust,\n            \"Buyer dust required\"\n        );\n        \n        console.log(fillAmount);\n    }\n    \n    /**\n     * Cancel the order and reclaim MUSD\n     * \n     * Only the maker can cancel. Requires signature proof.\n     * \n     * Input 0: This covenant (with MUSD)\n     * Output 0: MUSD returned to maker\n     * \n     * @param makerPk - Maker's public key (must hash to makerPkh)\n     * @param makerSig - Signature over the transaction\n     */\n    function cancel(pubkey makerPk, sig makerSig) {\n        // Verify maker identity\n        require(hash160(makerPk) == makerPkh, \"Not maker\");\n        \n        // Verify signature (standard SIGHASH_ALL)\n        require(checkSig(makerSig, makerPk), \"Invalid signature\");\n        \n        // Build maker's P2PKH locking bytecode for MUSD return\n        bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;\n        \n        // Verify covenant has MUSD\n        require(\n            tx.inputs[0].tokenCategory == musdCategory,\n            \"Covenant must hold MUSD\"\n        );\n        \n        // Output 0: MUSD returned to maker\n        require(\n            tx.outputs[0].lockingBytecode == makerLockingBytecode,\n            \"MUSD to maker\"\n        );\n        require(\n            tx.outputs[0].tokenCategory == musdCategory,\n            \"Return MUSD category\"\n        );\n        require(\n            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,\n            \"Return all MUSD\"\n        );\n        require(\n            tx.outputs[0].value >= 800,\n            \"Dust required\"\n        );\n        \n        // Only one output allowed (no splitting)\n        require(tx.outputs.length == 1, \"Single output only\");\n    }\n}\n",
   "debug": {
-    "bytecode": "5579009c63c0009d567900a0695679537a9500ce55798800d06ea16951ce54798851d05879a26978940376a914557a7e0288ac7e022003527900a06300cd00c78800d157798800d35379a26900cc78a26951cd52798851d156798851d35979a26951cc78a26952cd51c78852d157798852d35479a26952cc78a2696700cd52798800d156798800d35979a26900cc78a26951cd51c78851d157798851d35479a26951cc78a269686d6d6d6d7551675579519c63c0519d567900a0695679537a9500ce53798800d05779a26951ce55798851d06ea1697894009d0376a914547a7e0288ac7e02200300cd597a8800d1567a8800d3537aa26900cc78a26951cd7b8851d1537a8851d3547aa26951cca1777767557a529d5579a97888567a567aad0376a9147c7e0288ac7e00ce55798800cd8800d1547a8800d300d0a26900cc022003a269c4519c7777776868",
-    "sourceMap": "54:4:188:5;;;;;56:16:56:37;:41::42;:8::63:1;59:16:59:26:0;;:29::30;:16:::1;:8::57;62:25:62:35:0;;:38::51;;:25:::1;66:22:66:23:0;:12::38:1;:42::54:0;;65:8:68:10:1;69:37:69:38:0;:27::51:1;70:16:70:42:0;::::1;:8::74;74:22:74:23:0;:12::38:1;:42::55:0;;73:8:76:10:1;78:22:78:23:0;:12::36:1;:40::50:0;;:12:::1;77:8:80:10;83:43:83:53:0;:28:::1;86:44:86:52:0;:55::68;;:44:::1;:71::77:0;:44:::1;89:22:89:25:0;91:12:91;;:28::29;:12:::1;:31:148:9:0;95:27:95:28;:16::45:1;:59::60:0;:49::77:1;94:12:97:14;99:27:99:28:0;:16::43:1;:47::59:0;;98:12:101:14:1;103:27:103:28:0;:16::41:1;:45::58:0;;:16:::1;102:12:105:14;107:27:107:28:0;:16::35:1;:39::46:0;:16:::1;106:12:109:14;113:27:113:28:0;:16::45:1;:49::74:0;;112:12:115:14:1;117:27:117:28:0;:16::43:1;:47::60:0;;116:12:119:14:1;121:27:121:28:0;:16::41:1;:45::55:0;;:16:::1;120:12:123:14;125:27:125:28:0;:16::35:1;:39::46:0;:16:::1;124:12:127:14;131:27:131:28:0;:16::45:1;:59::60:0;:49::77:1;130:12:133:14;135:27:135:28:0;:16::43:1;:47::59:0;;134:12:137:14:1;139:27:139:28:0;:16::41:1;:45::55:0;;:16:::1;138:12:141:14;143:27:143:28:0;:16::35:1;:39::46:0;:16:::1;142:12:145:14;148:15:187:9:0;152:27:152:28;:16::45:1;:49::74:0;;151:12:154:14:1;156:27:156:28:0;:16::43:1;:47::60:0;;155:12:158:14:1;160:27:160:28:0;:16::41:1;:45::55:0;;:16:::1;159:12:162:14;164:27:164:28:0;:16::35:1;:39::46:0;:16:::1;163:12:166:14;170:27:170:28:0;:16::45:1;:59::60:0;:49::77:1;169:12:172:14;174:27:174:28:0;:16::43:1;:47::59:0;;173:12:176:14:1;178:27:178:28:0;:16::41:1;:45::55:0;;:16:::1;177:12:180:14;182:27:182:28:0;:16::35:1;:39::46:0;:16:::1;181:12:184:14;148:15:187:9;54:4:188:5;;;;;;;208::283::0;;;;;210:16:210:37;:41::42;:8::63:1;213:16:213:26:0;;:29::30;:16:::1;:8::57;216:25:216:35:0;;:38::51;;:25:::1;220:22:220:23:0;:12::38:1;:42::55:0;;219:8:222:10:1;224:22:224:23:0;:12::36:1;:40::50:0;;:12:::1;223:8:226:10;230:22:230:23:0;:12::38:1;:42::54:0;;229:8:232:10:1;233:37:233:38:0;:27::51:1;234:16:234:42:0;::::1;:8::74;237:43:237:53:0;:28:::1;238:33:238:34:0;:8::70:1;241:44:241:52:0;:55::68;;:44:::1;:71::77:0;:44:::1;244:22:244:25:0;248:23:248:24;:12::41:1;:45::66:0;;247:8:250:10:1;252:23:252:24:0;:12::39:1;:43::55:0;;251:8:254:10:1;256:23:256:24:0;:12::37:1;:41::51:0;;:12:::1;255:8:258:10;260:23:260:24:0;:12::31:1;:35::42:0;:12:::1;259:8:262:10;266:23:266:24:0;:12::41:1;:45::70:0;265:8:268:10:1;270:23:270:24:0;:12::39:1;:43::56:0;;269:8:272:10:1;274:23:274:24:0;:12::37:1;:41::51:0;;:12:::1;273:8:276:10;278:23:278:24:0;:12::31:1;277:8:280:10;208:4:283:5;;;296::332::0;;;;298:24:298:31;;:16::32:1;:36::44:0;:8::59:1;301:25:301:33:0;;:35::42;;:8::66:1;304:39:304:47:0;:50::58;:39:::1;:61::67:0;:39:::1;308:22:308:23:0;:12::38:1;:42::54:0;;307:8:310:10:1;314:23:314:24:0;:12::41:1;313:8:316:10;318:23:318:24:0;:12::39:1;:43::55:0;;317:8:320:10:1;322:23:322:24:0;:12::37:1;:51::52:0;:41::65:1;:12;321:8:324:10;326:23:326:24:0;:12::31:1;:35::38:0;:12:::1;325:8:328:10;331:16:331:33:0;:37::38;:8::62:1;296:4:332:5;;;26:0:333:1;",
+    "bytecode": "5579009c63c0009d567900a0695679537a9504809698009600ce55798800d06ea16951ce54798851d05879a26978940376a914557a7e0288ac7e022003527900a06300cd00c78800d157798800d35379a26900cc78a26951cd52798851d156798851d35979a26951cc78a26952cd51c78852d157798852d35479a26952cc78a2696700cd52798800d156798800d35979a26900cc78a26951cd51c78851d157798851d35479a26951cc78a269686d6d6d6d7551675579519c63c0519d567900a0695679537a9504809698009600ce53798800d05779a26951ce55798851d06ea1697894009d0376a914547a7e0288ac7e02200300cd597a8800d1567a8800d3537aa26900cc78a26951cd7b8851d1537a8851d3547aa26951cca1777767557a529d5579a97888567a567aad0376a9147c7e0288ac7e00ce55798800cd8800d1547a8800d300d0a26900cc022003a269c4519c7777776868",
+    "sourceMap": "55:4:192:5;;;;;57:16:57:37;:41::42;:8::63:1;60:16:60:26:0;;:29::30;:16:::1;:8::57;66:26:66:36:0;;:39::52;;:26:::1;:56::64:0;:25:::1;70:22:70:23:0;:12::38:1;:42::54:0;;69:8:72:10:1;73:37:73:38:0;:27::51:1;74:16:74:42:0;::::1;:8::74;78:22:78:23:0;:12::38:1;:42::55:0;;77:8:80:10:1;82:22:82:23:0;:12::36:1;:40::50:0;;:12:::1;81:8:84:10;87:43:87:53:0;:28:::1;90:44:90:52:0;:55::68;;:44:::1;:71::77:0;:44:::1;93:22:93:25:0;95:12:95;;:28::29;:12:::1;:31:152:9:0;99:27:99:28;:16::45:1;:59::60:0;:49::77:1;98:12:101:14;103:27:103:28:0;:16::43:1;:47::59:0;;102:12:105:14:1;107:27:107:28:0;:16::41:1;:45::58:0;;:16:::1;106:12:109:14;111:27:111:28:0;:16::35:1;:39::46:0;:16:::1;110:12:113:14;117:27:117:28:0;:16::45:1;:49::74:0;;116:12:119:14:1;121:27:121:28:0;:16::43:1;:47::60:0;;120:12:123:14:1;125:27:125:28:0;:16::41:1;:45::55:0;;:16:::1;124:12:127:14;129:27:129:28:0;:16::35:1;:39::46:0;:16:::1;128:12:131:14;135:27:135:28:0;:16::45:1;:59::60:0;:49::77:1;134:12:137:14;139:27:139:28:0;:16::43:1;:47::59:0;;138:12:141:14:1;143:27:143:28:0;:16::41:1;:45::55:0;;:16:::1;142:12:145:14;147:27:147:28:0;:16::35:1;:39::46:0;:16:::1;146:12:149:14;152:15:191:9:0;156:27:156:28;:16::45:1;:49::74:0;;155:12:158:14:1;160:27:160:28:0;:16::43:1;:47::60:0;;159:12:162:14:1;164:27:164:28:0;:16::41:1;:45::55:0;;:16:::1;163:12:166:14;168:27:168:28:0;:16::35:1;:39::46:0;:16:::1;167:12:170:14;174:27:174:28:0;:16::45:1;:59::60:0;:49::77:1;173:12:176:14;178:27:178:28:0;:16::43:1;:47::59:0;;177:12:180:14:1;182:27:182:28:0;:16::41:1;:45::55:0;;:16:::1;181:12:184:14;186:27:186:28:0;:16::35:1;:39::46:0;:16:::1;185:12:188:14;152:15:191:9;55:4:192:5;;;;;;;212::287::0;;;;;214:16:214:37;:41::42;:8::63:1;217:16:217:26:0;;:29::30;:16:::1;:8::57;220:26:220:36:0;;:39::52;;:26:::1;:56::64:0;:25:::1;224:22:224:23:0;:12::38:1;:42::55:0;;223:8:226:10:1;228:22:228:23:0;:12::36:1;:40::50:0;;:12:::1;227:8:230:10;234:22:234:23:0;:12::38:1;:42::54:0;;233:8:236:10:1;237:37:237:38:0;:27::51:1;238:16:238:42:0;::::1;:8::74;241:43:241:53:0;:28:::1;242:33:242:34:0;:8::70:1;245:44:245:52:0;:55::68;;:44:::1;:71::77:0;:44:::1;248:22:248:25:0;252:23:252:24;:12::41:1;:45::66:0;;251:8:254:10:1;256:23:256:24:0;:12::39:1;:43::55:0;;255:8:258:10:1;260:23:260:24:0;:12::37:1;:41::51:0;;:12:::1;259:8:262:10;264:23:264:24:0;:12::31:1;:35::42:0;:12:::1;263:8:266:10;270:23:270:24:0;:12::41:1;:45::70:0;269:8:272:10:1;274:23:274:24:0;:12::39:1;:43::56:0;;273:8:276:10:1;278:23:278:24:0;:12::37:1;:41::51:0;;:12:::1;277:8:280:10;282:23:282:24:0;:12::31:1;281:8:284:10;212:4:287:5;;;300::336::0;;;;302:24:302:31;;:16::32:1;:36::44:0;:8::59:1;305:25:305:33:0;;:35::42;;:8::66:1;308:39:308:47:0;:50::58;:39:::1;:61::67:0;:39:::1;312:22:312:23:0;:12::38:1;:42::54:0;;311:8:314:10:1;318:23:318:24:0;:12::41:1;317:8:320:10;322:23:322:24:0;:12::39:1;:43::55:0;;321:8:324:10:1;326:23:326:24:0;:12::37:1;:51::52:0;:41::65:1;:12;325:8:328:10;330:23:330:24:0;:12::31:1;:35::38:0;:12:::1;329:8:332:10;335:16:335:33:0;:37::38;:8::62:1;300:4:336:5;;;27:0:337:1;",
     "logs": [
       {
-        "ip": 121,
-        "line": 147,
+        "ip": 123,
+        "line": 151,
         "data": [
           {
             "stackIndex": 8,
             "type": "int",
-            "ip": 121
+            "ip": 123
           }
         ]
       },
       {
-        "ip": 164,
-        "line": 186,
+        "ip": 166,
+        "line": 190,
         "data": [
           {
             "stackIndex": 8,
             "type": "int",
-            "ip": 164
+            "ip": 166
           }
         ]
       },
       {
-        "ip": 262,
-        "line": 282,
+        "ip": 266,
+        "line": 286,
         "data": [
           {
             "type": "int",
             "stackIndex": 4,
-            "ip": 254
+            "ip": 258
           }
         ]
       }
@@ -102,247 +102,247 @@
     "requires": [
       {
         "ip": 12,
-        "line": 56,
+        "line": 57,
         "message": "Must be input 0"
       },
       {
         "ip": 17,
-        "line": 59,
+        "line": 60,
         "message": "Fill must be positive"
       },
       {
-        "ip": 27,
-        "line": 65,
+        "ip": 29,
+        "line": 69,
         "message": "Covenant must hold MUSD"
       },
       {
-        "ip": 32,
-        "line": 70,
+        "ip": 34,
+        "line": 74,
         "message": "Insufficient MUSD in order"
       },
       {
-        "ip": 37,
-        "line": 73,
+        "ip": 39,
+        "line": 77,
         "message": "Wrong token category"
       },
       {
-        "ip": 43,
-        "line": 77,
+        "ip": 45,
+        "line": 81,
         "message": "Insufficient tokens"
       },
       {
-        "ip": 62,
-        "line": 94,
+        "ip": 64,
+        "line": 98,
         "message": "Covenant must continue"
       },
       {
-        "ip": 67,
-        "line": 98,
+        "ip": 69,
+        "line": 102,
         "message": "Covenant MUSD category"
       },
       {
-        "ip": 73,
-        "line": 102,
+        "ip": 75,
+        "line": 106,
         "message": "Covenant MUSD incorrect"
       },
       {
-        "ip": 78,
-        "line": 106,
+        "ip": 80,
+        "line": 110,
         "message": "Covenant dust required"
       },
       {
-        "ip": 83,
-        "line": 112,
-        "message": "Tokens to maker"
-      },
-      {
-        "ip": 88,
+        "ip": 85,
         "line": 116,
-        "message": "Token category mismatch"
-      },
-      {
-        "ip": 94,
-        "line": 120,
-        "message": "Token amount mismatch"
-      },
-      {
-        "ip": 99,
-        "line": 124,
-        "message": "Token dust required"
-      },
-      {
-        "ip": 104,
-        "line": 130,
-        "message": "MUSD to filler"
-      },
-      {
-        "ip": 109,
-        "line": 134,
-        "message": "Filler MUSD category"
-      },
-      {
-        "ip": 115,
-        "line": 138,
-        "message": "MUSD amount incorrect"
-      },
-      {
-        "ip": 120,
-        "line": 142,
-        "message": "Filler dust required"
-      },
-      {
-        "ip": 126,
-        "line": 151,
         "message": "Tokens to maker"
       },
       {
-        "ip": 131,
-        "line": 155,
+        "ip": 90,
+        "line": 120,
         "message": "Token category mismatch"
       },
       {
-        "ip": 137,
-        "line": 159,
+        "ip": 96,
+        "line": 124,
         "message": "Token amount mismatch"
       },
       {
-        "ip": 142,
-        "line": 163,
+        "ip": 101,
+        "line": 128,
         "message": "Token dust required"
       },
       {
-        "ip": 147,
-        "line": 169,
+        "ip": 106,
+        "line": 134,
         "message": "MUSD to filler"
       },
       {
-        "ip": 152,
-        "line": 173,
+        "ip": 111,
+        "line": 138,
         "message": "Filler MUSD category"
       },
       {
-        "ip": 158,
-        "line": 177,
+        "ip": 117,
+        "line": 142,
         "message": "MUSD amount incorrect"
       },
       {
-        "ip": 163,
-        "line": 181,
+        "ip": 122,
+        "line": 146,
         "message": "Filler dust required"
       },
       {
-        "ip": 179,
-        "line": 210,
+        "ip": 128,
+        "line": 155,
+        "message": "Tokens to maker"
+      },
+      {
+        "ip": 133,
+        "line": 159,
+        "message": "Token category mismatch"
+      },
+      {
+        "ip": 139,
+        "line": 163,
+        "message": "Token amount mismatch"
+      },
+      {
+        "ip": 144,
+        "line": 167,
+        "message": "Token dust required"
+      },
+      {
+        "ip": 149,
+        "line": 173,
+        "message": "MUSD to filler"
+      },
+      {
+        "ip": 154,
+        "line": 177,
+        "message": "Filler MUSD category"
+      },
+      {
+        "ip": 160,
+        "line": 181,
+        "message": "MUSD amount incorrect"
+      },
+      {
+        "ip": 165,
+        "line": 185,
+        "message": "Filler dust required"
+      },
+      {
+        "ip": 181,
+        "line": 214,
         "message": "Must be input 1"
       },
       {
-        "ip": 184,
-        "line": 213,
+        "ip": 186,
+        "line": 217,
         "message": "Fill must be positive"
       },
       {
-        "ip": 194,
-        "line": 219,
+        "ip": 198,
+        "line": 223,
         "message": "Wrong token category"
       },
       {
-        "ip": 200,
-        "line": 223,
+        "ip": 204,
+        "line": 227,
         "message": "Insufficient tokens in SellOrder"
       },
       {
-        "ip": 205,
-        "line": 229,
+        "ip": 209,
+        "line": 233,
         "message": "BuyOrder must hold MUSD"
-      },
-      {
-        "ip": 210,
-        "line": 234,
-        "message": "Insufficient MUSD in order"
       },
       {
         "ip": 214,
         "line": 238,
+        "message": "Insufficient MUSD in order"
+      },
+      {
+        "ip": 218,
+        "line": 242,
         "message": "Atomic swap requires full fill"
       },
       {
-        "ip": 226,
-        "line": 247,
+        "ip": 230,
+        "line": 251,
         "message": "MUSD to seller"
       },
       {
-        "ip": 231,
-        "line": 251,
+        "ip": 235,
+        "line": 255,
         "message": "Seller MUSD category"
       },
       {
-        "ip": 237,
-        "line": 255,
+        "ip": 241,
+        "line": 259,
         "message": "MUSD amount incorrect"
       },
       {
-        "ip": 242,
-        "line": 259,
+        "ip": 246,
+        "line": 263,
         "message": "Seller dust required"
       },
       {
-        "ip": 246,
-        "line": 265,
+        "ip": 250,
+        "line": 269,
         "message": "Tokens to buyer"
       },
       {
-        "ip": 251,
-        "line": 269,
-        "message": "Buyer token category"
-      },
-      {
-        "ip": 257,
+        "ip": 255,
         "line": 273,
-        "message": "Buyer token amount"
+        "message": "Buyer token category"
       },
       {
         "ip": 261,
         "line": 277,
+        "message": "Buyer token amount"
+      },
+      {
+        "ip": 265,
+        "line": 281,
         "message": "Buyer dust required"
       },
       {
-        "ip": 272,
-        "line": 298,
+        "ip": 276,
+        "line": 302,
         "message": "Not maker"
       },
       {
-        "ip": 277,
-        "line": 301,
+        "ip": 281,
+        "line": 305,
         "message": "Invalid signature"
       },
       {
-        "ip": 287,
-        "line": 307,
+        "ip": 291,
+        "line": 311,
         "message": "Covenant must hold MUSD"
       },
       {
-        "ip": 290,
-        "line": 313,
+        "ip": 294,
+        "line": 317,
         "message": "MUSD to maker"
       },
       {
-        "ip": 295,
-        "line": 317,
+        "ip": 299,
+        "line": 321,
         "message": "Return MUSD category"
       },
       {
-        "ip": 301,
-        "line": 321,
+        "ip": 305,
+        "line": 325,
         "message": "Return all MUSD"
       },
       {
-        "ip": 306,
-        "line": 325,
+        "ip": 310,
+        "line": 329,
         "message": "Dust required"
       },
       {
-        "ip": 310,
-        "line": 331,
+        "ip": 314,
+        "line": 335,
         "message": "Single output only"
       }
     ]
@@ -351,5 +351,5 @@
     "name": "cashc",
     "version": "0.12.0"
   },
-  "updatedAt": "2025-12-15T12:30:30.946Z"
+  "updatedAt": "2025-12-22T10:56:55.556Z"
 }

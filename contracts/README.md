@@ -175,7 +175,7 @@ Locks **MUSD** in a covenant that accepts outcome tokens at a specified price. E
 contract BuyOrder(
     bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
     bytes32 tokenCategory,   // Outcome token category to buy
-    int pricePerToken,       // Price per token in MUSD base units
+    int pricePerShare,       // Price in PRICE_SCALE format (100,000,000 = $1.00)
     bytes20 makerTokenPkh,   // Where to send outcome tokens when filled
     bytes32 musdCategory     // MUSD stablecoin token category
 )
@@ -216,7 +216,7 @@ Locks **outcome tokens** in a covenant that accepts MUSD at a specified price. E
 contract SellOrder(
     bytes20 makerPkh,        // Maker's pubkey hash (for cancel)
     bytes32 tokenCategory,   // Outcome token category being sold
-    int pricePerToken,       // Price per token in MUSD base units
+    int pricePerShare,       // Price in PRICE_SCALE format (100,000,000 = $1.00)
     bytes20 makerMusdPkh,    // Where to send MUSD when filled
     bytes32 musdCategory     // MUSD stablecoin token category
 )
@@ -332,16 +332,26 @@ With MUSD stablecoin, the economic model is simplified:
 - TOKEN_SCALE = 100,000 raw units = 1 share
 - PRICE_SCALE = 100,000,000 = $1.00
 
-**MUSD Calculation Formula:**
+**MUSD Calculation Formula (in contracts):**
 ```
-MUSD = (tokenAmount × price) / 10,000,000
+musdAmount = (fillAmount × pricePerShare) / 10,000,000
 ```
 
-**Example:**
+Where:
+- `fillAmount` = token amount in TOKEN_SCALE units
+- `pricePerShare` = price in PRICE_SCALE format
+- Division happens AFTER multiplication to preserve precision for decimal prices
+
+**Examples:**
 - Buy 10 YES @ $0.60:
-  - tokenAmount = 1,000,000 (10 × TOKEN_SCALE)
-  - price = 60,000,000 (0.60 × PRICE_SCALE)
+  - fillAmount = 1,000,000 (10 × TOKEN_SCALE)
+  - pricePerShare = 60,000,000 (0.60 × PRICE_SCALE)
   - MUSD = (1,000,000 × 60,000,000) / 10,000,000 = 6,000,000 raw = 6 MUSD ✓
+
+- Buy 10 YES @ $0.55:
+  - fillAmount = 1,000,000 (10 × TOKEN_SCALE)
+  - pricePerShare = 55,000,000 (0.55 × PRICE_SCALE)
+  - MUSD = (1,000,000 × 55,000,000) / 10,000,000 = 5,500,000 raw = 5.5 MUSD ✓
 
 **Resolution:**
 - YES wins → YES holders redeem 1 MUSD/token
@@ -412,4 +422,4 @@ artifacts/
 
 ---
 
-*Last Updated: December 21, 2025*
+*Last Updated: December 22, 2025*

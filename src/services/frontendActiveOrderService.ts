@@ -149,23 +149,21 @@ export const ONE_MUSD = 1000000n;
 
 /**
  * Convert price from PRICE_SCALE format to contract format
- * 
- * Contract expects: fillAmount * pricePerToken = musdAmount
- * Where:
- * - fillAmount is in TOKEN_SCALE units (e.g., 1,000,000 for 10 tokens)
- * - musdAmount is in raw MUSD (e.g., 6,000,000 for 6 MUSD)
- * - pricePerToken is raw MUSD per TOKEN_SCALE unit
- * 
- * Example for $0.60 per token:
- * - priceInPriceScale = 60,000,000 ($0.60 in PRICE_SCALE)
- * - For 10 tokens: fillAmount = 1,000,000, musdAmount = 6,000,000
- * - pricePerToken = 6,000,000 / 1,000,000 = 6
- * 
- * Formula: (priceInPriceScale * ONE_MUSD) / (PRICE_SCALE * TOKEN_SCALE)
- *        = (60M * 1M) / (100M * 100K) = 60T / 10T = 6 ✓
+ *
+ * Contract now uses: musdAmount = (fillAmount * pricePerShare) / 10,000,000
+ * Where pricePerShare is stored in PRICE_SCALE format directly.
+ *
+ * This preserves full precision for decimal prices like $0.55:
+ * - priceInPriceScale = 55,000,000 ($0.55 in PRICE_SCALE)
+ * - For 10 tokens: fillAmount = 1,000,000
+ * - musdAmount = (1,000,000 * 55,000,000) / 10,000,000 = 5,500,000 ✓
+ *
+ * No conversion needed - just pass through the PRICE_SCALE value.
  */
 export function priceToContractFormat(priceInPriceScale: bigint): bigint {
-  return (priceInPriceScale * ONE_MUSD) / (PRICE_SCALE * TOKEN_SCALE);
+  // Return price as-is in PRICE_SCALE format
+  // The contract handles the division: (fillAmount * pricePerShare) / 10,000,000
+  return priceInPriceScale;
 }
 
 /** Minimum sats for covenant output */

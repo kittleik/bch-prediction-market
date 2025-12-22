@@ -1468,13 +1468,22 @@ app.post('/markets/:id/distribute', async (c) => {
         // - Output 2: MUSD to filler (coordinator)
         
         const covenantMusd = covenantUtxo.token?.amount || 0n;
-        const fillMusdAmount = BigInt(yesMusdAmount || '0');
-        const remainingMusd = covenantMusd - fillMusdAmount;
+
+        // CRITICAL: Calculate MUSD the same way the contract does!
+        // Contract formula: musdAmount = (fillAmount * pricePerShare) / 10,000,000
+        // Where pricePerShare is in PRICE_SCALE format (100M = $1.00)
+        const contractMusdAmount = (tokenAmount * pricePerToken) / 10000000n;
+        const remainingMusd = covenantMusd - contractMusdAmount;
         const isPartialFill = remainingMusd > 0n;
-        
+
+        // Use contract's MUSD calculation for the fill
+        const fillMusdAmount = contractMusdAmount;
+
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
         console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
-        console.log(`[Coordinator]   MUSD to collect: ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Price per share (PRICE_SCALE): ${pricePerToken}`);
+        console.log(`[Coordinator]   MUSD to collect (contract formula): ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
         
         // Get BCH for fees
@@ -1770,13 +1779,22 @@ app.post('/markets/:id/distribute', async (c) => {
       } else {
         // Fill the NO BuyOrder covenant
         const covenantMusd = covenantUtxo.token?.amount || 0n;
-        const fillMusdAmount = BigInt(noMusdAmount || '0');
-        const remainingMusd = covenantMusd - fillMusdAmount;
+
+        // CRITICAL: Calculate MUSD the same way the contract does!
+        // Contract formula: musdAmount = (fillAmount * pricePerShare) / 10,000,000
+        // Where pricePerShare is in PRICE_SCALE format (100M = $1.00)
+        const contractMusdAmount = (tokenAmount * noPricePerToken) / 10000000n;
+        const remainingMusd = covenantMusd - contractMusdAmount;
         const isPartialFill = remainingMusd > 0n;
-        
+
+        // Use contract's MUSD calculation for the fill
+        const fillMusdAmount = contractMusdAmount;
+
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
         console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
-        console.log(`[Coordinator]   MUSD to collect: ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Price per share (PRICE_SCALE): ${noPricePerToken}`);
+        console.log(`[Coordinator]   MUSD to collect (contract formula): ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
         
         // Refresh NO token UTXO (might have changed after YES tx)
