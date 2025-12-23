@@ -50,8 +50,8 @@ import {
 import { Contract } from 'cashscript';
 import ConditionalTokensArtifact from '../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
 import BuyOrderArtifact from '../../artifacts/BuyOrder.json' with { type: 'json' };
-import { 
-  resolveMarket as dbResolveMarket, 
+import {
+  resolveMarket as dbResolveMarket,
   getAllMarketsFromDb,
   createEvent as dbCreateEvent,
   getEvent as dbGetEvent,
@@ -61,6 +61,7 @@ import {
   getEventWithMarkets,
   getEventProbabilities,
   Event as DbEvent,
+  recordTrade,
 } from '../db/index.js';
 import MultiOutcomeMarketArtifact from '../../artifacts/MultiOutcomeMarket.json' with { type: 'json' };
 
@@ -2034,7 +2035,26 @@ app.post('/markets/:id/distribute', async (c) => {
     console.log(`[Coordinator]   NO TX: ${noTxid}`);
     console.log(`[Coordinator]   Circulating: YES=${storedMarket.yesCirculating}, NO=${storedMarket.noCirculating}`);
     console.log(`[Coordinator]   MUSD collateral: ${formatMusd(BigInt(storedMarket.musdCollateral || '0'))}`);
-    
+
+    // Record trades in MongoDB for volume tracking
+    const tokenAmountNum = Number(tokenAmount) / 100000; // TOKEN_SCALE = 100000
+    try {
+      // YES trade
+      const yesMusd = BigInt(yesMusdAmount || '0');
+      const yesPrice = yesMusd > 0n ? Number(yesMusd) / 1000000 / tokenAmountNum : 0; // MUSD / tokens
+      await recordTrade(id, 'yes', yesPrice, tokenAmountNum, yesRecipient, 'coordinator', yesTxid);
+      console.log(`[Coordinator] 📊 Recorded YES trade: ${tokenAmountNum} @ $${yesPrice.toFixed(2)}`);
+
+      // NO trade
+      const noMusd = BigInt(noMusdAmount || '0');
+      const noPrice = noMusd > 0n ? Number(noMusd) / 1000000 / tokenAmountNum : 0; // MUSD / tokens
+      await recordTrade(id, 'no', noPrice, tokenAmountNum, noRecipient, 'coordinator', noTxid);
+      console.log(`[Coordinator] 📊 Recorded NO trade: ${tokenAmountNum} @ $${noPrice.toFixed(2)}`);
+    } catch (tradeErr) {
+      console.error('[Coordinator] Failed to record trades:', tradeErr);
+      // Don't fail the distribution if trade recording fails
+    }
+
     return c.json({
       success: true,
       yesTxid,
