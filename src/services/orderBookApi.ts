@@ -514,6 +514,35 @@ export interface MarketTrade {
 }
 
 /**
+ * Market volume aggregation (total volume since market creation)
+ */
+export interface MarketVolume {
+  totalVolume: number;    // Total MUSD traded (price * amount summed)
+  tradeCount: number;     // Total number of trades
+  yesVolume: number;      // Volume for YES side
+  noVolume: number;       // Volume for NO side
+}
+
+/**
+ * Get total volume for a market since creation
+ */
+export async function getMarketVolume(marketId: string): Promise<MarketVolume> {
+  const response = await fetch(`${ORDERBOOK_URL}/markets/${marketId}/volume`);
+
+  if (!response.ok) {
+    // Return zeros if endpoint fails
+    return {
+      totalVolume: 0,
+      tradeCount: 0,
+      yesVolume: 0,
+      noVolume: 0,
+    };
+  }
+
+  return response.json();
+}
+
+/**
  * Get all recent trades
  */
 export async function getRecentTrades(limit: number = 50): Promise<Trade[]> {

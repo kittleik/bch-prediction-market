@@ -4,7 +4,7 @@ import { Holder, Trade, OutcomeType, Market } from '../types';
 import { MOCK_HOLDERS, MOCK_TRADES } from '../constants';
 import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock } from 'lucide-react';
 import { useWallet } from '../src/wallet';
-import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade } from '../src/services/orderBookApi';
+import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade, getMarketVolume, MarketVolume } from '../src/services/orderBookApi';
 
 interface MarketTabsProps {
   market: Market;
@@ -32,6 +32,10 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   // Activity/trades state
   const [liveTrades, setLiveTrades] = useState<MarketTrade[]>([]);
   const [isLoadingTrades, setIsLoadingTrades] = useState(false);
+
+  // Volume state
+  const [volumeData, setVolumeData] = useState<MarketVolume | null>(null);
+  const [isLoadingVolume, setIsLoadingVolume] = useState(false);
 
   // Fetch user's active orders for this market
   const fetchMyOrders = useCallback(async () => {
@@ -106,6 +110,27 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     }
   }, [liveMarketId]);
 
+  // Fetch volume data for Volume tab
+  const fetchVolumeData = useCallback(async () => {
+    if (!liveMarketId) {
+      setVolumeData(null);
+      return;
+    }
+
+    setIsLoadingVolume(true);
+    try {
+      console.log('[MarketTabs] Fetching volume for market:', liveMarketId);
+      const volume = await getMarketVolume(liveMarketId);
+      console.log('[MarketTabs] Volume fetched:', volume);
+      setVolumeData(volume);
+    } catch (err) {
+      console.error('[MarketTabs] Failed to fetch volume:', err);
+      setVolumeData(null);
+    } finally {
+      setIsLoadingVolume(false);
+    }
+  }, [liveMarketId]);
+
   // Fetch orders when tab is active or market/filter changes
   useEffect(() => {
     if (activeTab === 'myorders' && isConnected) {
@@ -132,6 +157,16 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
       return () => clearInterval(interval);
     }
   }, [activeTab, liveMarketId, fetchTrades]);
+
+  // Fetch volume when Volume tab is active
+  useEffect(() => {
+    if (activeTab === 'volume' && liveMarketId) {
+      fetchVolumeData();
+      // Refresh every 30 seconds while tab is active
+      const interval = setInterval(fetchVolumeData, 30000);
+      return () => clearInterval(interval);
+    }
+  }, [activeTab, liveMarketId, fetchVolumeData]);
 
   // Format helpers
   const formatTokenAmount = (amount: string): string => {
@@ -306,109 +341,182 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         {/* VOLUME */}
         {activeTab === 'volume' && (
           <div className="p-6">
-            {/* Total Volume */}
-            <div className="mb-6">
-              <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
-                Total Volume
+            {/* Loading state */}
+            {liveMarketId && isLoadingVolume && !volumeData && (
+              <div className="p-8 text-center">
+                <Loader2 size={24} className="mx-auto text-slate-500 animate-spin mb-2" />
+                <p className="text-sm text-slate-500">Loading volume data...</p>
               </div>
-              <div className="text-3xl font-bold text-white">
-                {allMarkets.reduce((sum, m) => sum + m.volume, 0).toLocaleString()} <span className="text-lg text-slate-400">MUSD</span>
-              </div>
-            </div>
+            )}
 
-            {/* Volume by Outcome */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* YES Volume */}
-              <div className="bg-emerald-900/10 border border-emerald-800/30 rounded-xl p-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <div className="w-3 h-3 rounded-full bg-market-yes"></div>
-                  <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">YES Volume</span>
+            {/* Live volume data */}
+            {liveMarketId && volumeData && (
+              <>
+                {/* Total Volume */}
+                <div className="mb-6">
+                  <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                    Total Volume
+                  </div>
+                  <div className="text-3xl font-bold text-white">
+                    ${volumeData.totalVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span className="text-lg text-slate-400">MUSD</span>
+                  </div>
+                  <div className="text-sm text-slate-500 mt-1">
+                    {volumeData.tradeCount} trades since market creation
+                  </div>
                 </div>
-                <div className="text-2xl font-bold text-market-yes mb-2">
-                  {Math.round(allMarkets.reduce((sum, m) => sum + m.volume * m.probYes, 0)).toLocaleString()} <span className="text-sm text-slate-400">MUSD</span>
-                </div>
-                <div className="text-xs text-slate-500">
-                  {((allMarkets.reduce((sum, m) => sum + m.volume * m.probYes, 0) / allMarkets.reduce((sum, m) => sum + m.volume, 0)) * 100).toFixed(1)}% of total volume
-                </div>
-              </div>
 
-              {/* NO Volume */}
-              <div className="bg-rose-900/10 border border-rose-800/30 rounded-xl p-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <div className="w-3 h-3 rounded-full bg-market-no"></div>
-                  <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">NO Volume</span>
-                </div>
-                <div className="text-2xl font-bold text-market-no mb-2">
-                  {Math.round(allMarkets.reduce((sum, m) => sum + m.volume * m.probNo, 0)).toLocaleString()} <span className="text-sm text-slate-400">MUSD</span>
-                </div>
-                <div className="text-xs text-slate-500">
-                  {((allMarkets.reduce((sum, m) => sum + m.volume * m.probNo, 0) / allMarkets.reduce((sum, m) => sum + m.volume, 0)) * 100).toFixed(1)}% of total volume
-                </div>
-              </div>
-            </div>
+                {/* Volume by YES/NO */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* YES Volume */}
+                  <div className="bg-emerald-900/10 border border-emerald-800/30 rounded-xl p-4">
+                    <div className="flex items-center gap-2 mb-3">
+                      <div className="w-3 h-3 rounded-full bg-market-yes"></div>
+                      <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">YES Volume</span>
+                    </div>
+                    <div className="text-2xl font-bold text-market-yes mb-2">
+                      ${volumeData.yesVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span className="text-sm text-slate-400">MUSD</span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {volumeData.totalVolume > 0 ? ((volumeData.yesVolume / volumeData.totalVolume) * 100).toFixed(1) : '0.0'}% of total volume
+                    </div>
+                  </div>
 
-            {/* Volume by Market (for multi-outcome markets) */}
-            {!isSingleMarket && (
-              <div className="mt-6">
-                <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
-                  Volume by Outcome
+                  {/* NO Volume */}
+                  <div className="bg-rose-900/10 border border-rose-800/30 rounded-xl p-4">
+                    <div className="flex items-center gap-2 mb-3">
+                      <div className="w-3 h-3 rounded-full bg-market-no"></div>
+                      <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">NO Volume</span>
+                    </div>
+                    <div className="text-2xl font-bold text-market-no mb-2">
+                      ${volumeData.noVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span className="text-sm text-slate-400">MUSD</span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {volumeData.totalVolume > 0 ? ((volumeData.noVolume / volumeData.totalVolume) * 100).toFixed(1) : '0.0'}% of total volume
+                    </div>
+                  </div>
                 </div>
-                <div className="space-y-4">
-                  {allMarkets.map((m) => {
-                    const totalVol = allMarkets.reduce((sum, mk) => sum + mk.volume, 0);
-                    const pct = (m.volume / totalVol) * 100;
-                    const yesVol = Math.round(m.volume * m.probYes);
-                    const noVol = Math.round(m.volume * m.probNo);
-                    return (
-                      <div key={m.id} className="bg-slate-800/30 rounded-lg p-4">
-                        {/* Header with outcome name and total */}
-                        <div className="flex justify-between items-center mb-3">
-                          <div className="flex items-center gap-2">
-                            <div 
-                              className="w-3 h-3 rounded-full"
-                              style={{ backgroundColor: m.color || '#10B981' }}
-                            ></div>
-                            <span className="text-sm font-semibold text-slate-200">
-                              {m.outcomeLabel || m.question}
-                            </span>
+
+                {/* Empty state when no volume yet */}
+                {volumeData.tradeCount === 0 && (
+                  <div className="mt-6 p-6 bg-slate-800/30 rounded-xl text-center">
+                    <BarChart3 size={32} className="mx-auto text-slate-600 mb-3" />
+                    <p className="text-sm text-slate-400 mb-1">No trades yet</p>
+                    <p className="text-xs text-slate-500">
+                      Be the first to trade on this market!
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Mock volume data (fallback when no liveMarketId) */}
+            {!liveMarketId && (
+              <>
+                {/* Total Volume */}
+                <div className="mb-6">
+                  <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                    Total Volume
+                  </div>
+                  <div className="text-3xl font-bold text-white">
+                    {allMarkets.reduce((sum, m) => sum + m.volume, 0).toLocaleString()} <span className="text-lg text-slate-400">MUSD</span>
+                  </div>
+                </div>
+
+                {/* Volume by Outcome */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* YES Volume */}
+                  <div className="bg-emerald-900/10 border border-emerald-800/30 rounded-xl p-4">
+                    <div className="flex items-center gap-2 mb-3">
+                      <div className="w-3 h-3 rounded-full bg-market-yes"></div>
+                      <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">YES Volume</span>
+                    </div>
+                    <div className="text-2xl font-bold text-market-yes mb-2">
+                      {Math.round(allMarkets.reduce((sum, m) => sum + m.volume * m.probYes, 0)).toLocaleString()} <span className="text-sm text-slate-400">MUSD</span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {((allMarkets.reduce((sum, m) => sum + m.volume * m.probYes, 0) / allMarkets.reduce((sum, m) => sum + m.volume, 0)) * 100).toFixed(1)}% of total volume
+                    </div>
+                  </div>
+
+                  {/* NO Volume */}
+                  <div className="bg-rose-900/10 border border-rose-800/30 rounded-xl p-4">
+                    <div className="flex items-center gap-2 mb-3">
+                      <div className="w-3 h-3 rounded-full bg-market-no"></div>
+                      <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">NO Volume</span>
+                    </div>
+                    <div className="text-2xl font-bold text-market-no mb-2">
+                      {Math.round(allMarkets.reduce((sum, m) => sum + m.volume * m.probNo, 0)).toLocaleString()} <span className="text-sm text-slate-400">MUSD</span>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {((allMarkets.reduce((sum, m) => sum + m.volume * m.probNo, 0) / allMarkets.reduce((sum, m) => sum + m.volume, 0)) * 100).toFixed(1)}% of total volume
+                    </div>
+                  </div>
+                </div>
+
+                {/* Volume by Market (for multi-outcome markets) */}
+                {!isSingleMarket && (
+                  <div className="mt-6">
+                    <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
+                      Volume by Outcome
+                    </div>
+                    <div className="space-y-4">
+                      {allMarkets.map((m) => {
+                        const totalVol = allMarkets.reduce((sum, mk) => sum + mk.volume, 0);
+                        const pct = (m.volume / totalVol) * 100;
+                        const yesVol = Math.round(m.volume * m.probYes);
+                        const noVol = Math.round(m.volume * m.probNo);
+                        return (
+                          <div key={m.id} className="bg-slate-800/30 rounded-lg p-4">
+                            {/* Header with outcome name and total */}
+                            <div className="flex justify-between items-center mb-3">
+                              <div className="flex items-center gap-2">
+                                <div
+                                  className="w-3 h-3 rounded-full"
+                                  style={{ backgroundColor: m.color || '#10B981' }}
+                                ></div>
+                                <span className="text-sm font-semibold text-slate-200">
+                                  {m.outcomeLabel || m.question}
+                                </span>
+                              </div>
+                              <span className="text-sm font-mono text-white">
+                                {m.volume.toLocaleString()} MUSD
+                              </span>
+                            </div>
+
+                            {/* YES/NO Volume breakdown */}
+                            <div className="grid grid-cols-2 gap-3 mb-3">
+                              <div className="bg-emerald-900/20 rounded-lg px-3 py-2">
+                                <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">YES</div>
+                                <div className="text-sm font-bold text-market-yes">{yesVol.toLocaleString()}</div>
+                                <div className="text-[10px] text-slate-500">{(m.probYes * 100).toFixed(0)}%</div>
+                              </div>
+                              <div className="bg-rose-900/20 rounded-lg px-3 py-2">
+                                <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">NO</div>
+                                <div className="text-sm font-bold text-market-no">{noVol.toLocaleString()}</div>
+                                <div className="text-[10px] text-slate-500">{(m.probNo * 100).toFixed(0)}%</div>
+                              </div>
+                            </div>
+
+                            {/* Progress bar */}
+                            <div className="w-full bg-slate-700 rounded-full h-1.5">
+                              <div
+                                className="h-1.5 rounded-full transition-all"
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: m.color || '#10B981'
+                                }}
+                              ></div>
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-1">
+                              {pct.toFixed(1)}% of total volume
+                            </div>
                           </div>
-                          <span className="text-sm font-mono text-white">
-                            {m.volume.toLocaleString()} MUSD
-                          </span>
-                        </div>
-                        
-                        {/* YES/NO Volume breakdown */}
-                        <div className="grid grid-cols-2 gap-3 mb-3">
-                          <div className="bg-emerald-900/20 rounded-lg px-3 py-2">
-                            <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">YES</div>
-                            <div className="text-sm font-bold text-market-yes">{yesVol.toLocaleString()}</div>
-                            <div className="text-[10px] text-slate-500">{(m.probYes * 100).toFixed(0)}%</div>
-                          </div>
-                          <div className="bg-rose-900/20 rounded-lg px-3 py-2">
-                            <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">NO</div>
-                            <div className="text-sm font-bold text-market-no">{noVol.toLocaleString()}</div>
-                            <div className="text-[10px] text-slate-500">{(m.probNo * 100).toFixed(0)}%</div>
-                          </div>
-                        </div>
-
-                        {/* Progress bar */}
-                        <div className="w-full bg-slate-700 rounded-full h-1.5">
-                          <div 
-                            className="h-1.5 rounded-full transition-all"
-                            style={{ 
-                              width: `${pct}%`,
-                              backgroundColor: m.color || '#10B981'
-                            }}
-                          ></div>
-                        </div>
-                        <div className="text-[10px] text-slate-500 mt-1">
-                          {pct.toFixed(1)}% of total volume
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

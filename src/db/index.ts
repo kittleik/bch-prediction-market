@@ -455,14 +455,64 @@ export async function recordTrade(
 
 export async function getRecentTrades(marketId: string, limit: number = 50): Promise<Trade[]> {
   await ensureDb();
-  
+
   const docs = await tradesCollection
     .find({ marketId })
     .sort({ createdAt: -1 })
     .limit(limit)
     .toArray() as (TradeDoc & { _id: ObjectId })[];
-  
+
   return docs.map(docToTrade);
+}
+
+/**
+ * Get total volume for a market since creation
+ * Aggregates all trades by side (YES/NO) and calculates total MUSD volume
+ */
+export interface MarketVolume {
+  totalVolume: number;    // Total MUSD traded (price * amount summed)
+  tradeCount: number;     // Total number of trades
+  yesVolume: number;      // Volume for YES side
+  noVolume: number;       // Volume for NO side
+}
+
+export async function getMarketVolume(marketId: string): Promise<MarketVolume> {
+  await ensureDb();
+
+  // Aggregate trades by side, summing price * amount for volume
+  const pipeline = [
+    { $match: { marketId } },
+    {
+      $group: {
+        _id: '$side',
+        volume: { $sum: { $multiply: ['$price', '$amount'] } },
+        count: { $sum: 1 },
+      },
+    },
+  ];
+
+  const results = await tradesCollection.aggregate(pipeline).toArray();
+
+  let yesVolume = 0;
+  let noVolume = 0;
+  let tradeCount = 0;
+
+  for (const r of results) {
+    if (r._id === 'yes') {
+      yesVolume = r.volume;
+      tradeCount += r.count;
+    } else if (r._id === 'no') {
+      noVolume = r.volume;
+      tradeCount += r.count;
+    }
+  }
+
+  return {
+    totalVolume: yesVolume + noVolume,
+    tradeCount,
+    yesVolume,
+    noVolume,
+  };
 }
 
 // =============================================================================

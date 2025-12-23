@@ -502,6 +502,26 @@ app.get('/markets/:id/price', async (c) => {
 });
 
 /**
+ * GET /markets/:id/volume - Get total volume for a market since creation
+ */
+app.get('/markets/:id/volume', async (c) => {
+  const marketId = c.req.param('id');
+
+  try {
+    const volume = await db.getMarketVolume(marketId);
+    return c.json(volume);
+  } catch (err) {
+    console.error(`[Volume] Error fetching volume for ${marketId}:`, err);
+    return c.json({
+      totalVolume: 0,
+      tradeCount: 0,
+      yesVolume: 0,
+      noVolume: 0,
+    });
+  }
+});
+
+/**
  * GET /markets/:id/trades - Get recent trades for a market
  */
 app.get('/markets/:id/trades', async (c) => {
