@@ -2,9 +2,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Holder, Trade, OutcomeType, Market } from '../types';
 import { MOCK_HOLDERS, MOCK_TRADES } from '../constants';
-import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2 } from 'lucide-react';
+import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock } from 'lucide-react';
 import { useWallet } from '../src/wallet';
-import { getFillableOrders, FillableOrder } from '../src/services/orderBookApi';
+import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade } from '../src/services/orderBookApi';
 
 interface MarketTabsProps {
   market: Market;
@@ -25,9 +25,15 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   // Wallet and orders state
   const { isConnected, address, tokenAddress } = useWallet();
   const [myOrders, setMyOrders] = useState<FillableOrder[]>([]);
+  const [historicalOrders, setHistoricalOrders] = useState<HistoricalOrder[]>([]);
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [ordersFilter, setOrdersFilter] = useState<'active' | 'history'>('active');
 
-  // Fetch user's orders for this market
+  // Activity/trades state
+  const [liveTrades, setLiveTrades] = useState<MarketTrade[]>([]);
+  const [isLoadingTrades, setIsLoadingTrades] = useState(false);
+
+  // Fetch user's active orders for this market
   const fetchMyOrders = useCallback(async () => {
     console.log('[MarketTabs] fetchMyOrders called:', { liveMarketId, address, tokenAddress });
 
@@ -41,18 +47,13 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     try {
       console.log('[MarketTabs] Fetching fillable orders for market:', liveMarketId);
       const response = await getFillableOrders(liveMarketId);
-      console.log('[MarketTabs] API response:', response);
       console.log('[MarketTabs] Total fillable orders:', response.fillableOrders.length);
 
       // Filter to only user's orders
       const userOrders = response.fillableOrders.filter(
         o => o.maker === address || o.maker === tokenAddress
       );
-      console.log('[MarketTabs] User orders after filtering:', userOrders.length);
-      console.log('[MarketTabs] User addresses:', { address, tokenAddress });
-      if (response.fillableOrders.length > 0) {
-        console.log('[MarketTabs] Sample order makers:', response.fillableOrders.slice(0, 3).map(o => o.maker));
-      }
+      console.log('[MarketTabs] User active orders:', userOrders.length);
 
       setMyOrders(userOrders);
     } catch (err) {
@@ -63,15 +64,74 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     }
   }, [liveMarketId, address, tokenAddress]);
 
-  // Fetch orders when tab is active or market changes
+  // Fetch user's historical orders for this market
+  const fetchHistoricalOrders = useCallback(async () => {
+    if (!liveMarketId || !address) {
+      setHistoricalOrders([]);
+      return;
+    }
+
+    setIsLoadingOrders(true);
+    try {
+      console.log('[MarketTabs] Fetching historical orders for market:', liveMarketId);
+      const orders = await getOrderHistory(address, { marketId: liveMarketId });
+      console.log('[MarketTabs] Historical orders:', orders.length);
+      setHistoricalOrders(orders);
+    } catch (err) {
+      console.error('[MarketTabs] Failed to fetch historical orders:', err);
+      setHistoricalOrders([]);
+    } finally {
+      setIsLoadingOrders(false);
+    }
+  }, [liveMarketId, address]);
+
+  // Fetch market trades for Activity tab
+  const fetchTrades = useCallback(async () => {
+    if (!liveMarketId) {
+      setLiveTrades([]);
+      return;
+    }
+
+    setIsLoadingTrades(true);
+    try {
+      console.log('[MarketTabs] Fetching trades for market:', liveMarketId);
+      const trades = await getMarketTrades(liveMarketId, 50);
+      console.log('[MarketTabs] Trades fetched:', trades.length);
+      setLiveTrades(trades);
+    } catch (err) {
+      console.error('[MarketTabs] Failed to fetch trades:', err);
+      setLiveTrades([]);
+    } finally {
+      setIsLoadingTrades(false);
+    }
+  }, [liveMarketId]);
+
+  // Fetch orders when tab is active or market/filter changes
   useEffect(() => {
     if (activeTab === 'myorders' && isConnected) {
-      fetchMyOrders();
-      // Refresh every 10 seconds while tab is active
-      const interval = setInterval(fetchMyOrders, 10000);
+      if (ordersFilter === 'active') {
+        fetchMyOrders();
+        // Refresh every 10 seconds while tab is active
+        const interval = setInterval(fetchMyOrders, 10000);
+        return () => clearInterval(interval);
+      } else {
+        fetchHistoricalOrders();
+        // Refresh every 30 seconds for history (less frequent)
+        const interval = setInterval(fetchHistoricalOrders, 30000);
+        return () => clearInterval(interval);
+      }
+    }
+  }, [activeTab, isConnected, ordersFilter, fetchMyOrders, fetchHistoricalOrders]);
+
+  // Fetch trades when Activity tab is active
+  useEffect(() => {
+    if (activeTab === 'activity' && liveMarketId) {
+      fetchTrades();
+      // Refresh every 15 seconds while tab is active
+      const interval = setInterval(fetchTrades, 15000);
       return () => clearInterval(interval);
     }
-  }, [activeTab, isConnected, fetchMyOrders]);
+  }, [activeTab, liveMarketId, fetchTrades]);
 
   // Format helpers
   const formatTokenAmount = (amount: string): string => {
@@ -87,6 +147,28 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   const formatMusd = (amount: string): string => {
     const value = Number(BigInt(amount)) / Number(MUSD_SCALE);
     return `${value.toFixed(2)} MUSD`;
+  };
+
+  // Format timestamp to "time ago" string
+  const formatTimeAgo = (timestamp: number): string => {
+    const now = Date.now();
+    const diff = now - timestamp;
+    const seconds = Math.floor(diff / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const days = Math.floor(hours / 24);
+
+    if (days > 0) return `${days}d`;
+    if (hours > 0) return `${hours}h`;
+    if (minutes > 0) return `${minutes}m`;
+    return 'now';
+  };
+
+  // Format address to shortened form
+  const formatAddress = (addr: string): string => {
+    if (!addr) return 'Unknown';
+    if (addr.length <= 12) return addr;
+    return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
   };
 
   // Combine markets to get all possible outcomes in the group
@@ -398,27 +480,98 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         {/* ACTIVITY / RECENT TRADES */}
         {activeTab === 'activity' && (
           <div>
-            {!isSingleMarket && <FilterBar />}
+            {!isSingleMarket && !liveMarketId && <FilterBar />}
             <div className="divide-y divide-slate-700/50">
                {/* Grid columns: 7 for multi-market, 6 for single-market (no Bet column) */}
-               <div className={`grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 ${isSingleMarket ? 'grid-cols-6' : 'grid-cols-7'}`}>
+               <div className={`grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 ${isSingleMarket || liveMarketId ? 'grid-cols-6' : 'grid-cols-7'}`}>
                  <span className="col-span-1">User</span>
-                 {!isSingleMarket && <span className="col-span-1">Bet</span>}
+                 {!isSingleMarket && !liveMarketId && <span className="col-span-1">Bet</span>}
                  <span className="col-span-1">Side</span>
                  <span className="col-span-1 text-right">Shares</span>
                  <span className="col-span-1 text-right">Price</span>
                  <span className="col-span-1 text-right">Total</span>
                  <span className="col-span-1 text-right">Time</span>
                </div>
-               
-               {filteredTrades.map((trade) => (
+
+               {/* Loading state */}
+               {isLoadingTrades && liveTrades.length === 0 && (
+                 <div className="p-8 text-center">
+                   <Loader2 size={24} className="mx-auto text-slate-500 animate-spin mb-2" />
+                   <p className="text-sm text-slate-500">Loading activity...</p>
+                 </div>
+               )}
+
+               {/* Live trades from database */}
+               {liveMarketId && liveTrades.map((trade) => {
+                 const tokenType = trade.side.toUpperCase();
+                 const isYes = tokenType === 'YES';
+                 // API returns human-readable values (price: 0.55, amount: 10)
+                 const priceInDollars = trade.price;
+                 const tokenAmount = trade.amount;
+                 const totalValue = priceInDollars * tokenAmount;
+
+                 return (
+                   <div key={trade.id} className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-6">
+                     {/* User (Taker address) */}
+                     <div className="flex items-center gap-2 col-span-1">
+                       <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-slate-500 to-slate-600"></div>
+                       <span className="text-sm text-slate-200 truncate" title={trade.taker || trade.maker}>
+                         {formatAddress(trade.taker || trade.maker)}
+                       </span>
+                     </div>
+
+                     {/* Side (Token Type) */}
+                     <div className="col-span-1">
+                       <span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded font-bold shadow-sm ${
+                         isYes
+                           ? 'bg-market-yes text-white'
+                           : 'bg-market-no text-white'
+                       }`}>
+                         {tokenType}
+                       </span>
+                     </div>
+
+                     {/* Amount (Shares) */}
+                     <div className="col-span-1 text-right font-mono text-sm text-slate-300">
+                       {tokenAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                     </div>
+
+                     {/* Price */}
+                     <div className="col-span-1 text-right font-mono text-sm text-slate-200">
+                        ${priceInDollars.toFixed(2)}
+                     </div>
+
+                     {/* Total Value */}
+                     <div className="col-span-1 text-right font-mono text-sm text-white">
+                        ${totalValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                     </div>
+
+                     {/* Time */}
+                     <div className="col-span-1 text-right text-xs text-slate-500 flex items-center justify-end gap-1">
+                        {formatTimeAgo(trade.createdAt)}
+                        {trade.txHash && (
+                          <button
+                            onClick={() => window.open(`https://chipnet.imaginary.cash/tx/${trade.txHash}`, '_blank')}
+                            className="p-1 text-slate-500 hover:text-bch-green transition-colors"
+                            title="View on explorer"
+                          >
+                            <ExternalLink size={12} />
+                          </button>
+                        )}
+                     </div>
+                   </div>
+                 );
+               })}
+
+               {/* Mock trades fallback (when no liveMarketId) */}
+               {!liveMarketId && filteredTrades.map((trade) => (
                  <div key={trade.id} className={`grid px-4 py-3 items-center hover:bg-slate-800/30 ${isSingleMarket ? 'grid-cols-6' : 'grid-cols-7'}`}>
                    {/* User */}
                    <div className="flex items-center gap-2 col-span-1">
                      <div className="w-6 h-6 rounded-full bg-slate-700"></div>
                      <span className="text-sm text-slate-200 truncate">{trade.user}</span>
                    </div>
-                   
+
                    {/* Bet (Market Label) - Only show for multi-market */}
                    {!isSingleMarket && (
                      <div className="col-span-1">
@@ -427,12 +580,12 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                         </span>
                      </div>
                    )}
-                   
+
                    {/* Side */}
                    <div className="col-span-1">
                      <span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded font-bold shadow-sm ${
-                       trade.outcome === OutcomeType.YES 
-                         ? 'bg-market-yes text-white' 
+                       trade.outcome === OutcomeType.YES
+                         ? 'bg-market-yes text-white'
                          : 'bg-market-no text-white'
                      }`}>
                        {trade.type} {trade.outcome}
@@ -460,8 +613,20 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                    </div>
                  </div>
                ))}
-               
-               {filteredTrades.length === 0 && (
+
+               {/* Empty state for live markets */}
+               {liveMarketId && !isLoadingTrades && liveTrades.length === 0 && (
+                 <div className="p-8 text-center text-slate-500">
+                   <Activity size={32} className="mx-auto text-slate-600 mb-3" />
+                   <p className="text-sm text-slate-400 mb-1">No trades yet</p>
+                   <p className="text-xs text-slate-500">
+                     Be the first to trade on this market!
+                   </p>
+                 </div>
+               )}
+
+               {/* Empty state for mock markets */}
+               {!liveMarketId && filteredTrades.length === 0 && (
                  <div className="p-8 text-center text-slate-500">
                    No activity found for this filter.
                  </div>
@@ -473,16 +638,62 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         {/* MY ORDERS */}
         {activeTab === 'myorders' && (
           <div>
+            {/* Sub-filter: Active / History */}
+            <div className="flex items-center gap-2 p-3 bg-slate-800/20 border-b border-slate-700/50">
+              <button
+                onClick={() => setOrdersFilter('active')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full transition-colors ${
+                  ordersFilter === 'active'
+                    ? 'bg-bch-green text-white'
+                    : 'bg-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Clock size={12} /> Active
+                {myOrders.length > 0 && ordersFilter !== 'active' && (
+                  <span className="bg-slate-600 text-white text-[10px] px-1.5 py-0.5 rounded-full ml-1">
+                    {myOrders.length}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => setOrdersFilter('history')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full transition-colors ${
+                  ordersFilter === 'history'
+                    ? 'bg-bch-green text-white'
+                    : 'bg-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <History size={12} /> History
+                {historicalOrders.length > 0 && ordersFilter !== 'history' && (
+                  <span className="bg-slate-600 text-white text-[10px] px-1.5 py-0.5 rounded-full ml-1">
+                    {historicalOrders.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
             <div className="divide-y divide-slate-700/50">
-              {/* Header */}
-              <div className="grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 grid-cols-6">
-                <span className="col-span-1">Type</span>
-                <span className="col-span-1">Side</span>
-                <span className="col-span-1 text-right">Amount</span>
-                <span className="col-span-1 text-right">Price</span>
-                <span className="col-span-1 text-right">Locked</span>
-                <span className="col-span-1 text-right">Action</span>
-              </div>
+              {/* Header - different columns for active vs history */}
+              {ordersFilter === 'active' ? (
+                <div className="grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 grid-cols-6">
+                  <span className="col-span-1">Type</span>
+                  <span className="col-span-1">Side</span>
+                  <span className="col-span-1 text-right">Amount</span>
+                  <span className="col-span-1 text-right">Price</span>
+                  <span className="col-span-1 text-right">Locked</span>
+                  <span className="col-span-1 text-right">Action</span>
+                </div>
+              ) : (
+                <div className="grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 grid-cols-7">
+                  <span className="col-span-1">Status</span>
+                  <span className="col-span-1">Type</span>
+                  <span className="col-span-1">Side</span>
+                  <span className="col-span-1 text-right">Filled</span>
+                  <span className="col-span-1 text-right">Price</span>
+                  <span className="col-span-1 text-right">Date</span>
+                  <span className="col-span-1 text-right">Tx</span>
+                </div>
+              )}
 
               {/* Loading state */}
               {isLoadingOrders && (
@@ -492,12 +703,10 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                 </div>
               )}
 
-              {/* Orders list */}
-              {!isLoadingOrders && myOrders.length > 0 && myOrders.map((order) => {
-                // Calculate locked amount based on order type
+              {/* Active Orders list */}
+              {!isLoadingOrders && ordersFilter === 'active' && myOrders.length > 0 && myOrders.map((order) => {
                 const isBuyOrder = order.covenantType === 'buy';
                 const lockedAmount = order.remainingAmount;
-                // For buy orders, calculate MUSD locked: (amount * price) / 10,000,000
                 const musdLocked = isBuyOrder
                   ? (BigInt(order.remainingAmount) * BigInt(order.price)) / 10000000n
                   : 0n;
@@ -507,7 +716,6 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                     key={order.orderId}
                     className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-6"
                   >
-                    {/* Type */}
                     <div className="col-span-1">
                       <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
                         isBuyOrder
@@ -517,8 +725,6 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                         {isBuyOrder ? 'BUY' : 'SELL'}
                       </span>
                     </div>
-
-                    {/* Side (YES/NO) */}
                     <div className="col-span-1">
                       <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
                         order.tokenType === 'YES'
@@ -528,26 +734,18 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                         {order.tokenType}
                       </span>
                     </div>
-
-                    {/* Amount */}
                     <div className="col-span-1 text-right font-mono text-sm text-slate-300">
                       {formatTokenAmount(order.remainingAmount)}
                     </div>
-
-                    {/* Price */}
                     <div className="col-span-1 text-right font-mono text-sm text-slate-200">
                       {formatPrice(order.price)}
                     </div>
-
-                    {/* Locked */}
                     <div className="col-span-1 text-right font-mono text-sm text-white">
                       {isBuyOrder
                         ? formatMusd(musdLocked.toString())
                         : `${formatTokenAmount(lockedAmount)} tokens`
                       }
                     </div>
-
-                    {/* Action */}
                     <div className="col-span-1 text-right flex items-center justify-end gap-2">
                       <button
                         onClick={() => {
@@ -571,8 +769,86 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                 );
               })}
 
-              {/* Empty state */}
-              {!isLoadingOrders && myOrders.length === 0 && (
+              {/* Historical Orders list */}
+              {!isLoadingOrders && ordersFilter === 'history' && historicalOrders.length > 0 && historicalOrders.map((order) => {
+                const isBuyOrder = order.side === 'buy';
+                const filledAmount = order.filledAmount;
+                const orderDate = new Date(order.createdAt);
+
+                // Status icon and color
+                const statusConfig = {
+                  filled: { icon: CheckCircle2, color: 'text-emerald-400', bg: 'bg-emerald-900/30', label: 'Filled' },
+                  partial: { icon: Clock, color: 'text-amber-400', bg: 'bg-amber-900/30', label: 'Partial' },
+                  cancelled: { icon: XCircle, color: 'text-rose-400', bg: 'bg-rose-900/30', label: 'Cancelled' },
+                };
+                const status = statusConfig[order.status] || statusConfig.cancelled;
+                const StatusIcon = status.icon;
+
+                return (
+                  <div
+                    key={order.id}
+                    className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-7"
+                  >
+                    {/* Status */}
+                    <div className="col-span-1">
+                      <span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded font-medium ${status.bg} ${status.color}`}>
+                        <StatusIcon size={12} />
+                        {status.label}
+                      </span>
+                    </div>
+                    {/* Type */}
+                    <div className="col-span-1">
+                      <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
+                        isBuyOrder
+                          ? 'bg-emerald-900/30 text-emerald-400'
+                          : 'bg-rose-900/30 text-rose-400'
+                      }`}>
+                        {isBuyOrder ? 'BUY' : 'SELL'}
+                      </span>
+                    </div>
+                    {/* Side */}
+                    <div className="col-span-1">
+                      <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
+                        order.tokenType.toUpperCase() === 'YES'
+                          ? 'bg-market-yes text-white'
+                          : 'bg-market-no text-white'
+                      }`}>
+                        {order.tokenType.toUpperCase()}
+                      </span>
+                    </div>
+                    {/* Filled Amount */}
+                    <div className="col-span-1 text-right font-mono text-sm text-slate-300">
+                      {formatTokenAmount(filledAmount)}/{formatTokenAmount(order.amount)}
+                    </div>
+                    {/* Price */}
+                    <div className="col-span-1 text-right font-mono text-sm text-slate-200">
+                      {formatPrice(order.price)}
+                    </div>
+                    {/* Date */}
+                    <div className="col-span-1 text-right text-xs text-slate-400">
+                      {orderDate.toLocaleDateString()}
+                    </div>
+                    {/* Explorer link */}
+                    <div className="col-span-1 text-right">
+                      {order.lockTxid && (
+                        <button
+                          onClick={() => {
+                            const explorerUrl = `https://chipnet.imaginary.cash/tx/${order.lockTxid}`;
+                            window.open(explorerUrl, '_blank');
+                          }}
+                          className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
+                          title="View on explorer"
+                        >
+                          <ExternalLink size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Empty state for active orders */}
+              {!isLoadingOrders && ordersFilter === 'active' && myOrders.length === 0 && (
                 <div className="p-8 text-center">
                   <ClipboardList size={32} className="mx-auto text-slate-600 mb-3" />
                   <p className="text-sm text-slate-400 mb-1">No active orders</p>
@@ -581,6 +857,17 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                       ? 'Place a limit order to see it here'
                       : 'This market is not yet active on the orderbook'
                     }
+                  </p>
+                </div>
+              )}
+
+              {/* Empty state for historical orders */}
+              {!isLoadingOrders && ordersFilter === 'history' && historicalOrders.length === 0 && (
+                <div className="p-8 text-center">
+                  <History size={32} className="mx-auto text-slate-600 mb-3" />
+                  <p className="text-sm text-slate-400 mb-1">No order history</p>
+                  <p className="text-xs text-slate-500">
+                    Filled and cancelled orders will appear here
                   </p>
                 </div>
               )}

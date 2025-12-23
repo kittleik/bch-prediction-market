@@ -122,6 +122,16 @@ function toTokenAddress(address: string): string {
   return result.address;
 }
 
+/**
+ * Reverse a hex string (convert between big-endian and little-endian)
+ * Used to convert token category txid (BE) to contract format (LE)
+ */
+function reverseHex(hex: string): string {
+  const bytes = hex.match(/.{2}/g);
+  if (!bytes) return hex;
+  return bytes.reverse().join('');
+}
+
 // Order book server URL
 const ORDERBOOK_URL = 'http://localhost:3003';
 
@@ -1351,8 +1361,10 @@ app.post('/markets/:id/distribute', async (c) => {
       console.log(`[Coordinator] Filling YES BuyOrder covenant...`);
       
       // Reconstruct the BuyOrder contract
+      // NOTE: Token category must be in little-endian (contract format)
+      // The stored market has it in big-endian (txid format), so we reverse it
       const makerPkhBytes = hexToBin(yesCovenant.makerPkh);
-      const tokenCategoryBytes = hexToBin(storedMarket.yesCategory!);
+      const tokenCategoryBytes = hexToBin(reverseHex(storedMarket.yesCategory!));
       const pricePerToken = BigInt(yesCovenant.price);
       const makerTokenPkhBytes = makerPkhBytes; // Same as maker (tokens go to same address)
       const musdCategoryBytes = getMusdCategoryBytes();
@@ -1655,8 +1667,10 @@ app.post('/markets/:id/distribute', async (c) => {
       console.log(`[Coordinator] Filling NO BuyOrder covenant...`);
       
       // Reconstruct the BuyOrder contract
+      // NOTE: Token category must be in little-endian (contract format)
+      // The stored market has it in big-endian (txid format), so we reverse it
       const noMakerPkhBytes = hexToBin(noCovenant.makerPkh);
-      const noTokenCategoryBytes = hexToBin(storedMarket.noCategory!);
+      const noTokenCategoryBytes = hexToBin(reverseHex(storedMarket.noCategory!));
       const noPricePerToken = BigInt(noCovenant.price);
       const noMakerTokenPkhBytes = noMakerPkhBytes;
       const noMusdCategoryBytes = getMusdCategoryBytes();

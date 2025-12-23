@@ -411,18 +411,84 @@ export async function getMyOrders(
 }
 
 // =============================================================================
+// Order History
+// =============================================================================
+
+export interface HistoricalOrder {
+  id: string;
+  marketId: string;
+  maker: string;
+  side: string;
+  tokenType: string;
+  amount: string;
+  price: string;
+  filledAmount: string;
+  remainingAmount: string;
+  status: 'filled' | 'partial' | 'cancelled';
+  createdAt: string;
+  lockTxid?: string;
+  lockVout?: number;
+  covenantAddress?: string;
+  covenantType?: 'buy' | 'sell';
+}
+
+export interface HistoricalOrdersResponse {
+  orders: HistoricalOrder[];
+}
+
+/**
+ * Get historical (filled/cancelled) orders for a user
+ *
+ * @param maker - The maker address
+ * @param marketId - Optional: filter by market
+ * @param status - Optional: 'filled', 'partial', 'cancelled', or 'all' (default)
+ * @param limit - Optional: max results (default 50)
+ */
+export async function getOrderHistory(
+  maker: string,
+  options?: {
+    marketId?: string;
+    status?: 'filled' | 'partial' | 'cancelled' | 'all';
+    limit?: number;
+  },
+): Promise<HistoricalOrder[]> {
+  const params = new URLSearchParams();
+  params.set('maker', maker);
+
+  if (options?.marketId) {
+    params.set('marketId', options.marketId);
+  }
+  if (options?.status) {
+    params.set('status', options.status);
+  }
+  if (options?.limit) {
+    params.set('limit', options.limit.toString());
+  }
+
+  const response = await fetch(`${ORDERBOOK_URL}/orders/history?${params}`);
+
+  if (!response.ok) {
+    console.error('[orderBookApi] Failed to fetch order history');
+    return [];
+  }
+
+  const data: HistoricalOrdersResponse = await response.json();
+  return data.orders || [];
+}
+
+// =============================================================================
 // Trade History
 // =============================================================================
 
 /**
- * Get recent trades for a market
+ * Get recent trades for a market from MongoDB
  */
 export async function getMarketTrades(
   marketId: string,
   limit: number = 50,
-): Promise<Trade[]> {
+): Promise<MarketTrade[]> {
   const response = await fetch(
-    `${ORDERBOOK_URL}/trades/${marketId}?limit=${limit}`
+    `${ORDERBOOK_URL}/markets/${marketId}/trades?limit=${limit}`
   );
 
   if (!response.ok) {
@@ -431,6 +497,20 @@ export async function getMarketTrades(
 
   const data = await response.json();
   return data.trades || [];
+}
+
+/**
+ * Market trade from MongoDB (different from in-memory Trade)
+ */
+export interface MarketTrade {
+  id: string | number;
+  side: 'yes' | 'no';  // Token type (YES or NO)
+  price: number;
+  amount: number;
+  maker: string;
+  taker: string | null;
+  txHash: string | null;
+  createdAt: number;
 }
 
 /**

@@ -1290,6 +1290,82 @@ async function triggerMarketActivation(
 }
 
 /**
+ * GET /orders/history - Get historical orders for a maker from MongoDB
+ *
+ * NOTE: This route MUST come before /orders/:id to avoid `:id` matching "history"
+ *
+ * Query params:
+ * - maker: (required) The maker address
+ * - marketId: (optional) Filter by market
+ * - status: (optional) Filter by status: 'filled', 'partial', 'cancelled', or 'all' (default: 'all')
+ * - limit: (optional) Max results (default: 50)
+ */
+app.get('/orders/history', async (c) => {
+  const maker = c.req.query('maker');
+  const marketId = c.req.query('marketId');
+  const statusFilter = c.req.query('status') as 'filled' | 'partial' | 'cancelled' | 'all' | undefined;
+  const limit = parseInt(c.req.query('limit') ?? '50');
+
+  if (!maker) {
+    return c.json<ApiError>({
+      code: 'MISSING_PARAM',
+      message: 'Missing required query param: maker',
+    }, 400);
+  }
+
+  try {
+    // Get all historical orders from database
+    // If status is not specified or 'all', get filled, partial, and cancelled
+    let orders: db.Order[] = [];
+
+    if (statusFilter && statusFilter !== 'all') {
+      orders = await db.getOrdersByMaker(maker, statusFilter);
+    } else {
+      // Get all non-open orders (historical)
+      const filled = await db.getOrdersByMaker(maker, 'filled');
+      const partial = await db.getOrdersByMaker(maker, 'partial');
+      const cancelled = await db.getOrdersByMaker(maker, 'cancelled');
+      orders = [...filled, ...partial, ...cancelled];
+    }
+
+    // Filter by market if specified
+    if (marketId) {
+      orders = orders.filter(o => o.market_id === marketId);
+    }
+
+    // Sort by created_at descending and limit
+    orders.sort((a, b) => b.created_at - a.created_at);
+    orders = orders.slice(0, limit);
+
+    return c.json({
+      orders: orders.map(o => ({
+        id: o.id,
+        marketId: o.market_id,
+        maker: o.maker,
+        side: o.side,
+        tokenType: o.token_type,
+        amount: o.amount,
+        price: o.price,
+        filledAmount: o.filled_amount,
+        remainingAmount: (BigInt(o.amount) - BigInt(o.filled_amount)).toString(),
+        status: o.status,
+        createdAt: new Date(o.created_at).toISOString(),
+        lockTxid: o.lock_txid,
+        lockVout: o.lock_vout,
+        covenantAddress: o.covenant_address,
+        covenantType: o.covenant_type,
+      })),
+    });
+  } catch (error: any) {
+    console.error('[OrderBook] Failed to fetch order history:', error);
+    return c.json<ApiError>({
+      code: 'DB_ERROR',
+      message: 'Failed to fetch order history',
+    }, 500);
+  }
+});
+
+/**
  * GET /orders/:id - Get order status
  */
 app.get('/orders/:id', (c) => {
