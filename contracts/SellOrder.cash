@@ -31,7 +31,8 @@ contract SellOrder(
     bytes32 tokenCategory,   // Outcome token category being sold
     int pricePerShare,       // Price per share in PRICE_SCALE (100M = $1.00)
     bytes20 makerMusdPkh,    // Maker's MUSD address (p2pkh hash)
-    bytes32 musdCategory     // MUSD stablecoin token category
+    bytes32 musdCategory,    // MUSD stablecoin token category
+    bytes20 coordinatorPkh   // Coordinator's pubkey hash (for coordinatorCancel)
 ) {
     /**
      * Fill the sell order by providing MUSD
@@ -325,6 +326,52 @@ contract SellOrder(
             "Dust required"
         );
         
+        // Only one output allowed
+        require(tx.outputs.length == 1, "Single output only");
+    }
+
+    /**
+     * Coordinator-initiated cancel to reclaim tokens
+     *
+     * The coordinator can cancel orders on behalf of the maker.
+     * Funds always return to the maker (enforced by contract).
+     * This enables cancellation via server-side signing when
+     * wallet-side covenant signing is not supported.
+     *
+     * Input 0: This covenant (with outcome tokens)
+     * Output 0: Outcome tokens returned to maker
+     *
+     * @param coordinatorPk - Coordinator's public key (must hash to coordinatorPkh)
+     * @param coordinatorSig - Signature from coordinator
+     */
+    function coordinatorCancel(pubkey coordinatorPk, sig coordinatorSig) {
+        // Verify coordinator identity
+        require(hash160(coordinatorPk) == coordinatorPkh, "Not coordinator");
+
+        // Verify coordinator signature
+        require(checkSig(coordinatorSig, coordinatorPk), "Invalid signature");
+
+        // Build maker's P2PKH locking bytecode for token return
+        bytes25 makerTokenLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
+
+        // Output 0: Outcome tokens returned to maker
+        require(
+            tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,
+            "Tokens to maker"
+        );
+        require(
+            tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory,
+            "Return same tokens"
+        );
+        require(
+            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,
+            "Return all tokens"
+        );
+        require(
+            tx.outputs[0].value >= 800,
+            "Dust required"
+        );
+
         // Only one output allowed
         require(tx.outputs.length == 1, "Single output only");
     }

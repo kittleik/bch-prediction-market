@@ -293,12 +293,63 @@ export async function distributeTokens(
     },
     body: JSON.stringify(params),
   });
-  
+
   const data = await response.json();
-  
+
   if (!response.ok) {
     throw new Error(data.message || data.error || 'Failed to distribute tokens');
   }
-  
+
+  return data;
+}
+
+// =============================================================================
+// Covenant Order Cancellation
+// =============================================================================
+
+export interface CancelCovenantOrderRequest {
+  covenantType: 'buy' | 'sell';
+  lockTxid: string;
+  lockVout: number;
+  covenantParams: {
+    makerPkh: string;
+    tokenCategory: string;
+    pricePerToken: string;
+    makerTokenPkh?: string;
+    makerMusdPkh?: string;
+    musdCategory: string;
+    coordinatorPkh: string;
+  };
+}
+
+export interface CancelCovenantOrderResponse {
+  success: boolean;
+  txid: string;
+  message: string;
+}
+
+/**
+ * Cancel a covenant order via the coordinator
+ *
+ * The coordinator signs and broadcasts the cancel transaction.
+ * Funds are always returned to the maker (enforced by contract).
+ */
+export async function cancelCovenantOrder(
+  params: CancelCovenantOrderRequest,
+): Promise<CancelCovenantOrderResponse> {
+  const response = await fetch(`${COORDINATOR_URL}/orders/cancel`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(data.error || 'Failed to cancel order');
+  }
+
   return data;
 }

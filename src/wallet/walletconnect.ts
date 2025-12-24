@@ -54,6 +54,8 @@ export const BCH_EVENTS = [
 export interface WcAddress {
   address: string;
   tokenAddress?: string;
+  /** Public key (set after signing operation that recovers it) */
+  publicKey?: string;
 }
 
 export interface SignedTxObject {

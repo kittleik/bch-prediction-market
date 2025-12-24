@@ -213,7 +213,13 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
           )}
           
           {/* Tabs Section */}
-          <MarketTabs market={market} relatedMarkets={relatedMarkets} liveMarketId={marketId} />
+          <MarketTabs
+            market={market}
+            relatedMarkets={relatedMarkets}
+            liveMarketId={marketId}
+            yesTokenCategory={yesTokenCategory}
+            noTokenCategory={noTokenCategory}
+          />
         </div>
 
         {/* Right Column: Trading & OrderBook (4/12) */}

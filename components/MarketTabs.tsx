@@ -2,8 +2,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Holder, Trade, OutcomeType, Market } from '../types';
 import { MOCK_HOLDERS, MOCK_TRADES } from '../constants';
-import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock } from 'lucide-react';
+import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock, X } from 'lucide-react';
 import { useWallet } from '../src/wallet';
+import { useCovenantLocking } from '../src/wallet/useCovenantLocking';
 import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade, getMarketVolume, MarketVolume, getMarketHolders, MarketHolders } from '../src/services/orderBookApi';
 
 interface MarketTabsProps {
@@ -11,6 +12,10 @@ interface MarketTabsProps {
   relatedMarkets: Market[];
   /** Live market ID from coordinator (for fetching orders) */
   liveMarketId?: string;
+  /** YES token category (for order cancellation) */
+  yesTokenCategory?: string;
+  /** NO token category (for order cancellation) */
+  noTokenCategory?: string;
 }
 
 // Constants for formatting
@@ -18,7 +23,7 @@ const TOKEN_SCALE = 100000n;
 const PRICE_SCALE = 100000000n;
 const MUSD_SCALE = 1000000n;
 
-const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMarketId }) => {
+const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMarketId, yesTokenCategory, noTokenCategory }) => {
   const [activeTab, setActiveTab] = useState<'volume' | 'holders' | 'activity' | 'myorders'>('activity');
   const [filterOutcomeId, setFilterOutcomeId] = useState<string>('all');
 
@@ -40,6 +45,47 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   // Holders state
   const [holdersData, setHoldersData] = useState<MarketHolders | null>(null);
   const [isLoadingHolders, setIsLoadingHolders] = useState(false);
+
+  // Order cancellation state
+  const { cancelOrderFromApi, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [orderToCancel, setOrderToCancel] = useState<FillableOrder | null>(null);
+
+  // Show confirmation dialog
+  const showCancelConfirmation = useCallback((order: FillableOrder) => {
+    setOrderToCancel(order);
+  }, []);
+
+  // Handle order cancellation (after confirmation)
+  const handleCancelOrder = useCallback(async (order: FillableOrder) => {
+    // Close the confirmation dialog
+    setOrderToCancel(null);
+
+    // Determine the token category based on the order's token type
+    const tokenCategory = order.tokenType === 'YES' ? yesTokenCategory : noTokenCategory;
+    if (!tokenCategory) {
+      console.error('[MarketTabs] Cannot cancel order: token category not available');
+      return;
+    }
+
+    setCancellingOrderId(order.orderId);
+    console.log('[MarketTabs] Starting cancel for order:', order.orderId, 'tokenCategory:', tokenCategory);
+    try {
+      const result = await cancelOrderFromApi(order, tokenCategory);
+      if (result.success) {
+        console.log('[MarketTabs] Order cancelled successfully:', result.txid);
+        // Remove the cancelled order from the list
+        setMyOrders(prev => prev.filter(o => o.orderId !== order.orderId));
+      } else {
+        // The actual error is stored in cancelError from the hook
+        console.error('[MarketTabs] Order cancellation failed. Check lockError for details.');
+      }
+    } catch (err) {
+      console.error('[MarketTabs] Cancel error:', err);
+    } finally {
+      setCancellingOrderId(null);
+    }
+  }, [cancelOrderFromApi, yesTokenCategory, noTokenCategory]);
 
   // Fetch user's active orders for this market
   const fetchMyOrders = useCallback(async () => {
@@ -978,11 +1024,26 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                         <ExternalLink size={14} />
                       </button>
                       <button
-                        className="text-xs px-2 py-1 rounded bg-rose-900/30 text-rose-400 hover:bg-rose-900/50 transition-colors"
-                        title="Cancel order (coming soon)"
-                        disabled
+                        onClick={() => showCancelConfirmation(order)}
+                        disabled={cancellingOrderId === order.orderId || !yesTokenCategory || !noTokenCategory}
+                        className={`text-xs px-2 py-1 rounded transition-colors flex items-center gap-1 ${
+                          cancellingOrderId === order.orderId
+                            ? 'bg-slate-700 text-slate-400 cursor-wait'
+                            : 'bg-rose-900/30 text-rose-400 hover:bg-rose-900/50'
+                        }`}
+                        title={!yesTokenCategory || !noTokenCategory ? 'Token categories not loaded' : 'Cancel order and reclaim funds'}
                       >
-                        Cancel
+                        {cancellingOrderId === order.orderId ? (
+                          <>
+                            <Loader2 size={12} className="animate-spin" />
+                            {cancelStep === 'signing' ? 'Processing...' : cancelStep === 'confirming' ? 'Confirming...' : 'Cancelling...'}
+                          </>
+                        ) : (
+                          <>
+                            <X size={12} />
+                            Cancel
+                          </>
+                        )}
                       </button>
                     </div>
                   </div>
@@ -1095,6 +1156,102 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
           </div>
         )}
       </div>
+
+      {/* Cancel Order Confirmation Dialog */}
+      {orderToCancel && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-md w-full shadow-2xl">
+            {/* Header */}
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700">
+              <h3 className="text-lg font-semibold text-white">Cancel Order</h3>
+              <button
+                onClick={() => setOrderToCancel(null)}
+                className="p-1 text-slate-400 hover:text-white transition-colors"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Content */}
+            <div className="px-5 py-4">
+              <p className="text-slate-300 mb-4">
+                Are you sure you want to cancel this order?
+              </p>
+
+              {/* Order summary */}
+              <div className="bg-slate-800/50 rounded-lg p-4 mb-4">
+                <div className="flex items-center gap-3 mb-3">
+                  <span className={`text-xs px-2 py-1 rounded font-bold ${
+                    orderToCancel.covenantType === 'buy'
+                      ? 'bg-emerald-900/30 text-emerald-400'
+                      : 'bg-rose-900/30 text-rose-400'
+                  }`}>
+                    {orderToCancel.covenantType === 'buy' ? 'BUY' : 'SELL'}
+                  </span>
+                  <span className={`text-xs px-2 py-1 rounded font-bold ${
+                    orderToCancel.tokenType === 'YES'
+                      ? 'bg-market-yes text-white'
+                      : 'bg-market-no text-white'
+                  }`}>
+                    {orderToCancel.tokenType}
+                  </span>
+                  <span className="text-sm text-slate-400">
+                    @ {formatPrice(orderToCancel.price)}
+                  </span>
+                </div>
+                <div className="text-sm text-slate-300">
+                  <strong>Amount:</strong> {formatTokenAmount(orderToCancel.remainingAmount)} shares
+                </div>
+                {orderToCancel.covenantType === 'buy' && (
+                  <div className="text-sm text-slate-300 mt-1">
+                    <strong>MUSD Locked:</strong>{' '}
+                    <span className="text-white font-mono">
+                      {formatMusd(((BigInt(orderToCancel.remainingAmount) * BigInt(orderToCancel.price)) / 10000000n).toString())}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Explanation */}
+              <div className="bg-emerald-900/20 border border-emerald-800/30 rounded-lg p-4">
+                <p className="text-sm text-emerald-300">
+                  {orderToCancel.covenantType === 'buy' ? (
+                    <>
+                      Your locked{' '}
+                      <strong>
+                        {formatMusd(((BigInt(orderToCancel.remainingAmount) * BigInt(orderToCancel.price)) / 10000000n).toString())}
+                      </strong>{' '}
+                      will be unlocked and returned to your wallet.
+                    </>
+                  ) : (
+                    <>
+                      Your locked{' '}
+                      <strong>{formatTokenAmount(orderToCancel.remainingAmount)} {orderToCancel.tokenType} tokens</strong>{' '}
+                      will be unlocked and returned to your wallet.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* Actions */}
+            <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-slate-700">
+              <button
+                onClick={() => setOrderToCancel(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-400 hover:text-white transition-colors"
+              >
+                Keep Order
+              </button>
+              <button
+                onClick={() => handleCancelOrder(orderToCancel)}
+                className="px-4 py-2 text-sm font-medium bg-rose-600 hover:bg-rose-500 text-white rounded-lg transition-colors"
+              >
+                Cancel Order
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -331,13 +331,24 @@ export function WalletProvider({ children }: WalletProviderProps) {
   }, [address, isConnected, refreshBalance, refreshMusdBalance]);
 
   // Sign message (for order signing)
+  // Also stores the recovered public key on the address for future use
   const signMessage = useCallback(async (params: SignMessageParams): Promise<SignMessageResult> => {
     if (!isConnected || !address) {
       throw new Error('Wallet not connected');
     }
 
-    return wcSignMessage(params);
-  }, [isConnected, address]);
+    const result = await wcSignMessage(params);
+
+    // Store the public key on the address if we got one
+    if (result.publicKey && addresses.length > 0) {
+      const updatedAddresses = [...addresses];
+      updatedAddresses[0] = { ...updatedAddresses[0], publicKey: result.publicKey };
+      setAddresses(updatedAddresses);
+      console.log('[Wallet] Stored public key from signMessage:', result.publicKey.substring(0, 20) + '...');
+    }
+
+    return result;
+  }, [isConnected, address, addresses]);
 
   // Sign transaction (for settlement)
   const signTransaction = useCallback(async (

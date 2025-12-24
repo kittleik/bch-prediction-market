@@ -29,7 +29,8 @@ contract BuyOrder(
     bytes32 tokenCategory,   // Outcome token category to buy
     int pricePerShare,       // Price per share in PRICE_SCALE (100M = $1.00)
     bytes20 makerTokenPkh,   // Maker's token address (p2pkh hash)
-    bytes32 musdCategory     // MUSD stablecoin token category
+    bytes32 musdCategory,    // MUSD stablecoin token category
+    bytes20 coordinatorPkh   // Coordinator's pubkey hash (for coordinatorCancel)
 ) {
     /**
      * Fill the buy order by providing outcome tokens
@@ -331,6 +332,58 @@ contract BuyOrder(
             "Dust required"
         );
         
+        // Only one output allowed (no splitting)
+        require(tx.outputs.length == 1, "Single output only");
+    }
+
+    /**
+     * Coordinator-initiated cancel to reclaim MUSD
+     *
+     * The coordinator can cancel orders on behalf of the maker.
+     * Funds always return to the maker (enforced by contract).
+     * This enables cancellation via server-side signing when
+     * wallet-side covenant signing is not supported.
+     *
+     * Input 0: This covenant (with MUSD)
+     * Output 0: MUSD returned to maker
+     *
+     * @param coordinatorPk - Coordinator's public key (must hash to coordinatorPkh)
+     * @param coordinatorSig - Signature from coordinator
+     */
+    function coordinatorCancel(pubkey coordinatorPk, sig coordinatorSig) {
+        // Verify coordinator identity
+        require(hash160(coordinatorPk) == coordinatorPkh, "Not coordinator");
+
+        // Verify coordinator signature
+        require(checkSig(coordinatorSig, coordinatorPk), "Invalid signature");
+
+        // Build maker's P2PKH locking bytecode for MUSD return
+        bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
+
+        // Verify covenant has MUSD
+        require(
+            tx.inputs[0].tokenCategory == musdCategory,
+            "Covenant must hold MUSD"
+        );
+
+        // Output 0: MUSD returned to maker
+        require(
+            tx.outputs[0].lockingBytecode == makerLockingBytecode,
+            "MUSD to maker"
+        );
+        require(
+            tx.outputs[0].tokenCategory == musdCategory,
+            "Return MUSD category"
+        );
+        require(
+            tx.outputs[0].tokenAmount >= tx.inputs[0].tokenAmount,
+            "Return all MUSD"
+        );
+        require(
+            tx.outputs[0].value >= 800,
+            "Dust required"
+        );
+
         // Only one output allowed (no splitting)
         require(tx.outputs.length == 1, "Single output only");
     }

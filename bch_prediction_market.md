@@ -98,7 +98,44 @@ contract ConditionalTokens() {
 
 **Dependencies**: Market Contract for resolution signals. Global singleton for all markets.
 
-### 1.4 Trade Proxy/Settlement Contract
+### 1.4 BuyOrder and SellOrder Covenants
+**Purpose**: Trustless limit orders where users lock funds (MUSD or outcome tokens) in covenants that can be filled by anyone or cancelled by the maker.
+
+**Key Components**:
+- **BuyOrder**: Locks MUSD in a covenant. Anyone providing correct outcome tokens can fill the order.
+- **SellOrder**: Locks outcome tokens in a covenant. Anyone providing MUSD can fill the order.
+- **Parameters**: makerPkh, tokenCategory, pricePerShare, makerTokenPkh/makerMusdPkh, musdCategory, coordinatorPkh
+
+**Functions**:
+- `fill(int fillAmount)`: Fills the order by providing the required asset. Supports partial fills.
+- `atomicFill(int fillAmount, bytes25 counterpartyBytecode)`: For covenant-to-covenant swaps (cross-book matching).
+- `cancel(pubkey makerPk, sig makerSig)`: Maker reclaims locked funds with signature.
+- `coordinatorCancel(pubkey coordinatorPk, sig coordinatorSig)`: Coordinator can cancel on behalf of maker. Funds always return to maker (enforced by contract). This enables cancellation when wallet-side covenant signing is not supported (e.g., WalletConnect/Cashonize).
+
+**Security**: The `coordinatorCancel` function ensures funds can only be returned to the original maker (enforced in contract), preventing coordinator theft. The coordinator merely facilitates the cancellation transaction.
+
+**Pseudocode**:
+```
+contract BuyOrder(bytes20 makerPkh, bytes32 tokenCategory, int pricePerShare,
+                  bytes20 makerTokenPkh, bytes32 musdCategory, bytes20 coordinatorPkh) {
+    function fill(int fillAmount) {
+        // Verify tokens provided, calculate MUSD, transfer assets
+    }
+    function cancel(pubkey makerPk, sig makerSig) {
+        require(hash160(makerPk) == makerPkh);
+        require(checkSig(makerSig, makerPk));
+        // Return MUSD to maker
+    }
+    function coordinatorCancel(pubkey coordinatorPk, sig coordinatorSig) {
+        require(hash160(coordinatorPk) == coordinatorPkh);
+        require(checkSig(coordinatorSig, coordinatorPk));
+        // Return MUSD to maker (not coordinator!)
+        require(tx.outputs[0].lockingBytecode == makerLockingBytecode);
+    }
+}
+```
+
+### 1.5 Trade Proxy/Settlement Contract (Legacy)
 **Purpose**: Settles off-chain matched orders on-chain, like Polymarket's proxy for efficient trades. Verifies signatures and executes atomic swaps.
 
 **Key Components**:
@@ -125,7 +162,7 @@ contract TradeProxy() {
 
 **Dependencies**: Conditional Tokens for minting during matches.
 
-### 1.5 Oracle Resolver Contract
+### 1.6 Oracle Resolver Contract
 **Purpose**: Handles outcome verification, adapting UMA-like optimistic oracles for BCH.
 
 **Key Components**:
@@ -150,7 +187,7 @@ contract OracleResolver(pubkey[] oraclePks) {
 
 **Dependencies**: Market Contract calls this for resolution.
 
-### 1.6 Collateral Token Contract (Optional)
+### 1.7 Collateral Token Contract (Optional)
 **Purpose**: Wraps BCH into stable tokens if needed.
 
 **Functions**: `deposit(int amount) -> mint`, `withdraw(int amount) -> burn`.
