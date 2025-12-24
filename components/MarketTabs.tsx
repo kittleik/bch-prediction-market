@@ -4,7 +4,7 @@ import { Holder, Trade, OutcomeType, Market } from '../types';
 import { MOCK_HOLDERS, MOCK_TRADES } from '../constants';
 import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock } from 'lucide-react';
 import { useWallet } from '../src/wallet';
-import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade, getMarketVolume, MarketVolume } from '../src/services/orderBookApi';
+import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade, getMarketVolume, MarketVolume, getMarketHolders, MarketHolders } from '../src/services/orderBookApi';
 
 interface MarketTabsProps {
   market: Market;
@@ -36,6 +36,10 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   // Volume state
   const [volumeData, setVolumeData] = useState<MarketVolume | null>(null);
   const [isLoadingVolume, setIsLoadingVolume] = useState(false);
+
+  // Holders state
+  const [holdersData, setHoldersData] = useState<MarketHolders | null>(null);
+  const [isLoadingHolders, setIsLoadingHolders] = useState(false);
 
   // Fetch user's active orders for this market
   const fetchMyOrders = useCallback(async () => {
@@ -131,6 +135,27 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     }
   }, [liveMarketId]);
 
+  // Fetch holders data for Top Holders tab
+  const fetchHoldersData = useCallback(async () => {
+    if (!liveMarketId) {
+      setHoldersData(null);
+      return;
+    }
+
+    setIsLoadingHolders(true);
+    try {
+      console.log('[MarketTabs] Fetching holders for market:', liveMarketId);
+      const holders = await getMarketHolders(liveMarketId, 10);
+      console.log('[MarketTabs] Holders fetched:', holders);
+      setHoldersData(holders);
+    } catch (err) {
+      console.error('[MarketTabs] Failed to fetch holders:', err);
+      setHoldersData(null);
+    } finally {
+      setIsLoadingHolders(false);
+    }
+  }, [liveMarketId]);
+
   // Fetch orders when tab is active or market/filter changes
   useEffect(() => {
     if (activeTab === 'myorders' && isConnected) {
@@ -167,6 +192,16 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
       return () => clearInterval(interval);
     }
   }, [activeTab, liveMarketId, fetchVolumeData]);
+
+  // Fetch holders when Top Holders tab is active
+  useEffect(() => {
+    if (activeTab === 'holders' && liveMarketId) {
+      fetchHoldersData();
+      // Refresh every 30 seconds while tab is active
+      const interval = setInterval(fetchHoldersData, 30000);
+      return () => clearInterval(interval);
+    }
+  }, [activeTab, liveMarketId, fetchHoldersData]);
 
   // Format helpers
   const formatTokenAmount = (amount: string): string => {
@@ -524,64 +559,141 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         {/* TOP HOLDERS */}
         {activeTab === 'holders' && (
           <div>
-            {!isSingleMarket && <FilterBar />}
-            <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-700">
-              {/* YES Holders */}
-              <div>
-                <div className="px-4 py-3 border-b border-slate-700 bg-emerald-900/10 text-xs font-bold text-market-yes uppercase tracking-wider">
-                  Yes Holders
-                </div>
-                <div className="divide-y divide-slate-700/50">
-                  {filteredHolders.filter(h => h.side === OutcomeType.YES).map((holder, idx) => (
-                    <div key={idx} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
-                      <div className="flex items-center gap-3">
-                        <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-emerald-400 to-teal-500"></div>
-                        <div className="flex flex-col">
-                          <span className="text-sm text-slate-200 font-medium">{holder.user}</span>
-                          {!isSingleMarket && (
-                            <span className="text-[10px] font-medium text-slate-400 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded w-fit mt-1">
-                              {getOutcomeLabel(holder.marketId)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <span className="text-sm text-market-yes font-mono">{holder.shares.toLocaleString()}</span>
-                    </div>
-                  ))}
-                  {filteredHolders.filter(h => h.side === OutcomeType.YES).length === 0 && (
-                     <div className="p-4 text-center text-xs text-slate-500">No holders found.</div>
-                  )}
-                </div>
+            {/* Loading state */}
+            {liveMarketId && isLoadingHolders && !holdersData && (
+              <div className="p-8 text-center">
+                <Loader2 size={24} className="mx-auto text-slate-500 animate-spin mb-2" />
+                <p className="text-sm text-slate-500">Loading holders data...</p>
               </div>
+            )}
 
-              {/* NO Holders */}
-              <div>
-                <div className="px-4 py-3 border-b border-slate-700 bg-rose-900/10 text-xs font-bold text-market-no uppercase tracking-wider">
-                  No Holders
-                </div>
-                <div className="divide-y divide-slate-700/50">
-                  {filteredHolders.filter(h => h.side === OutcomeType.NO).map((holder, idx) => (
-                    <div key={idx} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
-                      <div className="flex items-center gap-3">
-                        <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-orange-400 to-rose-500"></div>
-                        <div className="flex flex-col">
-                          <span className="text-sm text-slate-200 font-medium">{holder.user}</span>
-                          {!isSingleMarket && (
-                            <span className="text-[10px] font-medium text-slate-400 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded w-fit mt-1">
-                              {getOutcomeLabel(holder.marketId)}
+            {/* Live holders data */}
+            {liveMarketId && holdersData && (
+              <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-700">
+                {/* YES Holders */}
+                <div>
+                  <div className="px-4 py-3 border-b border-slate-700 bg-emerald-900/10 text-xs font-bold text-market-yes uppercase tracking-wider">
+                    Yes Holders
+                  </div>
+                  <div className="divide-y divide-slate-700/50">
+                    {holdersData.yesHolders.length > 0 ? (
+                      holdersData.yesHolders.map((holder, idx) => (
+                        <div key={idx} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
+                          <div className="flex items-center gap-3">
+                            <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-emerald-400 to-teal-500"></div>
+                            <span className="text-sm text-slate-200 font-medium" title={holder.address}>
+                              {formatAddress(holder.address)}
                             </span>
-                          )}
+                          </div>
+                          <span className="text-sm text-market-yes font-mono">{holder.shares.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
                         </div>
-                      </div>
-                      <span className="text-sm text-market-no font-mono">{holder.shares.toLocaleString()}</span>
-                    </div>
-                  ))}
-                  {filteredHolders.filter(h => h.side === OutcomeType.NO).length === 0 && (
-                     <div className="p-4 text-center text-xs text-slate-500">No holders found.</div>
-                  )}
+                      ))
+                    ) : (
+                      <div className="p-4 text-center text-xs text-slate-500">No YES holders yet</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* NO Holders */}
+                <div>
+                  <div className="px-4 py-3 border-b border-slate-700 bg-rose-900/10 text-xs font-bold text-market-no uppercase tracking-wider">
+                    No Holders
+                  </div>
+                  <div className="divide-y divide-slate-700/50">
+                    {holdersData.noHolders.length > 0 ? (
+                      holdersData.noHolders.map((holder, idx) => (
+                        <div key={idx} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
+                          <div className="flex items-center gap-3">
+                            <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-orange-400 to-rose-500"></div>
+                            <span className="text-sm text-slate-200 font-medium" title={holder.address}>
+                              {formatAddress(holder.address)}
+                            </span>
+                          </div>
+                          <span className="text-sm text-market-no font-mono">{holder.shares.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="p-4 text-center text-xs text-slate-500">No NO holders yet</div>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
+
+            {/* Empty state for live market with no holders */}
+            {liveMarketId && holdersData && holdersData.yesHolders.length === 0 && holdersData.noHolders.length === 0 && (
+              <div className="p-8 text-center">
+                <Users size={32} className="mx-auto text-slate-600 mb-3" />
+                <p className="text-sm text-slate-400 mb-1">No token holders yet</p>
+                <p className="text-xs text-slate-500">
+                  Be the first to trade on this market!
+                </p>
+              </div>
+            )}
+
+            {/* Mock holders data (fallback when no liveMarketId) */}
+            {!liveMarketId && (
+              <>
+                {!isSingleMarket && <FilterBar />}
+                <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-700">
+                  {/* YES Holders */}
+                  <div>
+                    <div className="px-4 py-3 border-b border-slate-700 bg-emerald-900/10 text-xs font-bold text-market-yes uppercase tracking-wider">
+                      Yes Holders
+                    </div>
+                    <div className="divide-y divide-slate-700/50">
+                      {filteredHolders.filter(h => h.side === OutcomeType.YES).map((holder, idx) => (
+                        <div key={idx} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
+                          <div className="flex items-center gap-3">
+                            <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-emerald-400 to-teal-500"></div>
+                            <div className="flex flex-col">
+                              <span className="text-sm text-slate-200 font-medium">{holder.user}</span>
+                              {!isSingleMarket && (
+                                <span className="text-[10px] font-medium text-slate-400 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded w-fit mt-1">
+                                  {getOutcomeLabel(holder.marketId)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="text-sm text-market-yes font-mono">{holder.shares.toLocaleString()}</span>
+                        </div>
+                      ))}
+                      {filteredHolders.filter(h => h.side === OutcomeType.YES).length === 0 && (
+                        <div className="p-4 text-center text-xs text-slate-500">No holders found.</div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* NO Holders */}
+                  <div>
+                    <div className="px-4 py-3 border-b border-slate-700 bg-rose-900/10 text-xs font-bold text-market-no uppercase tracking-wider">
+                      No Holders
+                    </div>
+                    <div className="divide-y divide-slate-700/50">
+                      {filteredHolders.filter(h => h.side === OutcomeType.NO).map((holder, idx) => (
+                        <div key={idx} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
+                          <div className="flex items-center gap-3">
+                            <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-orange-400 to-rose-500"></div>
+                            <div className="flex flex-col">
+                              <span className="text-sm text-slate-200 font-medium">{holder.user}</span>
+                              {!isSingleMarket && (
+                                <span className="text-[10px] font-medium text-slate-400 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded w-fit mt-1">
+                                  {getOutcomeLabel(holder.marketId)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="text-sm text-market-no font-mono">{holder.shares.toLocaleString()}</span>
+                        </div>
+                      ))}
+                      {filteredHolders.filter(h => h.side === OutcomeType.NO).length === 0 && (
+                        <div className="p-4 text-center text-xs text-slate-500">No holders found.</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         )}
 

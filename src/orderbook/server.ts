@@ -39,7 +39,6 @@ import {
   PendingMatch,
   SubmitOrderRequest,
   SubmitOrderResponse,
-  ApiError,
   MarketSummary,
   WsEventType,
   WsOrderBookUpdate,
@@ -190,7 +189,7 @@ app.use('*', logger());
 // Error handler
 app.onError((err, c) => {
   console.error('Server error:', err);
-  return c.json<ApiError>({
+  return c.json({
     code: 'INTERNAL_ERROR',
     message: err.message,
   }, 500);
@@ -334,7 +333,7 @@ app.post('/markets', async (c) => {
     
     // Register active market with order book
     if (!body.yesCategory || !body.noCategory) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'INVALID_REQUEST',
         message: 'Active markets require yesCategory and noCategory',
       }, 400);
@@ -375,7 +374,7 @@ app.post('/markets', async (c) => {
       status: 'active',
     });
   } catch (err: any) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'INVALID_REQUEST',
       message: err.message,
     }, 400);
@@ -407,7 +406,7 @@ app.get('/markets/:id', (c) => {
   const market = orderBookManager.getMarket(marketId);
   
   if (!market) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'MARKET_NOT_FOUND',
       message: `Market not found: ${marketId}`,
     }, 404);
@@ -522,6 +521,46 @@ app.get('/markets/:id/volume', async (c) => {
 });
 
 /**
+ * GET /markets/:id/holders - Get top token holders for a market
+ */
+app.get('/markets/:id/holders', async (c) => {
+  const marketId = c.req.param('id');
+  const limit = parseInt(c.req.query('limit') ?? '10');
+
+  try {
+    const holders = await db.getMarketHolders(marketId, limit);
+    return c.json(holders);
+  } catch (err) {
+    console.error(`[Holders] Error fetching holders for ${marketId}:`, err);
+    return c.json({
+      yesHolders: [],
+      noHolders: [],
+    });
+  }
+});
+
+/**
+ * GET /markets/:id/price-history - Get price history for chart
+ *
+ * Query params:
+ *   bucket: Time bucket size in minutes (default: 60)
+ *   limit: Max number of data points to return (default: 168 = 7 days hourly)
+ */
+app.get('/markets/:id/price-history', async (c) => {
+  const marketId = c.req.param('id');
+  const bucket = parseInt(c.req.query('bucket') ?? '60');
+  const limit = parseInt(c.req.query('limit') ?? '168');
+
+  try {
+    const history = await db.getMarketPriceHistory(marketId, bucket, limit);
+    return c.json(history);
+  } catch (err) {
+    console.error(`[PriceHistory] Error fetching history for ${marketId}:`, err);
+    return c.json([]);
+  }
+});
+
+/**
  * GET /markets/:id/trades - Get recent trades for a market
  */
 app.get('/markets/:id/trades', async (c) => {
@@ -554,7 +593,7 @@ app.get('/markets/:id/orderbook/:token', (c) => {
   const depth = parseInt(c.req.query('depth') ?? '20');
   
   if (tokenParam !== 'YES' && tokenParam !== 'NO') {
-    return c.json<ApiError>({
+    return c.json({
       code: 'INVALID_TOKEN',
       message: `Invalid token type: ${tokenParam}. Must be YES or NO`,
     }, 400);
@@ -604,7 +643,7 @@ app.get('/markets/:id/orderbook/:token', (c) => {
       timestamp: snapshot.timestamp.toISOString(),
     });
   } catch (err: any) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'MARKET_NOT_FOUND',
       message: err.message,
     }, 404);
@@ -627,7 +666,7 @@ app.post('/orders', async (c) => {
     
     // Validate required fields
     if (!body.marketId || !body.signature) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'MISSING_FIELDS',
         message: 'Missing required fields: marketId, signature',
       }, 400);
@@ -643,7 +682,7 @@ app.post('/orders', async (c) => {
     // Check if active market exists
     const market = orderBookManager.getMarket(body.marketId);
     if (!market) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'MARKET_NOT_FOUND',
         message: `Market not found: ${body.marketId}`,
       }, 404);
@@ -655,7 +694,7 @@ app.post('/orders', async (c) => {
     
     // Check if covenant lock is required for active markets (P2P trading)
     if (REQUIRE_COVENANT_LOCK_ACTIVE && !hasCovenant) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'COVENANT_REQUIRED',
         message: 'Limit orders require covenant-locked funds. Please lock MUSD (for buy) or outcome tokens (for sell) first.',
       }, 400);
@@ -672,7 +711,7 @@ app.post('/orders', async (c) => {
       );
       
       if (!covenantUtxo) {
-        return c.json<ApiError>({
+        return c.json({
           code: 'COVENANT_UTXO_NOT_FOUND',
           message: `Covenant UTXO not found at ${body.covenantAddress}. Ensure lock TX is confirmed.`,
         }, 400);
@@ -681,7 +720,7 @@ app.post('/orders', async (c) => {
       // For sell orders, verify tokens are present
       if (body.side === OrderSide.Sell) {
         if (!covenantUtxo.token) {
-          return c.json<ApiError>({
+          return c.json({
             code: 'NO_TOKENS_IN_COVENANT',
             message: 'Sell order covenant must contain tokens',
           }, 400);
@@ -689,7 +728,7 @@ app.post('/orders', async (c) => {
         
         const orderAmount = stringToBigInt(body.amount);
         if (covenantUtxo.token.amount < orderAmount) {
-          return c.json<ApiError>({
+          return c.json({
             code: 'INSUFFICIENT_TOKENS',
             message: `Covenant has ${covenantUtxo.token.amount} tokens, order needs ${orderAmount}`,
           }, 400);
@@ -710,21 +749,21 @@ app.post('/orders', async (c) => {
         const requiredMusd = (orderAmount * orderPrice) / 10_000_000n;
         
         if (!covenantUtxo.token) {
-          return c.json<ApiError>({
+          return c.json({
             code: 'NO_MUSD_IN_COVENANT',
             message: 'Buy order covenant must contain MUSD tokens',
           }, 400);
         }
         
         if (covenantUtxo.token.category !== MUSD_CATEGORY_TXID) {
-          return c.json<ApiError>({
+          return c.json({
             code: 'WRONG_TOKEN_CATEGORY',
             message: `Buy order covenant must contain MUSD (expected ${MUSD_CATEGORY_TXID}, got ${covenantUtxo.token.category})`,
           }, 400);
         }
         
         if (covenantUtxo.token.amount < requiredMusd) {
-          return c.json<ApiError>({
+          return c.json({
             code: 'INSUFFICIENT_MUSD',
             message: `Covenant has ${covenantUtxo.token.amount} MUSD, order needs ${requiredMusd}`,
           }, 400);
@@ -747,18 +786,18 @@ app.post('/orders', async (c) => {
       amount: stringToBigInt(body.amount),
       price: stringToBigInt(body.price),
       nonce: stringToBigInt(body.nonce),
-      expiry: body.expiry,
+      expiry: BigInt(body.expiry),
       signature: hexToBin(body.signature),
       status: OrderStatus.Open,
       filledAmount: 0n,
       createdAt: new Date(),
     };
-    
+
     // Validate signature (skip if no valid pubkey)
     if (hasPubKey) {
       const isValid = await validateOrderSignature(order);
       if (!isValid) {
-        return c.json<ApiError>({
+        return c.json({
           code: 'INVALID_SIGNATURE',
           message: 'Order signature verification failed',
         }, 400);
@@ -857,13 +896,14 @@ app.post('/orders', async (c) => {
           const yesPrice = Number(bestMatch.effectiveYesPrice) / 100_000_000; // Convert from PRICE_SCALE to decimal
           const noPrice = Number(bestMatch.effectiveNoPrice) / 100_000_000;
           const tradeAmount = Number(bestMatch.matchAmount) / 100_000; // Convert from TOKEN_SCALE to shares
-          
-          // Record the trades
+
+          // Record the trades - makers are buyers receiving tokens
           await db.recordTrade(
             body.marketId,
             'yes',
             yesPrice,
             tradeAmount,
+            bestMatch.yesOrder.maker,  // recipient = YES buyer
             bestMatch.yesOrder.maker,
             undefined,
             distResult.yesTxid,
@@ -873,6 +913,7 @@ app.post('/orders', async (c) => {
             'no',
             noPrice,
             tradeAmount,
+            bestMatch.noOrder.maker,   // recipient = NO buyer
             bestMatch.noOrder.maker,
             undefined,
             distResult.noTxid,
@@ -928,7 +969,7 @@ app.post('/orders', async (c) => {
     });
   } catch (err: any) {
     console.error('Submit order error:', err);
-    return c.json<ApiError>({
+    return c.json({
       code: 'SUBMIT_FAILED',
       message: err.message,
     }, 400);
@@ -954,7 +995,7 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
   
   // REQUIRE MintingOrder covenant for pending markets (prevents ghost orders)
   if (REQUIRE_MINTING_ORDER_COVENANT && !hasCovenant) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'MINTING_ORDER_REQUIRED',
       message: 'Pending market orders require MUSD to be locked in a MintingOrder covenant. This prevents ghost orders and ensures your order is backed by real funds.',
     }, 400);
@@ -976,7 +1017,7 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     );
     
     if (!validation.valid) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'INVALID_MINTING_ORDER',
         message: validation.error || 'MintingOrder covenant validation failed',
       }, 400);
@@ -998,7 +1039,7 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     amount: stringToBigInt(body.amount),
     price: stringToBigInt(body.price),
     nonce: stringToBigInt(body.nonce),
-    expiry: body.expiry,
+    expiry: BigInt(body.expiry),
     signature: hexToBin(body.signature),
     status: OrderStatus.Open,
     filledAmount: 0n,
@@ -1009,7 +1050,7 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     covenantAddress: body.covenantAddress,
     covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
   };
-  
+
   // Add to pending orders (in-memory)
   if (body.tokenType === OrderTokenType.YES) {
     pending.yesOrders.push(bookOrder);
@@ -1273,12 +1314,13 @@ async function triggerMarketActivation(
         noPriceUsd,   // Last NO price
       );
       
-      // Record the initial trades
+      // Record the initial trades - makers are buyers receiving tokens
       await db.recordTrade(
         marketId,
         'yes',
         yesPriceUsd,
         Number(yesTokens),
+        yesOrder.maker,  // recipient = YES buyer
         yesOrder.maker,
         undefined,  // No taker for activation trade
         result.transactions?.genesis,
@@ -1288,6 +1330,7 @@ async function triggerMarketActivation(
         'no',
         noPriceUsd,
         Number(noTokens),
+        noOrder.maker,   // recipient = NO buyer
         noOrder.maker,
         undefined,
         result.transactions?.genesis,
@@ -1327,7 +1370,7 @@ app.get('/orders/history', async (c) => {
   const limit = parseInt(c.req.query('limit') ?? '50');
 
   if (!maker) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'MISSING_PARAM',
       message: 'Missing required query param: maker',
     }, 400);
@@ -1378,7 +1421,7 @@ app.get('/orders/history', async (c) => {
     });
   } catch (error: any) {
     console.error('[OrderBook] Failed to fetch order history:', error);
-    return c.json<ApiError>({
+    return c.json({
       code: 'DB_ERROR',
       message: 'Failed to fetch order history',
     }, 500);
@@ -1434,7 +1477,7 @@ app.get('/orders/:id', (c) => {
     }
   }
   
-  return c.json<ApiError>({
+  return c.json({
     code: 'ORDER_NOT_FOUND',
     message: `Order not found: ${orderId}`,
   }, 404);
@@ -1483,7 +1526,7 @@ app.delete('/orders/:id', async (c) => {
     }
   }
   
-  return c.json<ApiError>({
+  return c.json({
     code: 'ORDER_NOT_FOUND',
     message: `Order not found: ${orderId}`,
   }, 404);
@@ -1497,7 +1540,7 @@ app.get('/orders', (c) => {
   const marketId = c.req.query('marketId');
   
   if (!maker) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'MISSING_PARAM',
       message: 'Missing required query param: maker',
     }, 400);
@@ -1594,7 +1637,7 @@ app.get('/matches/:id', (c) => {
   const match = pendingMatches.get(matchId);
   
   if (!match) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'MATCH_NOT_FOUND',
       message: `Match not found: ${matchId}`,
     }, 404);
@@ -1620,7 +1663,7 @@ app.post('/matches/:id/settle', async (c) => {
   
   const match = pendingMatches.get(matchId);
   if (!match) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'MATCH_NOT_FOUND',
       message: `Match not found: ${matchId}`,
     }, 404);
@@ -1643,7 +1686,7 @@ app.post('/matches/:id/settle', async (c) => {
     });
   }
   
-  return c.json<ApiError>({
+  return c.json({
     code: 'MARKET_NOT_FOUND',
     message: 'Market not found for match',
   }, 404);
@@ -1712,7 +1755,7 @@ app.get('/markets/:id/fillable', async (c) => {
       count: fillableOrders.length,
     });
   } catch (err: any) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'QUERY_FAILED',
       message: err.message,
     }, 500);
@@ -1737,7 +1780,7 @@ app.post('/orders/:id/fill', async (c) => {
     
     // Validate required fields
     if (!body.fillAmount || !body.bchAmount || !body.taker || !body.txid) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'MISSING_FIELDS',
         message: 'Required fields: fillAmount, bchAmount, taker, txid',
       }, 400);
@@ -1746,7 +1789,7 @@ app.post('/orders/:id/fill', async (c) => {
     // Get order from database
     const order = await db.getOrder(orderId);
     if (!order) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'ORDER_NOT_FOUND',
         message: `Order not found: ${orderId}`,
       }, 404);
@@ -1754,7 +1797,7 @@ app.post('/orders/:id/fill', async (c) => {
     
     // Validate order has covenant lock
     if (!order.lock_txid) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'NOT_COVENANT_ORDER',
         message: 'Order does not have a covenant lock',
       }, 400);
@@ -1776,12 +1819,16 @@ app.post('/orders/:id/fill', async (c) => {
     // Record trade
     const price = Number(order.price) / 100000000; // Convert from raw to USD
     const amount = Number(fillAmount) / 100000;    // Convert from raw to tokens
-    
+
+    // Determine recipient: for buy orders, maker receives tokens; for sell orders, taker receives tokens
+    const recipient = order.side === 'buy' ? order.maker : body.taker;
+
     await db.recordTrade(
       order.market_id,
       order.token_type,
       price,
       amount,
+      recipient,
       order.maker,
       body.taker,
       body.txid,
@@ -1811,7 +1858,7 @@ app.post('/orders/:id/fill', async (c) => {
     });
   } catch (err: any) {
     console.error('Fill order error:', err);
-    return c.json<ApiError>({
+    return c.json({
       code: 'FILL_FAILED',
       message: err.message,
     }, 500);
@@ -1902,7 +1949,7 @@ app.get('/markets/:id/matches', async (c) => {
       count: matches.length,
     });
   } catch (err: any) {
-    return c.json<ApiError>({
+    return c.json({
       code: 'QUERY_FAILED',
       message: err.message,
     }, 500);
@@ -1926,7 +1973,7 @@ app.post('/markets/:id/settle', async (c) => {
     }>();
     
     if (!body.buyOrderId || !body.sellOrderId || !body.fillAmount) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'MISSING_FIELDS',
         message: 'Required: buyOrderId, sellOrderId, fillAmount',
       }, 400);
@@ -1939,7 +1986,7 @@ app.post('/markets/:id/settle', async (c) => {
     ]);
     
     if (!buyOrder || !sellOrder) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'ORDER_NOT_FOUND',
         message: 'One or both orders not found',
       }, 404);
@@ -1947,7 +1994,7 @@ app.post('/markets/:id/settle', async (c) => {
     
     // Validate both have covenant locks
     if (!buyOrder.lock_txid || !sellOrder.lock_txid) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'NOT_COVENANT_ORDER',
         message: 'Both orders must have covenant locks',
       }, 400);
@@ -1960,7 +2007,7 @@ app.post('/markets/:id/settle', async (c) => {
     ]);
     
     if (!buyUtxo || !sellUtxo) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'UTXO_NOT_FOUND',
         message: 'One or both covenant UTXOs not found on-chain (may already be spent)',
       }, 400);
@@ -2001,7 +2048,7 @@ app.post('/markets/:id/settle', async (c) => {
     });
   } catch (err: any) {
     console.error('Settlement error:', err);
-    return c.json<ApiError>({
+    return c.json({
       code: 'SETTLEMENT_FAILED',
       message: err.message,
     }, 500);
@@ -2023,7 +2070,7 @@ app.post('/orders/:id/cancel-covenant', async (c) => {
     // Get order from database
     const order = await db.getOrder(orderId);
     if (!order) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'ORDER_NOT_FOUND',
         message: `Order not found: ${orderId}`,
       }, 404);
@@ -2031,7 +2078,7 @@ app.post('/orders/:id/cancel-covenant', async (c) => {
     
     // Validate order has covenant lock
     if (!order.lock_txid) {
-      return c.json<ApiError>({
+      return c.json({
         code: 'NOT_COVENANT_ORDER',
         message: 'Order does not have a covenant lock',
       }, 400);
@@ -2057,7 +2104,7 @@ app.post('/orders/:id/cancel-covenant', async (c) => {
     });
   } catch (err: any) {
     console.error('Cancel covenant error:', err);
-    return c.json<ApiError>({
+    return c.json({
       code: 'CANCEL_FAILED',
       message: err.message,
     }, 500);
@@ -2596,7 +2643,7 @@ async function loadPendingOrdersFromDb(): Promise<void> {
           amount: BigInt(order.amount),
           price: BigInt(order.price),
           nonce: BigInt(order.nonce),
-          expiry: order.expiry,
+          expiry: BigInt(order.expiry),
           signature: hexToBin(order.signature),
           status: OrderStatus.Open,
           filledAmount: BigInt(order.filled_amount),
@@ -2618,7 +2665,7 @@ async function loadPendingOrdersFromDb(): Promise<void> {
           amount: BigInt(order.amount),
           price: BigInt(order.price),
           nonce: BigInt(order.nonce),
-          expiry: order.expiry,
+          expiry: BigInt(order.expiry),
           signature: hexToBin(order.signature),
           status: OrderStatus.Open,
           filledAmount: BigInt(order.filled_amount),
@@ -2792,7 +2839,8 @@ Starting server on port ${port}...
     },
   });
   
-  Bun.serve({
+  // Note: This function is for Bun runtime. For Node.js, use scripts/start-orderbook.ts
+  (globalThis as { Bun?: { serve: (opts: { port: number; fetch: typeof app.fetch }) => void } }).Bun?.serve({
     port,
     fetch: app.fetch,
   });

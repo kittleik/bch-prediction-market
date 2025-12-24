@@ -543,6 +543,72 @@ export async function getMarketVolume(marketId: string): Promise<MarketVolume> {
 }
 
 /**
+ * Single holder entry for a market
+ */
+export interface MarketHolder {
+  address: string;
+  shares: number;
+  side: 'yes' | 'no';
+}
+
+/**
+ * Top holders for YES and NO tokens in a market
+ */
+export interface MarketHolders {
+  yesHolders: MarketHolder[];
+  noHolders: MarketHolder[];
+}
+
+/**
+ * Get top token holders for a market
+ */
+export async function getMarketHolders(marketId: string, limit: number = 10): Promise<MarketHolders> {
+  const response = await fetch(`${ORDERBOOK_URL}/markets/${marketId}/holders?limit=${limit}`);
+
+  if (!response.ok) {
+    // Return empty arrays if endpoint fails
+    return {
+      yesHolders: [],
+      noHolders: [],
+    };
+  }
+
+  return response.json();
+}
+
+/**
+ * Price history point for charting
+ */
+export interface PriceHistoryPoint {
+  timestamp: string;   // ISO date string
+  yesPrice: number;    // 0-1 normalized
+  noPrice: number;     // 0-1 normalized
+}
+
+/**
+ * Get price history for a market
+ *
+ * @param marketId - Market ID
+ * @param bucketMinutes - Time bucket size in minutes (default: 60)
+ * @param limit - Max number of data points (default: 168 = 7 days hourly)
+ */
+export async function getMarketPriceHistory(
+  marketId: string,
+  bucketMinutes: number = 60,
+  limit: number = 168,
+): Promise<PriceHistoryPoint[]> {
+  const response = await fetch(
+    `${ORDERBOOK_URL}/markets/${marketId}/price-history?bucket=${bucketMinutes}&limit=${limit}`
+  );
+
+  if (!response.ok) {
+    return [];
+  }
+
+  return response.json();
+}
+
+/**
  * Get all recent trades
  */
 export async function getRecentTrades(limit: number = 50): Promise<Trade[]> {

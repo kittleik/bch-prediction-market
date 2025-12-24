@@ -1,13 +1,14 @@
 
-import React, { useState } from 'react';
-import { Market, OutcomeType } from '../types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Market, OutcomeType, MultiOutcomeChartPoint, OutcomeSeries } from '../types';
 import PriceChart from './PriceChart';
 import OrderBook from './OrderBook';
 import TradeForm from './TradeForm';
 import MarketTabs from './MarketTabs';
 import MarketInfoModal from './MarketInfoModal';
 import { getOrderBook, getMultiOutcomeHistory } from '../constants';
-import { ArrowLeft, Share2, Star, Info } from 'lucide-react';
+import { getMarketPriceHistory, PriceHistoryPoint } from '../src/services/orderBookApi';
+import { ArrowLeft, Share2, Star, Info, BarChart3 } from 'lucide-react';
 import Button from './Button';
 
 interface MarketDetailProps {
@@ -25,10 +26,43 @@ interface MarketDetailProps {
   noTokenCategory?: string;
 }
 
-const MarketDetail: React.FC<MarketDetailProps> = ({ 
-  market, 
+/**
+ * Transform API price history to chart format
+ */
+function transformPriceHistory(
+  history: PriceHistoryPoint[],
+  market: Market,
+): { data: MultiOutcomeChartPoint[]; series: OutcomeSeries[] } {
+  // Default YES/NO series for single markets
+  const series: OutcomeSeries[] = [
+    { id: 'yes', label: market.outcomeLabel || 'YES', color: market.color || '#10B981' },
+    { id: 'no', label: 'NO', color: '#EF4444' },
+  ];
+
+  const data: MultiOutcomeChartPoint[] = history.map((point) => {
+    // Format timestamp to readable date
+    const date = new Date(point.timestamp);
+    const dateStr = date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    return {
+      date: dateStr,
+      yes: point.yesPrice,
+      no: point.noPrice,
+    };
+  });
+
+  return { data, series };
+}
+
+const MarketDetail: React.FC<MarketDetailProps> = ({
+  market,
   relatedMarkets = [],
-  onNavigate, 
+  onNavigate,
   onBack,
   marketId,
   useLiveOrderBook = false,
@@ -38,9 +72,60 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
   // Lifted state for YES/NO selection to synchronize TradeForm and OrderBook
   const [selectedSide, setSelectedSide] = useState<OutcomeType>(OutcomeType.YES);
-  
-  // Get multi-outcome history data for the chart
+
+  // Live chart data state
+  const [liveChartData, setLiveChartData] = useState<{
+    data: MultiOutcomeChartPoint[];
+    series: OutcomeSeries[];
+  } | null>(null);
+  const [isLoadingChart, setIsLoadingChart] = useState(false);
+  const [hasFetchedChart, setHasFetchedChart] = useState(false);
+
+  // Get mock multi-outcome history data for demo mode only (no marketId)
   const chartHistory = getMultiOutcomeHistory(market.group || `group_${market.id}`);
+
+  // Fetch live price history
+  const fetchPriceHistory = useCallback(async () => {
+    if (!marketId) return;
+
+    setIsLoadingChart(true);
+    try {
+      const history = await getMarketPriceHistory(marketId, 60, 168);
+
+      if (history.length > 0) {
+        const transformed = transformPriceHistory(history, market);
+        setLiveChartData(transformed);
+      } else {
+        // Explicitly set to null when no data (vs undefined for not fetched)
+        setLiveChartData(null);
+      }
+    } catch (err) {
+      console.error('[MarketDetail] Failed to fetch price history:', err);
+    } finally {
+      setIsLoadingChart(false);
+      setHasFetchedChart(true);
+    }
+  }, [marketId, market]);
+
+  // Fetch price history on mount and when marketId changes
+  useEffect(() => {
+    // Reset fetch state when marketId changes
+    setHasFetchedChart(false);
+    setLiveChartData(null);
+    fetchPriceHistory();
+
+    // Refresh every 60 seconds
+    const interval = setInterval(fetchPriceHistory, 60000);
+    return () => clearInterval(interval);
+  }, [fetchPriceHistory]);
+
+  // Determine what to show:
+  // - If no marketId (demo mode): use mock data
+  // - If marketId but no data yet: show empty state
+  // - If marketId with data: show live data
+  const isLiveMarket = !!marketId;
+  const hasNoTradeData = isLiveMarket && hasFetchedChart && !liveChartData;
+  const chartData = isLiveMarket ? liveChartData : chartHistory;
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-6 animate-in fade-in duration-500">
@@ -101,10 +186,31 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
         
         {/* Left Column: Chart & Info (8/12) */}
         <div className="lg:col-span-8 space-y-6">
-          <PriceChart 
-            data={chartHistory.data} 
-            series={chartHistory.series} 
-          />
+          {/* Show chart if we have data */}
+          {chartData && (
+            <PriceChart
+              data={chartData.data}
+              series={chartData.series}
+            />
+          )}
+
+          {/* Show empty state for live market with no trades */}
+          {hasNoTradeData && (
+            <div className="w-full h-[300px] bg-market-card rounded-xl border border-slate-700 p-4 flex flex-col items-center justify-center">
+              <BarChart3 size={48} className="text-slate-600 mb-4" />
+              <h3 className="text-slate-300 text-lg font-medium mb-2">No Price History Yet</h3>
+              <p className="text-slate-500 text-sm text-center max-w-md">
+                Price history will appear here once trades are executed on this market.
+              </p>
+            </div>
+          )}
+
+          {/* Show loading state */}
+          {isLiveMarket && isLoadingChart && !hasFetchedChart && (
+            <div className="w-full h-[300px] bg-market-card rounded-xl border border-slate-700 p-4 flex items-center justify-center">
+              <div className="text-slate-500 text-sm">Loading price history...</div>
+            </div>
+          )}
           
           {/* Tabs Section */}
           <MarketTabs market={market} relatedMarkets={relatedMarkets} liveMarketId={marketId} />

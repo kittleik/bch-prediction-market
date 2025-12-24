@@ -63,6 +63,7 @@ export interface Trade {
   side: 'yes' | 'no';
   price: number;
   amount: number;
+  recipient: string;      // Address that received the tokens
   maker: string;
   taker: string | null;
   tx_hash: string | null;
@@ -136,6 +137,7 @@ interface TradeDoc {
   side: 'yes' | 'no';
   price: number;
   amount: number;
+  recipient?: string;     // Address that received the tokens (optional for backward compat)
   maker: string;
   taker: string | null;
   txHash: string | null;
@@ -215,6 +217,9 @@ function docToTrade(doc: TradeDoc & { _id: ObjectId }): Trade {
     side: doc.side,
     price: doc.price,
     amount: doc.amount,
+    // For backward compatibility: use recipient if set, otherwise fallback to maker
+    // (old trades before this field was added used maker as the token recipient)
+    recipient: doc.recipient || doc.maker,
     maker: doc.maker,
     taker: doc.taker,
     tx_hash: doc.txHash,
@@ -419,33 +424,36 @@ export async function recordTrade(
   side: 'yes' | 'no',
   price: number,
   amount: number,
+  recipient: string,
   maker: string,
   taker?: string,
   txHash?: string
 ): Promise<Trade> {
   await ensureDb();
-  
+
   const now = Date.now();
   const doc: TradeDoc = {
     marketId,
     side,
     price,
     amount,
+    recipient,
     maker,
     taker: taker || null,
     txHash: txHash || null,
     createdAt: now,
   };
-  
+
   const result = await tradesCollection.insertOne(doc);
-  console.log(`[DB] Recorded trade: ${side.toUpperCase()} ${amount} @ $${price.toFixed(2)} for market ${marketId}`);
-  
+  console.log(`[DB] Recorded trade: ${side.toUpperCase()} ${amount} @ $${price.toFixed(2)} for market ${marketId} (recipient: ${recipient.slice(0, 12)}...)`);
+
   return {
     id: result.insertedId.toString(),
     market_id: marketId,
     side,
     price,
     amount,
+    recipient,
     maker,
     taker: taker || null,
     tx_hash: txHash || null,
@@ -513,6 +521,185 @@ export async function getMarketVolume(marketId: string): Promise<MarketVolume> {
     yesVolume,
     noVolume,
   };
+}
+
+/**
+ * Get top token holders for a market
+ * Aggregates trades by recipient and side to compute holdings
+ */
+export interface MarketHolder {
+  address: string;
+  shares: number;
+  side: 'yes' | 'no';
+}
+
+export interface MarketHolders {
+  yesHolders: MarketHolder[];
+  noHolders: MarketHolder[];
+}
+
+export async function getMarketHolders(marketId: string, limit: number = 10): Promise<MarketHolders> {
+  await ensureDb();
+
+  // Aggregate trades by recipient and side, summing amounts
+  // For backward compatibility, use $ifNull to fallback to maker if recipient not set
+  const pipeline = [
+    { $match: { marketId } },
+    {
+      $group: {
+        _id: {
+          recipient: { $ifNull: ['$recipient', '$maker'] },
+          side: '$side',
+        },
+        totalShares: { $sum: '$amount' },
+      },
+    },
+    { $sort: { totalShares: -1 as const } },
+  ];
+
+  const results = await tradesCollection.aggregate(pipeline).toArray();
+
+  const yesHolders: MarketHolder[] = [];
+  const noHolders: MarketHolder[] = [];
+
+  for (const r of results) {
+    const holder: MarketHolder = {
+      address: r._id.recipient,
+      shares: r.totalShares,
+      side: r._id.side,
+    };
+
+    if (r._id.side === 'yes') {
+      if (yesHolders.length < limit) {
+        yesHolders.push(holder);
+      }
+    } else if (r._id.side === 'no') {
+      if (noHolders.length < limit) {
+        noHolders.push(holder);
+      }
+    }
+  }
+
+  return { yesHolders, noHolders };
+}
+
+/**
+ * Get price history for a market, aggregated by time buckets
+ * Returns normalized probabilities (0-1) for YES and NO
+ */
+export interface PriceHistoryPoint {
+  timestamp: Date;
+  yesPrice: number;  // 0-1 normalized
+  noPrice: number;   // 0-1 normalized
+}
+
+export async function getMarketPriceHistory(
+  marketId: string,
+  bucketMinutes: number = 60,
+  limitBuckets: number = 168  // 7 days of hourly data
+): Promise<PriceHistoryPoint[]> {
+  await ensureDb();
+
+  const bucketMs = bucketMinutes * 60 * 1000;
+
+  // Aggregate trades by time bucket and side
+  // Compute volume-weighted average price for each bucket
+  const pipeline = [
+    { $match: { marketId } },
+    {
+      $group: {
+        _id: {
+          // Floor timestamp to bucket
+          bucket: {
+            $subtract: [
+              '$createdAt',
+              { $mod: ['$createdAt', bucketMs] }
+            ]
+          },
+          side: '$side',
+        },
+        // Volume-weighted average price
+        totalValue: { $sum: { $multiply: ['$price', '$amount'] } },
+        totalAmount: { $sum: '$amount' },
+      },
+    },
+    {
+      $project: {
+        _id: 1,
+        avgPrice: {
+          $cond: {
+            if: { $gt: ['$totalAmount', 0] },
+            then: { $divide: ['$totalValue', '$totalAmount'] },
+            else: 0,
+          },
+        },
+      },
+    },
+    { $sort: { '_id.bucket': 1 as const } },
+  ];
+
+  const results = await tradesCollection.aggregate(pipeline).toArray();
+
+  // Group results by bucket, combining YES and NO prices
+  const bucketMap = new Map<number, { yesPrice?: number; noPrice?: number }>();
+
+  for (const r of results) {
+    const bucket = r._id.bucket as number;
+    const side = r._id.side as 'yes' | 'no';
+    const price = r.avgPrice as number;
+
+    if (!bucketMap.has(bucket)) {
+      bucketMap.set(bucket, {});
+    }
+
+    const entry = bucketMap.get(bucket)!;
+    // Prices are already stored as decimals (0.52 = 52%), just clamp to 0-1 range
+    const normalizedPrice = Math.min(1, Math.max(0, price));
+
+    if (side === 'yes') {
+      entry.yesPrice = normalizedPrice;
+    } else {
+      entry.noPrice = normalizedPrice;
+    }
+  }
+
+  // Convert to array and fill in missing sides
+  const history: PriceHistoryPoint[] = [];
+  const sortedBuckets = Array.from(bucketMap.keys()).sort((a, b) => a - b);
+
+  // Track last known prices for forward-filling
+  let lastYes = 0.5;
+  let lastNo = 0.5;
+
+  for (const bucket of sortedBuckets) {
+    const entry = bucketMap.get(bucket)!;
+
+    // Use known price or infer from the other side
+    let yesPrice = entry.yesPrice;
+    let noPrice = entry.noPrice;
+
+    if (yesPrice !== undefined && noPrice === undefined) {
+      noPrice = 1 - yesPrice;
+    } else if (noPrice !== undefined && yesPrice === undefined) {
+      yesPrice = 1 - noPrice;
+    } else if (yesPrice === undefined && noPrice === undefined) {
+      // Use last known values
+      yesPrice = lastYes;
+      noPrice = lastNo;
+    }
+
+    lastYes = yesPrice!;
+    lastNo = noPrice!;
+
+    history.push({
+      timestamp: new Date(bucket),
+      yesPrice: yesPrice!,
+      noPrice: noPrice!,
+    });
+  }
+
+  // Return last N buckets
+  return history.slice(-limitBuckets);
 }
 
 // =============================================================================

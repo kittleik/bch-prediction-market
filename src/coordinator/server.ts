@@ -2039,16 +2039,16 @@ app.post('/markets/:id/distribute', async (c) => {
     // Record trades in MongoDB for volume tracking
     const tokenAmountNum = Number(tokenAmount) / 100000; // TOKEN_SCALE = 100000
     try {
-      // YES trade
+      // YES trade - recipient is the buyer who receives YES tokens
       const yesMusd = BigInt(yesMusdAmount || '0');
       const yesPrice = yesMusd > 0n ? Number(yesMusd) / 1000000 / tokenAmountNum : 0; // MUSD / tokens
-      await recordTrade(id, 'yes', yesPrice, tokenAmountNum, yesRecipient, 'coordinator', yesTxid);
+      await recordTrade(id, 'yes', yesPrice, tokenAmountNum, yesRecipient, yesRecipient, 'coordinator', yesTxid);
       console.log(`[Coordinator] 📊 Recorded YES trade: ${tokenAmountNum} @ $${yesPrice.toFixed(2)}`);
 
-      // NO trade
+      // NO trade - recipient is the buyer who receives NO tokens
       const noMusd = BigInt(noMusdAmount || '0');
       const noPrice = noMusd > 0n ? Number(noMusd) / 1000000 / tokenAmountNum : 0; // MUSD / tokens
-      await recordTrade(id, 'no', noPrice, tokenAmountNum, noRecipient, 'coordinator', noTxid);
+      await recordTrade(id, 'no', noPrice, tokenAmountNum, noRecipient, noRecipient, 'coordinator', noTxid);
       console.log(`[Coordinator] 📊 Recorded NO trade: ${tokenAmountNum} @ $${noPrice.toFixed(2)}`);
     } catch (tradeErr) {
       console.error('[Coordinator] Failed to record trades:', tradeErr);

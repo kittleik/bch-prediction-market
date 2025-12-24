@@ -332,11 +332,11 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Secondary trading with covenant-locked orders
 - Atomic swaps between covenants
 - Multi-outcome events via linked binary markets
+- Live price history charts (aggregated from trade data)
 
 ### 📋 Planned
 - Frontend redemption UI
 - Production deployment with mainnet MUSD
-- Price charts
 - Trade history UI
 - Multi-oracle consensus
 

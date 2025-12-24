@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 22, 2025  
+**Last Updated:** December 24, 2025  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -413,17 +413,48 @@ npm run mint:tmusd
 - [x] Price improvement for overlapping orders (FIFO priority)
 - [x] WalletConnect address prefix handling
 - [x] Frontend limit order covenant locking (BuyOrder/SellOrder)
+- [x] **Live price history charts** (aggregated from trade data)
+- [x] **Top Holders tab** with live data from MongoDB trades
 
 ### 📋 Future
 - [ ] Frontend redemption UI
 - [ ] Production MUSD integration (mainnet)
-- [ ] Price charts and trade history UI
+- [ ] Trade history UI
 - [ ] Mobile-responsive design
 - [ ] Production deployment
 
 ---
 
 ## Recent Changes
+
+### December 24, 2025: Live Price History Charts & Top Holders
+
+**Major: Live Price History Charts**
+
+The "Probability History" chart now displays real price data aggregated from MongoDB trades instead of mock random-walk data.
+
+**Implementation:**
+1. **Database Aggregation** (`src/db/index.ts`)
+   - Added `getMarketPriceHistory()` function with MongoDB aggregation pipeline
+   - Groups trades by time bucket (default: 60 minutes)
+   - Computes volume-weighted average price per side (YES/NO)
+   - Returns normalized probabilities (0-1)
+
+2. **API Endpoint** (`src/orderbook/server.ts`)
+   - Added `GET /markets/:id/price-history` endpoint
+   - Query params: `bucket` (minutes), `limit` (max data points)
+
+3. **Frontend Integration** (`components/MarketDetail.tsx`)
+   - Fetches live price history on market load
+   - Transforms data for chart display
+   - Shows empty state for markets without trades
+   - Auto-refreshes every 60 seconds
+
+**Top Holders Tab:**
+- Now shows live holder data from MongoDB trades
+- Displays YES/NO token holders with amounts
+
+---
 
 ### December 22, 2025: Decimal Price Precision & Public Key Recovery
 
@@ -510,4 +541,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: December 22, 2025*
+*Report generated: December 24, 2025*

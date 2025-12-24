@@ -107,6 +107,25 @@ GET /trades
 GET /trades?marketId=abc123
 ```
 
+### Price History
+
+```bash
+# Get price history for charting
+GET /markets/:id/price-history
+
+# With custom bucket size and limit
+GET /markets/:id/price-history?bucket=60&limit=168
+
+# Response format:
+[
+  {
+    "timestamp": "2025-12-24T12:00:00.000Z",
+    "yesPrice": 0.52,   // 52% probability
+    "noPrice": 0.48     // 48% probability
+  }
+]
+```
+
 ### Secondary Trading (Covenant Orders)
 
 Covenant-locked orders enable trustless trading where funds are locked on-chain:
@@ -396,4 +415,6 @@ for (const match of result.matches) {
 - [x] Automatic order migration post-activation
 - [x] MintingOrder covenants for pending markets (prevents ghost orders)
 - [x] MintingOrder cancel flow (users reclaim MUSD)
+- [x] Price history API endpoint for charts
+- [x] Top holders endpoint
 
