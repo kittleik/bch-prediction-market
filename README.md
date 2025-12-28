@@ -227,7 +227,8 @@ bch-prediction-market/
 ├── components/
 │   ├── TradeForm.tsx                # Order placement UI
 │   ├── OrderBook.tsx                # Order book display
-│   └── MarketDetail.tsx             # Market detail view
+│   ├── MarketDetail.tsx             # Market detail view
+│   └── RedemptionPanel.tsx          # Token redemption UI
 ├── pages/
 │   ├── Playground.tsx               # Main testing UI
 │   └── MarketDetailPage.tsx         # Market detail page
@@ -251,7 +252,8 @@ bch-prediction-market/
 | GET | `/markets/:id/supply` | Get token supply status |
 | POST | `/markets/:id/distribute` | Distribute tokens (from orderbook) |
 | POST | `/markets/:id/resolve` | Resolve market with oracle signature |
-| POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD |
+| POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD (coordinator-only) |
+| POST | `/markets/:id/prepare-redemption` | Prepare redemption TX for user WalletConnect signing |
 
 **Linked Binary Markets (Multi-Outcome):**
 | Method | Endpoint | Purpose |
@@ -333,9 +335,9 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Atomic swaps between covenants
 - Multi-outcome events via linked binary markets
 - Live price history charts (aggregated from trade data)
+- **Frontend redemption UI** with WalletConnect user signing
 
 ### 📋 Planned
-- Frontend redemption UI
 - Production deployment with mainnet MUSD
 - Trade history UI
 - Multi-oracle consensus

@@ -24,6 +24,9 @@ export interface Market {
   // On-chain fields (populated when market is deployed)
   tokenCategory?: string; // CashToken category ID (hex) for this market's YES/NO tokens
   contractAddress?: string; // Address of the prediction market contract
+  // Resolution fields
+  status?: 'pending' | 'active' | 'resolved';
+  outcome?: 'yes' | 'no'; // Which side won (only set when resolved)
 }
 
 export interface OrderBookEntry {

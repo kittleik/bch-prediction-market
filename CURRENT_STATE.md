@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 24, 2025  
+**Last Updated:** December 28, 2025  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -157,6 +157,7 @@ Cross-book matching only occurs when YES + NO buy prices sum to >= $1.00:
 |-----------|---------|--------|
 | `Playground.tsx` | Main market browser and testing UI | ✅ Working |
 | `MarketDetailPage.tsx` | Individual market view | ✅ Working |
+| `RedemptionPanel.tsx` | Token redemption for resolved markets | ✅ Working |
 | `TradeForm.tsx` | Order placement (buy/sell YES/NO) | ✅ Working |
 | `OrderBook.tsx` | Live order book display | ✅ Working |
 | `WalletConnect` | Wallet connection via WC v2 | ✅ Working |
@@ -197,7 +198,8 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 | GET | `/markets/:id/supply` | Get token supply status |
 | POST | `/markets/:id/distribute` | Distribute tokens (called by orderbook) |
 | POST | `/markets/:id/resolve` | Resolve market (oracle) |
-| POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD |
+| POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD (coordinator-only) |
+| POST | `/markets/:id/prepare-redemption` | Prepare redemption TX for user signing via WalletConnect |
 
 #### Linked Markets (Multi-Outcome)
 
@@ -415,9 +417,9 @@ npm run mint:tmusd
 - [x] Frontend limit order covenant locking (BuyOrder/SellOrder)
 - [x] **Live price history charts** (aggregated from trade data)
 - [x] **Top Holders tab** with live data from MongoDB trades
+- [x] **Frontend redemption UI** with WalletConnect user signing
 
 ### 📋 Future
-- [ ] Frontend redemption UI
 - [ ] Production MUSD integration (mainnet)
 - [ ] Trade history UI
 - [ ] Mobile-responsive design
@@ -425,7 +427,126 @@ npm run mint:tmusd
 
 ---
 
+## Known Challenges
+
+### Coordinator Cancellation Fee Overhead
+
+**Issue:** The `coordinatorCancel()` function in BuyOrder/SellOrder contracts enforces `require(tx.outputs.length == 1)`, meaning no change output is allowed. This causes ALL satoshis from both inputs (covenant + fee UTXO) to become miner fee, minus the 800 sats dust output.
+
+**Example:**
+```
+Inputs:  Covenant UTXO (1,000 sats) + Fee UTXO (39,500 sats) = 40,500 sats
+Output:  800 sats (dust for token return)
+Miner fee: 39,700 sats (everything else burned!)
+```
+
+**Current Mitigation:** The coordinator now selects the **smallest sufficient** BCH UTXO instead of any arbitrary one, reducing waste from ~40,000 sats to ~2,000-3,000 sats per cancellation.
+
+**Long-term Options:**
+1. **Pre-split coordinator BCH** into small UTXOs (~2,500 sats each) for fee purposes
+2. **Modify contracts** to allow 2 outputs (maker return + coordinator change) - requires recompile and redeploy
+
+**Files involved:**
+- `src/coordinator/server.ts` - Fee UTXO selection logic (lines 3931-3938)
+- `contracts/BuyOrder.cash` - `coordinatorCancel()` function
+- `contracts/SellOrder.cash` - `coordinatorCancel()` function
+
+### Multi-UTXO Redemption (One Signature Per UTXO)
+
+**Issue:** When a user redeems winning tokens after market resolution, they must sign a separate transaction for each token UTXO in their wallet. If a user made 4 separate purchases during trading, they have 4 UTXOs and must approve 4 WalletConnect transactions in their wallet (e.g., Cashonize).
+
+**Example:**
+```
+User purchases during trading:
+  - Buy 10 YES @ $0.60 → UTXO #1 (10 shares)
+  - Buy 5 YES @ $0.55  → UTXO #2 (5 shares)
+  - Buy 20 YES @ $0.70 → UTXO #3 (20 shares)
+  - Buy 15 YES @ $0.65 → UTXO #4 (15 shares)
+
+Market resolves: YES wins!
+
+Redemption: User must sign 4 separate transactions in wallet
+  - Sign #1: Redeem UTXO #1 → 10 MUSD
+  - Sign #2: Redeem UTXO #2 → 5 MUSD
+  - Sign #3: Redeem UTXO #3 → 20 MUSD
+  - Sign #4: Redeem UTXO #4 → 15 MUSD
+```
+
+**Why This Happens:**
+- Each token UTXO is a separate on-chain entity
+- The redemption transaction requires the user to sign their token input
+- CashScript/WalletConnect builds transactions per-input
+- Batching multiple user inputs into one transaction would require more complex coordination
+
+**UX Impact:**
+- Minor friction for casual users (1-3 purchases)
+- Significant friction for active traders (10+ purchases)
+- Each signature requires wallet interaction (tap/click in Cashonize)
+
+**Potential Future Optimizations:**
+1. **Consolidation before redemption** - Pre-combine token UTXOs into single UTXO (costs 1 tx fee)
+2. **Batch redemption transaction** - Build single tx with multiple user inputs (requires wallet support for multi-input signing)
+3. **Automatic UTXO consolidation** - Coordinator could offer a "consolidate tokens" feature
+
+**Files involved:**
+- `components/RedemptionPanel.tsx` - Sequential UTXO redemption loop (lines 120-161)
+- `src/coordinator/server.ts` - `POST /markets/:id/prepare-redemption` endpoint
+
+---
+
 ## Recent Changes
+
+### December 28, 2025: Frontend Redemption UI with WalletConnect
+
+**Major: Production-Ready Redemption Flow**
+
+Users can now redeem winning tokens directly from the frontend using their own wallet (Cashonize) via WalletConnect.
+
+**Implementation:**
+
+1. **New Coordinator Endpoint** (`src/coordinator/server.ts`)
+   - Added `POST /markets/:id/prepare-redemption` endpoint
+   - Builds redemption transaction with coordinator signing inputs 0, 2, 3
+   - Uses CashScript `placeholderP2PKHUnlocker()` for user's token input
+   - Returns `WcTransactionObject` for WalletConnect signing
+
+2. **Frontend Component** (`components/RedemptionPanel.tsx`)
+   - Displays winning/losing token holdings
+   - Shows MUSD payout amount (1 MUSD per winning share)
+   - Sends transaction to wallet via WalletConnect `signTransaction`
+   - Handles multi-UTXO redemption sequentially
+
+3. **MUSD Calculation Fix**
+   - Fixed formula: `musdPayoutAmount = redeemAmount * 10n`
+   - 1 share (100,000 token units) = 1 MUSD (1,000,000 base units)
+
+**Redemption Flow:**
+```
+1. User clicks "Redeem" in resolved market UI
+2. Frontend calls prepare-redemption endpoint
+3. Coordinator builds tx with placeholder for user signature
+4. Transaction sent to Cashonize via WalletConnect
+5. User signs in wallet, tx broadcasts
+6. User receives MUSD payout
+```
+
+**Files Changed:**
+- `src/coordinator/server.ts` - New prepare-redemption endpoint
+- `components/RedemptionPanel.tsx` - Redemption UI component
+- `pages/MarketDetailPage.tsx` - Integrated RedemptionPanel
+- `components/MarketDetail.tsx` - Show redemption for resolved markets
+
+---
+
+### December 25, 2025: Coordinator Cancel Fee Optimization
+
+**Fix: Reduced coordinator cancellation fee waste**
+
+The coordinator was burning large amounts of BCH as miner fees when cancelling orders because it selected any available fee UTXO regardless of size. Now uses the smallest sufficient UTXO.
+
+See "Known Challenges" section above for full details.
+
+---
 
 ### December 24, 2025: Live Price History Charts & Top Holders
 
@@ -541,4 +662,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: December 24, 2025*
+*Report generated: December 28, 2025*

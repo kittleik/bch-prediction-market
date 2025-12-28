@@ -1025,19 +1025,29 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                       </button>
                       <button
                         onClick={() => showCancelConfirmation(order)}
-                        disabled={cancellingOrderId === order.orderId || !yesTokenCategory || !noTokenCategory}
+                        disabled={cancellingOrderId === order.orderId || !yesTokenCategory || !noTokenCategory || market.status === 'resolved' || !!market.outcome}
                         className={`text-xs px-2 py-1 rounded transition-colors flex items-center gap-1 ${
                           cancellingOrderId === order.orderId
                             ? 'bg-slate-700 text-slate-400 cursor-wait'
+                            : market.status === 'resolved' || market.outcome
+                            ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
                             : 'bg-rose-900/30 text-rose-400 hover:bg-rose-900/50'
                         }`}
-                        title={!yesTokenCategory || !noTokenCategory ? 'Token categories not loaded' : 'Cancel order and reclaim funds'}
+                        title={
+                          market.status === 'resolved' || market.outcome
+                            ? 'Market has been resolved'
+                            : !yesTokenCategory || !noTokenCategory
+                            ? 'Token categories not loaded'
+                            : 'Cancel order and reclaim funds'
+                        }
                       >
                         {cancellingOrderId === order.orderId ? (
                           <>
                             <Loader2 size={12} className="animate-spin" />
                             {cancelStep === 'signing' ? 'Processing...' : cancelStep === 'confirming' ? 'Confirming...' : 'Cancelling...'}
                           </>
+                        ) : market.status === 'resolved' || market.outcome ? (
+                          <span className="text-slate-500">Resolved</span>
                         ) : (
                           <>
                             <X size={12} />

@@ -57,7 +57,8 @@ The SDK implements the full prediction market lifecycle using a **pre-mint archi
 ┌────────────────────────────────────────────────────────────┐
 │ REDEEM: Winner exchanges tokens for MUSD                   │
 │                                                            │
-│   Submit winning tokens → receive MUSD 1:1                 │
+│   User signs redemption TX in wallet (WalletConnect)       │
+│   Winning tokens → receive MUSD 1:1                        │
 │   Losing tokens are worthless                              │
 └────────────────────────────────────────────────────────────┘
 ```
@@ -239,15 +240,20 @@ await fetch(`http://localhost:3002/markets/${market.id}/resolve`, {
   }),
 });
 
-// 4. Redeem winning tokens
-await fetch(`http://localhost:3002/markets/${market.id}/redeem`, {
+// 4. Redeem winning tokens (via frontend WalletConnect)
+// Frontend calls prepare-redemption, then user signs in wallet
+const prepareResponse = await fetch(`http://localhost:3002/markets/${market.id}/prepare-redemption`, {
   method: 'POST',
   body: JSON.stringify({
-    tokenUtxo: { txid: '...', vout: 0 },
+    userAddress: 'bchtest:zp...', // User's token address
+    tokenUtxoTxid: '...',
+    tokenUtxoVout: 0,
     amount: '1000000',
-    recipient: 'bchtest:...',
   }),
 });
+const { wcTransactionObject } = await prepareResponse.json();
+// → Send wcTransactionObject to wallet via WalletConnect signTransaction
+// → User signs in Cashonize, receives MUSD payout
 ```
 
 ## Running Tests
@@ -274,6 +280,11 @@ npx tsx scripts/check-coordinator-utxos.ts
 - `@bitauth/libauth` ^3.1.0 - Cryptographic primitives
 
 ## Changelog
+
+### v2.1.0 (December 28, 2025)
+- 🆕 Frontend redemption with WalletConnect user signing
+- 🆕 New `prepare-redemption` endpoint for user-signed redemptions
+- 🆕 MUSD payout via user's own wallet (Cashonize)
 
 ### v2.0.0 (December 21, 2025)
 - 🆕 Instant market creation with pre-minted tokens

@@ -1,0 +1,383 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { Market } from '../types';
+import { useWallet, WcTransactionObject } from '../src/wallet';
+import { Trophy, AlertCircle, Loader2, ExternalLink, Wallet, CheckCircle2 } from 'lucide-react';
+import Button from './Button';
+import { ElectrumNetworkProvider } from 'cashscript';
+
+interface RedemptionPanelProps {
+  market: Market;
+  yesTokenCategory?: string;
+  noTokenCategory?: string;
+}
+
+interface TokenHoldings {
+  yesAmount: bigint;
+  noAmount: bigint;
+  yesUtxos: Array<{ txid: string; vout: number; amount: bigint }>;
+  noUtxos: Array<{ txid: string; vout: number; amount: bigint }>;
+}
+
+const TOKEN_SCALE = 100000n; // 100,000 raw units = 1 share
+
+function formatTokenAmount(amount: bigint): string {
+  const shares = Number(amount) / Number(TOKEN_SCALE);
+  return shares.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+}
+
+function formatMusd(amount: bigint): string {
+  const musd = Number(amount) / 1_000_000;
+  return musd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
+  market,
+  yesTokenCategory,
+  noTokenCategory,
+}) => {
+  const { isConnected, connect, isConnecting, tokenAddress, signTransaction } = useWallet();
+
+  // Holdings state
+  const [holdings, setHoldings] = useState<TokenHoldings | null>(null);
+  const [isLoadingHoldings, setIsLoadingHoldings] = useState(false);
+  const [holdingsError, setHoldingsError] = useState<string | null>(null);
+
+  // Redemption state
+  const [isRedeeming, setIsRedeeming] = useState(false);
+  const [redeemError, setRedeemError] = useState<string | null>(null);
+  const [redeemSuccess, setRedeemSuccess] = useState<{ txid: string; musdReceived: string } | null>(null);
+
+  const outcomeWon = market.outcome; // 'yes' or 'no'
+  const isYesWinner = outcomeWon === 'yes';
+
+  // Fetch token holdings
+  const fetchHoldings = useCallback(async () => {
+    if (!tokenAddress || !yesTokenCategory || !noTokenCategory) return;
+
+    setIsLoadingHoldings(true);
+    setHoldingsError(null);
+
+    try {
+      const provider = new ElectrumNetworkProvider('chipnet');
+      const utxos = await provider.getUtxos(tokenAddress);
+
+      const yesUtxos: Array<{ txid: string; vout: number; amount: bigint }> = [];
+      const noUtxos: Array<{ txid: string; vout: number; amount: bigint }> = [];
+      let yesAmount = 0n;
+      let noAmount = 0n;
+
+      for (const utxo of utxos) {
+        if (utxo.token?.category === yesTokenCategory) {
+          yesAmount += utxo.token.amount;
+          yesUtxos.push({ txid: utxo.txid, vout: utxo.vout, amount: utxo.token.amount });
+        } else if (utxo.token?.category === noTokenCategory) {
+          noAmount += utxo.token.amount;
+          noUtxos.push({ txid: utxo.txid, vout: utxo.vout, amount: utxo.token.amount });
+        }
+      }
+
+      setHoldings({ yesAmount, noAmount, yesUtxos, noUtxos });
+    } catch (err: any) {
+      console.error('[RedemptionPanel] Failed to fetch holdings:', err);
+      setHoldingsError(err.message || 'Failed to fetch token holdings');
+    } finally {
+      setIsLoadingHoldings(false);
+    }
+  }, [tokenAddress, yesTokenCategory, noTokenCategory]);
+
+  // Fetch on mount and when wallet connects
+  useEffect(() => {
+    if (isConnected && tokenAddress) {
+      fetchHoldings();
+    }
+  }, [isConnected, tokenAddress, fetchHoldings]);
+
+  // Calculate winning/losing amounts
+  const winningAmount = holdings ? (isYesWinner ? holdings.yesAmount : holdings.noAmount) : 0n;
+  const losingAmount = holdings ? (isYesWinner ? holdings.noAmount : holdings.yesAmount) : 0n;
+  const winningUtxos = holdings ? (isYesWinner ? holdings.yesUtxos : holdings.noUtxos) : [];
+
+  // MUSD received = 1 MUSD per share (at $1.00 price)
+  // 1 share = 100,000 raw token units (TOKEN_SCALE)
+  // 1 MUSD = 1,000,000 raw MUSD units (6 decimals)
+  // So: musdUnits = (tokenUnits / TOKEN_SCALE) * 1,000,000 = tokenUnits * 10
+  const MUSD_SCALE = 1_000_000n;
+  const musdToReceive = (winningAmount * MUSD_SCALE) / TOKEN_SCALE;
+
+  // Handle redemption - user signs via WalletConnect
+  const handleRedeem = async () => {
+    if (!winningUtxos.length || !tokenAddress) return;
+
+    setIsRedeeming(true);
+    setRedeemError(null);
+    setRedeemSuccess(null);
+
+    try {
+      const txids: string[] = [];
+      let totalMusdReceived = 0n;
+
+      // Redeem each UTXO sequentially (user signs each in wallet)
+      for (let i = 0; i < winningUtxos.length; i++) {
+        const utxo = winningUtxos[i];
+        console.log(`[RedemptionPanel] Preparing UTXO ${i + 1}/${winningUtxos.length}: ${utxo.txid}:${utxo.vout}`);
+
+        // Step 1: Get the prepared transaction from coordinator
+        const prepareResponse = await fetch(`http://localhost:3002/markets/${market.id}/prepare-redemption`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userAddress: tokenAddress,
+            tokenUtxoTxid: utxo.txid,
+            tokenUtxoVout: utxo.vout,
+            amount: utxo.amount.toString(),
+          }),
+        });
+
+        const prepareData = await prepareResponse.json();
+
+        if (!prepareResponse.ok) {
+          throw new Error(prepareData.error || prepareData.message || `Failed to prepare redemption for UTXO ${i + 1}`);
+        }
+
+        console.log(`[RedemptionPanel] Got WcTransactionObject, requesting wallet signature...`);
+
+        // Step 2: Send to wallet for user signature via WalletConnect
+        const wcTxObj = prepareData.wcTransactionObject as WcTransactionObject;
+        const signResult = await signTransaction(wcTxObj);
+
+        if (!signResult) {
+          throw new Error('Transaction was rejected or signing failed');
+        }
+
+        console.log(`[RedemptionPanel] Transaction signed and broadcast: ${signResult.signedTransactionHash}`);
+
+        txids.push(signResult.signedTransactionHash);
+        totalMusdReceived += BigInt(prepareData.musdAmount || '0');
+
+        // Small delay between transactions to let network propagate
+        if (i < winningUtxos.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      }
+
+      setRedeemSuccess({
+        txid: txids[txids.length - 1],
+        musdReceived: totalMusdReceived.toString(),
+      });
+
+      // Refresh holdings after successful redemption
+      setTimeout(fetchHoldings, 3000);
+    } catch (err: any) {
+      console.error('[RedemptionPanel] Redemption failed:', err);
+      setRedeemError(err.message || 'Redemption failed');
+      // Still refresh to show partial progress
+      setTimeout(fetchHoldings, 2000);
+    } finally {
+      setIsRedeeming(false);
+    }
+  };
+
+  return (
+    <div className="bg-market-card border border-slate-700 rounded-xl flex flex-col overflow-hidden">
+      {/* Outcome Banner */}
+      <div className={`p-6 text-center ${isYesWinner ? 'bg-emerald-900/30' : 'bg-rose-900/30'}`}>
+        <Trophy className={`w-12 h-12 mx-auto mb-3 ${isYesWinner ? 'text-emerald-400' : 'text-rose-400'}`} />
+        <h2 className={`text-2xl font-bold ${isYesWinner ? 'text-emerald-400' : 'text-rose-400'}`}>
+          {market.outcomeLabel || (isYesWinner ? 'YES' : 'NO')} Won
+        </h2>
+        <p className="text-slate-400 text-sm mt-1">Market Resolved</p>
+      </div>
+
+      {/* Content */}
+      <div className="p-5 space-y-5">
+        {/* Not Connected State */}
+        {!isConnected && (
+          <div className="text-center py-6">
+            <Wallet className="w-10 h-10 mx-auto mb-3 text-slate-500" />
+            <p className="text-slate-400 mb-4">Connect your wallet to see your position</p>
+            <Button
+              onClick={connect}
+              disabled={isConnecting}
+              className="bg-bch-green hover:bg-bch-green/90"
+            >
+              {isConnecting ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Connecting...
+                </>
+              ) : (
+                'Connect Wallet'
+              )}
+            </Button>
+          </div>
+        )}
+
+        {/* Loading State */}
+        {isConnected && isLoadingHoldings && (
+          <div className="text-center py-6">
+            <Loader2 className="w-8 h-8 mx-auto mb-3 animate-spin text-slate-500" />
+            <p className="text-slate-400">Loading your holdings...</p>
+          </div>
+        )}
+
+        {/* Error State */}
+        {isConnected && holdingsError && (
+          <div className="bg-red-900/20 border border-red-800/30 rounded-lg p-4">
+            <div className="flex items-center gap-2 text-red-400">
+              <AlertCircle className="w-5 h-5" />
+              <span>{holdingsError}</span>
+            </div>
+            <button
+              onClick={fetchHoldings}
+              className="mt-2 text-sm text-red-400 hover:text-red-300 underline"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Holdings Display */}
+        {isConnected && holdings && !isLoadingHoldings && (
+          <>
+            {/* Your Position */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wider">Your Position</h3>
+
+              {/* Winning tokens */}
+              {winningAmount > 0n ? (
+                <div className={`p-4 rounded-lg ${isYesWinner ? 'bg-emerald-900/20 border border-emerald-800/30' : 'bg-rose-900/20 border border-rose-800/30'}`}>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className={`text-xs font-medium px-2 py-0.5 rounded ${isYesWinner ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                        WINNING
+                      </span>
+                      <p className="mt-2 text-white font-medium">
+                        {formatTokenAmount(winningAmount)} {isYesWinner ? 'YES' : 'NO'} shares
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-slate-400 text-sm">Redeemable for</p>
+                      <p className={`text-lg font-bold ${isYesWinner ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        ${formatMusd(musdToReceive)} MUSD
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700">
+                  <p className="text-slate-400">
+                    You don't hold any winning tokens
+                  </p>
+                </div>
+              )}
+
+              {/* Losing tokens */}
+              {losingAmount > 0n && (
+                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-600/50 text-slate-400">
+                        LOSING
+                      </span>
+                      <p className="mt-2 text-slate-400">
+                        {formatTokenAmount(losingAmount)} {isYesWinner ? 'NO' : 'YES'} shares
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-slate-500 text-sm">No value</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* No tokens at all */}
+              {winningAmount === 0n && losingAmount === 0n && (
+                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700 text-center">
+                  <p className="text-slate-400">
+                    You don't hold any tokens for this market
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Redemption Action */}
+            {winningAmount > 0n && !redeemSuccess && (
+              <div className="pt-2">
+                {redeemError && (
+                  <div className="mb-4 bg-red-900/20 border border-red-800/30 rounded-lg p-3">
+                    <div className="flex items-center gap-2 text-red-400 text-sm">
+                      <AlertCircle className="w-4 h-4" />
+                      <span>{redeemError}</span>
+                    </div>
+                  </div>
+                )}
+
+                <Button
+                  onClick={handleRedeem}
+                  disabled={isRedeeming}
+                  className={`w-full py-3 ${isYesWinner ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-rose-600 hover:bg-rose-500'}`}
+                >
+                  {isRedeeming ? (
+                    <>
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                      Awaiting wallet signature...
+                    </>
+                  ) : (
+                    <>
+                      Redeem ${formatMusd(musdToReceive)} MUSD
+                    </>
+                  )}
+                </Button>
+                <p className="mt-2 text-xs text-slate-500 text-center">
+                  You will sign this transaction in your wallet
+                </p>
+
+                {winningUtxos.length > 1 && (
+                  <p className="mt-2 text-xs text-slate-500 text-center">
+                    Will redeem all {winningUtxos.length} token UTXOs sequentially.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Success State */}
+            {redeemSuccess && (
+              <div className="bg-emerald-900/20 border border-emerald-800/30 rounded-lg p-4">
+                <div className="flex items-center gap-2 text-emerald-400 mb-2">
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span className="font-medium">Redemption Successful!</span>
+                </div>
+                <p className="text-slate-300 text-sm mb-3">
+                  You received <strong>${formatMusd(BigInt(redeemSuccess.musdReceived))}</strong> MUSD
+                </p>
+                <a
+                  href={`https://chipnet.imaginary.cash/tx/${redeemSuccess.txid}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-sm text-emerald-400 hover:text-emerald-300"
+                >
+                  View transaction
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+
+                {winningAmount > 0n && (
+                  <Button
+                    onClick={() => {
+                      setRedeemSuccess(null);
+                      fetchHoldings();
+                    }}
+                    className="w-full mt-4 bg-slate-700 hover:bg-slate-600"
+                  >
+                    Redeem More
+                  </Button>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default RedemptionPanel;

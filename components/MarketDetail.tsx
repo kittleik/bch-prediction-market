@@ -6,6 +6,7 @@ import OrderBook from './OrderBook';
 import TradeForm from './TradeForm';
 import MarketTabs from './MarketTabs';
 import MarketInfoModal from './MarketInfoModal';
+import RedemptionPanel from './RedemptionPanel';
 import { getOrderBook, getMultiOutcomeHistory } from '../constants';
 import { getMarketPriceHistory, PriceHistoryPoint } from '../src/services/orderBookApi';
 import { ArrowLeft, Share2, Star, Info, BarChart3 } from 'lucide-react';
@@ -222,31 +223,42 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
           />
         </div>
 
-        {/* Right Column: Trading & OrderBook (4/12) */}
+        {/* Right Column: Trading & OrderBook OR Redemption (4/12) */}
         <div className="lg:col-span-4 space-y-6">
-          <div className="h-auto">
-            <TradeForm 
-              market={market} 
-              relatedMarkets={relatedMarkets} 
-              onNavigate={onNavigate} 
-              onOpenInfo={() => setIsInfoModalOpen(true)}
-              selectedSide={selectedSide}
-              onSideChange={setSelectedSide}
-              marketId={marketId}
+          {/* Show RedemptionPanel for resolved markets, TradeForm + OrderBook otherwise */}
+          {market.status === 'resolved' || market.outcome ? (
+            <RedemptionPanel
+              market={market}
               yesTokenCategory={yesTokenCategory}
               noTokenCategory={noTokenCategory}
             />
-          </div>
-          <div className="h-[450px]">
-            <OrderBook
-              bids={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).bids}
-              asks={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).asks}
-              market={market}
-              selectedSide={selectedSide}
-              marketId={marketId}
-              useLiveData={useLiveOrderBook}
-            />
-          </div>
+          ) : (
+            <>
+              <div className="h-auto">
+                <TradeForm
+                  market={market}
+                  relatedMarkets={relatedMarkets}
+                  onNavigate={onNavigate}
+                  onOpenInfo={() => setIsInfoModalOpen(true)}
+                  selectedSide={selectedSide}
+                  onSideChange={setSelectedSide}
+                  marketId={marketId}
+                  yesTokenCategory={yesTokenCategory}
+                  noTokenCategory={noTokenCategory}
+                />
+              </div>
+              <div className="h-[450px]">
+                <OrderBook
+                  bids={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).bids}
+                  asks={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).asks}
+                  market={market}
+                  selectedSide={selectedSide}
+                  marketId={marketId}
+                  useLiveData={useLiveOrderBook}
+                />
+              </div>
+            </>
+          )}
         </div>
 
       </div>

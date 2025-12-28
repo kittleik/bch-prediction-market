@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Wallet, Smartphone, Laptop, ExternalLink, Loader2, Copy, Check } from 'lucide-react';
+import { X, Wallet, Smartphone, ExternalLink, Loader2, Copy, Check } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import Button from './Button';
 
@@ -133,7 +133,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                     </div>
                     <div className="text-left">
                       <p className="text-white font-semibold">WalletConnect</p>
-                      <p className="text-slate-500 text-xs">Paytaca, Electron Cash, etc.</p>
+                      <p className="text-slate-500 text-xs">Connect with Cashonize</p>
                     </div>
                   </div>
                   
@@ -184,25 +184,17 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
 
           {/* Supported wallets */}
           <div className="pt-4 border-t border-slate-700/50">
-            <p className="text-slate-500 text-xs uppercase tracking-wider font-semibold mb-3">Supported wallets</p>
+            <p className="text-slate-500 text-xs uppercase tracking-wider font-semibold mb-3">Supported wallet</p>
             <div className="flex items-center gap-4">
-              <a 
-                href="https://paytaca.com" 
-                target="_blank" 
+              <a
+                href="https://cashonize.com"
+                target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
               >
                 <Smartphone size={14} />
-                Paytaca
-              </a>
-              <a 
-                href="https://electroncash.org" 
-                target="_blank" 
-                rel="noopener noreferrer"
-                className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
-              >
-                <Laptop size={14} />
-                Electron Cash
+                Cashonize
+                <ExternalLink size={12} className="text-slate-500" />
               </a>
             </div>
           </div>

@@ -100,6 +100,55 @@ function SettleButton({ wcTransactionObj }) {
 }
 ```
 
+### 5. Sign redemption transactions
+
+After a market resolves, users can redeem winning tokens for MUSD by signing a transaction prepared by the coordinator:
+
+```tsx
+import { useWallet } from './src/wallet';
+
+function RedeemButton({ marketId, tokenUtxo }) {
+  const { tokenAddress, signTransaction } = useWallet();
+  const [isRedeeming, setIsRedeeming] = useState(false);
+
+  const handleRedeem = async () => {
+    setIsRedeeming(true);
+    try {
+      // Step 1: Get prepared transaction from coordinator
+      const response = await fetch(
+        `http://localhost:3002/markets/${marketId}/prepare-redemption`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userAddress: tokenAddress,
+            tokenUtxoTxid: tokenUtxo.txid,
+            tokenUtxoVout: tokenUtxo.vout,
+            amount: tokenUtxo.amount.toString(),
+          }),
+        }
+      );
+      const { wcTransactionObject, musdAmount } = await response.json();
+
+      // Step 2: User signs in wallet
+      const result = await signTransaction(wcTransactionObject);
+      if (result) {
+        console.log('Redeemed:', result.signedTransactionHash);
+        console.log('MUSD received:', musdAmount);
+      }
+    } finally {
+      setIsRedeeming(false);
+    }
+  };
+
+  return (
+    <button onClick={handleRedeem} disabled={isRedeeming}>
+      {isRedeeming ? 'Sign in wallet...' : 'Redeem MUSD'}
+    </button>
+  );
+}
+```
+
 ## Configuration
 
 Set environment variables:
@@ -116,8 +165,9 @@ VITE_ORDERBOOK_API=http://localhost:3000
 
 | Wallet | Platform | Status |
 |--------|----------|--------|
-| [Paytaca](https://paytaca.com) | Mobile | Supported |
-| [Electron Cash](https://electroncash.org) | Desktop | Supported |
+| [Cashonize](https://cashonize.com) | Web/Mobile | ✅ Supported |
+
+> **Note:** Cashonize is currently the only supported wallet. Other BCH wallets with WalletConnect support (Paytaca, Electron Cash) have compatibility issues with the BCH WalletConnect spec.
 
 ## WalletConnect Methods
 

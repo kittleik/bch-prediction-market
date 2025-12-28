@@ -15,19 +15,22 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { serve } from '@hono/node-server';
-import { 
-  ElectrumNetworkProvider, 
-  TransactionBuilder, 
-  SignatureTemplate 
+import {
+  ElectrumNetworkProvider,
+  TransactionBuilder,
+  SignatureTemplate,
+  placeholderP2PKHUnlocker,
 } from 'cashscript';
+import { stringify } from '@bitauth/libauth';
 import {
   decodeCashAddress,
   encodeCashAddress,
   CashAddressType,
   hash160,
   binToHex,
+  cashAddressToLockingBytecode,
 } from '@bitauth/libauth';
-import { coordinator, oracle, hexToBin, alice, bob } from '../../scripts/common.js';
+import { coordinator, oracle, hexToBin, alice, bob, signResolution } from '../../scripts/common.js';
 import { MarketFactory, createMarketFactory } from '../sdk/MarketFactory.js';
 import {
   MUSD_CATEGORY,
@@ -150,7 +153,8 @@ interface StoredMarket {
   
   // Status: 'active' immediately after creation (instant markets)
   // Legacy 'pending' status no longer used for new markets
-  status: 'pending' | 'active';
+  // 'resolved' when market has been resolved with an outcome
+  status: 'pending' | 'active' | 'resolved';
   
   // Linked markets fields (when part of a multi-outcome group)
   linkedGroupId?: string;        // ID of the LinkedMarkets group
@@ -2130,66 +2134,148 @@ app.post('/markets/:id/resolve', async (c) => {
     
     console.log(`\n[Coordinator] Resolving market ${id}...`);
     console.log(`Outcome: ${outcome === 1 ? 'YES wins' : 'NO wins'}`);
-    
-    // Reconstruct the contract instance
-    const yesCategoryBytes = hexToBin(storedMarket.yesCategory);
-    const noCategoryBytes = hexToBin(storedMarket.noCategory);
-    const musdCategoryBytes = getMusdCategoryBytes();
-    
-    const contract = new Contract(
-      ConditionalTokensArtifact,
-      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock), musdCategoryBytes],
-      { provider },
-    );
-    
+
+    // Use stored contract address - derive token address properly using libauth
+    const storedContractAddress = storedMarket.contractAddress!;
+    let storedTokenAddress = storedMarket.tokenAddress;
+
+    // If token address not stored, derive it from contract address
+    if (!storedTokenAddress) {
+      // Decode the P2SH32 address to get the payload
+      const decoded = decodeCashAddress(storedContractAddress);
+      if (typeof decoded === 'string') {
+        return c.json({ error: `Invalid contract address: ${decoded}` }, 500);
+      }
+      // Re-encode as P2SH with tokens - the hash size (32) is determined by payload length
+      const encoded = encodeCashAddress({
+        prefix: 'bchtest',
+        type: CashAddressType.p2shWithTokens,
+        payload: decoded.payload,
+      });
+      if (typeof encoded === 'string') {
+        return c.json({ error: `Failed to encode token address: ${encoded}` }, 500);
+      }
+      storedTokenAddress = encoded.address;
+    }
+
+    console.log(`[Coordinator] Stored contract address: ${storedContractAddress}`);
+    console.log(`[Coordinator] Token address: ${storedTokenAddress}`);
+
+    // Query UTXOs at the stored token address (bypass contract reconstruction)
+    const contractUtxos = await provider.getUtxos(storedTokenAddress);
+    console.log(`[Coordinator] UTXOs at contract: ${contractUtxos.length}`);
+
+    // Find the state NFT (mutable capability)
+    const stateNftUtxo = contractUtxos.find(u => u.token?.nft?.capability === 'mutable');
+    if (!stateNftUtxo) {
+      console.log(`[Coordinator] No mutable NFT found. Available UTXOs:`);
+      for (const utxo of contractUtxos) {
+        console.log(`  - ${utxo.txid}:${utxo.vout} | ${utxo.satoshis} sats | category: ${utxo.token?.category || 'none'} | nft: ${utxo.token?.nft?.capability || 'none'}`);
+      }
+      return c.json({
+        error: 'Contract state NFT not found',
+        message: 'The market may have already been resolved or the state NFT is missing',
+        contractAddress: storedTokenAddress,
+        utxosFound: contractUtxos.length,
+      }, 500);
+    }
+
+    console.log(`[Coordinator] Found state NFT: ${stateNftUtxo.txid}:${stateNftUtxo.vout}`);
+    console.log(`  Satoshis: ${stateNftUtxo.satoshis}`);
+    console.log(`  Category: ${stateNftUtxo.token?.category}`);
+    console.log(`  Commitment: ${stateNftUtxo.token?.nft?.commitment || 'none'}`);
+
+    // Ensure satoshis is BigInt for TransactionBuilder compatibility
+    const normalizedUtxo = {
+      ...stateNftUtxo,
+      satoshis: BigInt(stateNftUtxo.satoshis),
+    };
+
     // Get current block height
     const currentBlock = await provider.getBlockHeight();
     console.log(`Current block: ${currentBlock}`);
     console.log(`Min resolution block: ${storedMarket.minResolutionBlock}`);
-    
-    // Use current block for resolution (must be >= minResolutionBlock)
+
+    // Use current block for resolution
     const resolutionBlock = Math.max(currentBlock, storedMarket.minResolutionBlock);
-    
-    // Create ActiveMarket object for the SDK
-    const activeMarket: ActiveMarket = {
-      id: storedMarket.id,
-      question: storedMarket.question,
-      oraclePk: oracle.publicKey,
-      minResolutionBlock: storedMarket.minResolutionBlock,
-      status: MarketActivationStatus.Active,
-      yesCategory: {
-        categoryId: yesCategoryBytes,
-        categoryHex: storedMarket.yesCategory,
-        genesisTxid: storedMarket.yesCategoryTxid!,
-      },
-      noCategory: {
-        categoryId: noCategoryBytes,
-        categoryHex: storedMarket.noCategory,
-        genesisTxid: storedMarket.noCategoryTxid!,
-      },
-      contract,
-      address: contract.address,
-      tokenAddress: contract.tokenAddress,
-      createdAt: new Date(storedMarket.createdAt),
-      activatedAt: storedMarket.activatedAt ? new Date(storedMarket.activatedAt) : new Date(),
-      genesisTxid: storedMarket.genesisTxid!,
-      yesMintingNftUtxo: storedMarket.yesMintingNftUtxo!,
-      noMintingNftUtxo: storedMarket.noMintingNftUtxo!,
-      yesMintedSupply: BigInt(storedMarket.yesMintedSupply || '0'),
-      noMintedSupply: BigInt(storedMarket.noMintedSupply || '0'),
-    };
-    
-    // Call the SDK to resolve the market
-    const txid = await factory.resolveMarket(
-      activeMarket,
-      oracle,
+
+    // Build resolution message and signature
+    const { message, signature } = signResolution(
+      oracle.privateKey,
       resolutionBlock,
-      outcome as MarketOutcome,
+      outcome as 0 | 1,
     );
-    
+
+    // Create new state commitment: resolved=0x01, outcome, blockHeight
+    const newState = new Uint8Array(6);
+    newState[0] = 0x01; // resolved
+    newState[1] = outcome as number;
+    new DataView(newState.buffer).setUint32(2, resolutionBlock, true);
+
+    // Reconstruct contract for unlock function
+    // IMPORTANT: Use stored oracle public key, not current environment's oracle
+    const yesCategoryBytes = hexToBin(storedMarket.yesCategory);
+    const noCategoryBytes = hexToBin(storedMarket.noCategory);
+    const musdCategoryBytes = getMusdCategoryBytes();
+    const storedOraclePk = hexToBin(storedMarket.oraclePk);
+
+    // Debug: compare parameters
+    const currentOraclePkHex = Buffer.from(oracle.publicKey).toString('hex');
+    console.log(`[Coordinator] Stored oracle PK: ${storedMarket.oraclePk}`);
+    console.log(`[Coordinator] Current oracle PK: ${currentOraclePkHex}`);
+    console.log(`[Coordinator] Oracle PKs match: ${storedMarket.oraclePk === currentOraclePkHex}`);
+    console.log(`[Coordinator] YES category: ${storedMarket.yesCategory}`);
+    console.log(`[Coordinator] NO category: ${storedMarket.noCategory}`);
+    console.log(`[Coordinator] MUSD category: ${binToHex(musdCategoryBytes)}`);
+    console.log(`[Coordinator] Min resolution block: ${storedMarket.minResolutionBlock}`);
+
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, storedOraclePk, BigInt(storedMarket.minResolutionBlock), musdCategoryBytes],
+      { provider },
+    );
+
+    // Calculate output amount (use already normalized satoshis)
+    const FEE = 1000n;
+    const DUST = 1000n;
+    const outputAmount = normalizedUtxo.satoshis > (FEE + DUST)
+      ? normalizedUtxo.satoshis - FEE
+      : DUST;
+
+    // Use the reconstructed contract's tokenAddress for the output
+    // This ensures the locking bytecode matches exactly
+    console.log(`[Coordinator] Stored token address: ${storedTokenAddress}`);
+    console.log(`[Coordinator] Contract token address: ${contract.tokenAddress}`);
+    console.log(`[Coordinator] Addresses match: ${storedTokenAddress === contract.tokenAddress}`);
+    console.log(`[Coordinator] Output amount: ${outputAmount}`);
+
+    // Build resolution transaction using contract.tokenAddress
+    // which guarantees the same locking bytecode as the contract
+    const tx = new TransactionBuilder({ provider })
+      .addInput(normalizedUtxo, contract.unlock.resolve(signature, message))
+      .addOutput({
+        to: contract.tokenAddress,
+        amount: outputAmount,
+        token: {
+          category: normalizedUtxo.token!.category,
+          amount: 0n,
+          nft: {
+            capability: 'mutable',
+            commitment: binToHex(newState),
+          },
+        },
+      })
+      .setLocktime(resolutionBlock);
+
+    const result = await tx.send();
+    const txid = typeof result === 'string' ? result : result.txid;
+
+    console.log(`[Coordinator] Resolution TX: ${txid}`);
+
     // Update stored market
     storedMarket.outcome = outcome === 1 ? 'yes' : 'no';
-    
+    storedMarket.status = 'resolved';
+
     // Update database
     try {
       await dbResolveMarket(id, outcome, txid);
@@ -2260,22 +2346,23 @@ app.post('/markets/:id/redeem', async (c) => {
     console.log(`Token UTXO: ${tokenUtxoTxid}:${tokenUtxoVout}`);
     console.log(`Amount: ${amount}`);
     
-    // Reconstruct the contract instance
+    // Reconstruct the contract instance using stored oracle public key
     const yesCategoryBytes = hexToBin(storedMarket.yesCategory!);
     const noCategoryBytes = hexToBin(storedMarket.noCategory!);
     const musdCategoryBytes = getMusdCategoryBytes();
-    
+    const storedOraclePk = hexToBin(storedMarket.oraclePk);
+
     const contract = new Contract(
       ConditionalTokensArtifact,
-      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(storedMarket.minResolutionBlock), musdCategoryBytes],
+      [yesCategoryBytes, noCategoryBytes, storedOraclePk, BigInt(storedMarket.minResolutionBlock), musdCategoryBytes],
       { provider },
     );
-    
+
     // Create ActiveMarket object
     const activeMarket: ActiveMarket = {
       id: storedMarket.id,
       question: storedMarket.question,
-      oraclePk: oracle.publicKey,
+      oraclePk: storedOraclePk,
       minResolutionBlock: storedMarket.minResolutionBlock,
       status: MarketActivationStatus.Active,
       yesCategory: {
@@ -2301,41 +2388,66 @@ app.post('/markets/:id/redeem', async (c) => {
     };
     
     // Get the token UTXO details
-    // Note: In production, the user would provide a signed transaction
-    // For demo, we use alice/bob wallets based on winning token type
+    // For demo, we look for the token in alice AND bob's wallets
+    // since those are the only wallets coordinator can sign for
     const winningOutcome = storedMarket.outcome;
-    const winningWallet = winningOutcome === 'yes' ? alice : bob;
-    
-    // Get user's token UTXOs
-    const userTokens = await provider.getUtxos(toTokenAddress(userAddress));
-    const winningCategory = winningOutcome === 'yes' 
-      ? storedMarket.yesCategoryTxid 
+    const winningCategory = winningOutcome === 'yes'
+      ? storedMarket.yesCategoryTxid
       : storedMarket.noCategoryTxid;
-    
-    const tokenUtxo = userTokens.find(u => 
-      u.txid === tokenUtxoTxid && 
+
+    // Look for the token in alice's wallet
+    const aliceTokens = await provider.getUtxos(alice.tokenAddress);
+    let tokenUtxo = aliceTokens.find(u =>
+      u.txid === tokenUtxoTxid &&
       u.vout === tokenUtxoVout &&
       u.token?.category === winningCategory
     );
-    
+    let tokenOwnerWallet = alice;
+
+    // If not in alice's wallet, check bob's wallet
     if (!tokenUtxo) {
-      return c.json({ 
-        error: 'Token UTXO not found',
-        message: 'Could not find the specified token UTXO, or it does not contain winning tokens',
-        expectedCategory: winningCategory,
+      const bobTokens = await provider.getUtxos(bob.tokenAddress);
+      tokenUtxo = bobTokens.find(u =>
+        u.txid === tokenUtxoTxid &&
+        u.vout === tokenUtxoVout &&
+        u.token?.category === winningCategory
+      );
+      tokenOwnerWallet = bob;
+    }
+
+    // If still not found, check if user's address matches alice or bob
+    if (!tokenUtxo) {
+      const userTokenAddr = toTokenAddress(userAddress);
+      if (userTokenAddr === alice.tokenAddress || userTokenAddr === bob.tokenAddress) {
+        // User IS alice or bob, but token UTXO not found
+        return c.json({
+          error: 'Token UTXO not found',
+          message: 'Could not find the specified token UTXO in your wallet',
+          expectedCategory: winningCategory,
+        }, 400);
+      }
+
+      // User is not alice/bob - can't sign for them in demo mode
+      return c.json({
+        error: 'Demo mode limitation',
+        message: 'In demo mode, only tokens in alice/bob demo wallets can be redeemed. Your tokens are in a different wallet.',
+        hint: 'Import alice or bob seed phrase to use demo redemption',
+        aliceAddress: alice.tokenAddress,
+        bobAddress: bob.tokenAddress,
+        yourAddress: userTokenAddr,
       }, 400);
     }
-    
+
+    console.log(`[Coordinator] Token found in ${tokenOwnerWallet === alice ? 'alice' : 'bob'}'s wallet`);
+
     // Call the SDK to redeem tokens
-    // userAddress might be a BCH address, so convert to token address for MUSD payout
-    const recipientTokenAddress = toTokenAddress(userAddress);
-    
+    // MUSD must go to the same address that owns the tokens (contract requirement)
     const result = await factory.redeemTokens(
       activeMarket,
       tokenUtxo,
       BigInt(amount),
-      winningWallet,  // For demo, use alice/bob - in production, user would sign
-      recipientTokenAddress,  // Send MUSD to token address
+      tokenOwnerWallet,
+      tokenOwnerWallet.tokenAddress,  // MUSD must go to token owner (contract requirement)
     );
     
     console.log(`[Coordinator] Redemption successful!`);
@@ -2352,8 +2464,247 @@ app.post('/markets/:id/redeem', async (c) => {
     
   } catch (error: any) {
     console.error('[Coordinator] Redemption failed:', error);
-    return c.json({ 
+    return c.json({
       error: 'Token redemption failed',
+      message: error.message,
+    }, 500);
+  }
+});
+
+/**
+ * Prepare redemption transaction for user signing via WalletConnect
+ *
+ * This endpoint builds a transaction that the user signs in their wallet (Cashonize).
+ * The coordinator signs its inputs (MUSD + BCH), user signs their token input.
+ *
+ * Body: {
+ *   userAddress: string,      // User's token address (where tokens are held)
+ *   tokenUtxoTxid: string,    // TXID of the user's token UTXO
+ *   tokenUtxoVout: number,    // Vout of the user's token UTXO
+ *   amount: string            // Amount of tokens to redeem
+ * }
+ *
+ * Returns: WcTransactionObject for signTransaction via WalletConnect
+ */
+app.post('/markets/:id/prepare-redemption', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { userAddress, tokenUtxoTxid, tokenUtxoVout, amount } = body;
+
+    // Validate inputs
+    if (!userAddress || !tokenUtxoTxid || tokenUtxoVout === undefined || !amount) {
+      return c.json({
+        error: 'Missing required fields',
+        required: ['userAddress', 'tokenUtxoTxid', 'tokenUtxoVout', 'amount'],
+      }, 400);
+    }
+
+    const storedMarket = marketRegistry.get(id);
+    if (!storedMarket) {
+      return c.json({ error: 'Market not found' }, 404);
+    }
+
+    if (storedMarket.outcome === undefined) {
+      return c.json({
+        error: 'Market not resolved',
+        message: 'Market must be resolved before redemption',
+      }, 400);
+    }
+
+    console.log(`\n[Coordinator] Preparing redemption TX for market ${id}...`);
+    console.log(`User: ${userAddress}`);
+    console.log(`Token UTXO: ${tokenUtxoTxid}:${tokenUtxoVout}`);
+    console.log(`Amount: ${amount}`);
+
+    // Reconstruct the contract instance
+    const yesCategoryBytes = hexToBin(storedMarket.yesCategory!);
+    const noCategoryBytes = hexToBin(storedMarket.noCategory!);
+    const musdCategoryBytes = getMusdCategoryBytes();
+    const storedOraclePk = hexToBin(storedMarket.oraclePk);
+
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, storedOraclePk, BigInt(storedMarket.minResolutionBlock), musdCategoryBytes],
+      { provider },
+    );
+
+    // Get contract UTXO with state NFT
+    const contractUtxos = await contract.getUtxos();
+    const contractUtxo = contractUtxos.find(u => u.token?.nft);
+    if (!contractUtxo) {
+      return c.json({ error: 'Contract state NFT not found' }, 500);
+    }
+
+    // Verify market is resolved
+    const commitment = contractUtxo.token?.nft?.commitment;
+    const commitmentBytes = typeof commitment === 'string'
+      ? hexToBin(commitment)
+      : commitment;
+    if (!commitmentBytes || commitmentBytes[0] !== 0x01) {
+      return c.json({ error: 'Market not yet resolved on-chain' }, 400);
+    }
+
+    // Determine winning token category
+    const winningOutcome = storedMarket.outcome;
+    const winningCategory = winningOutcome === 'yes'
+      ? storedMarket.yesCategoryTxid
+      : storedMarket.noCategoryTxid;
+
+    // Get user's token UTXO
+    const userTokenAddr = toTokenAddress(userAddress);
+    const userTokens = await provider.getUtxos(userTokenAddr);
+    const tokenUtxo = userTokens.find(u =>
+      u.txid === tokenUtxoTxid &&
+      u.vout === tokenUtxoVout &&
+      u.token?.category === winningCategory
+    );
+
+    if (!tokenUtxo) {
+      return c.json({
+        error: 'Token UTXO not found',
+        message: 'Could not find the specified token UTXO in your wallet',
+        expectedCategory: winningCategory,
+      }, 400);
+    }
+
+    const redeemAmount = BigInt(amount);  // Raw token units being redeemed
+
+    // Calculate MUSD payout: 1 share = $1 MUSD
+    // TOKEN_SCALE = 100,000 (1 share = 100,000 raw token units)
+    // MUSD has 6 decimals (1 MUSD = 1,000,000 raw units)
+    // So: musdPayout = redeemAmount * 10 (or equivalently: redeemAmount * MUSD_SCALE / TOKEN_SCALE)
+    const musdPayoutAmount = redeemAmount * 10n;
+
+    // Get coordinator's MUSD for payout
+    const coordinatorTokenUtxos = await provider.getUtxos(coordinator.tokenAddress);
+    const musdUtxo = coordinatorTokenUtxos.find(u =>
+      u.token?.category === MUSD_CATEGORY_TXID &&
+      BigInt(u.token?.amount || 0) >= musdPayoutAmount
+    );
+
+    if (!musdUtxo) {
+      return c.json({
+        error: 'Insufficient MUSD',
+        message: `Coordinator needs at least ${formatMusd(musdPayoutAmount)} MUSD for payout`,
+      }, 500);
+    }
+
+    // Get coordinator BCH for fees
+    const coordinatorBchUtxos = await provider.getUtxos(coordinator.address);
+    const feeUtxo = coordinatorBchUtxos.find(u => u.satoshis >= 5000n && !u.token);
+    if (!feeUtxo) {
+      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+    }
+
+    console.log(`[Coordinator] Building transaction...`);
+    console.log(`  Contract UTXO: ${contractUtxo.txid}:${contractUtxo.vout}`);
+    console.log(`  Token UTXO: ${tokenUtxo.txid}:${tokenUtxo.vout}`);
+    console.log(`  MUSD UTXO: ${musdUtxo.txid}:${musdUtxo.vout}`);
+    console.log(`  Fee UTXO: ${feeUtxo.txid}:${feeUtxo.vout}`);
+
+    // Build transaction with placeholder for user's signature
+    const coordinatorSig = new SignatureTemplate(coordinator.privateKey);
+    const userPlaceholder = placeholderP2PKHUnlocker(userTokenAddr);
+
+    const tokenAmount = BigInt(tokenUtxo.token?.amount || 0);
+    const musdUtxoAmount = BigInt(musdUtxo.token?.amount || 0);
+    const hasTokenChange = tokenAmount > redeemAmount;
+    const hasMusdChange = musdUtxoAmount > musdPayoutAmount;
+
+    const tx = new TransactionBuilder({
+      provider,
+      allowImplicitFungibleTokenBurn: true,
+    })
+      // Input 0: Contract UTXO (state NFT) - covenant unlock
+      .addInput(contractUtxo, contract.unlock.redeem(redeemAmount))
+      // Input 1: User's tokens - PLACEHOLDER (user signs this in wallet)
+      .addInput(tokenUtxo, userPlaceholder)
+      // Input 2: Coordinator's MUSD (escrow) - coordinator signs
+      .addInput(musdUtxo, coordinatorSig.unlockP2PKH())
+      // Input 3: Coordinator BCH for fees - coordinator signs
+      .addInput(feeUtxo, coordinatorSig.unlockP2PKH())
+
+      // Output 0: Contract continues (state NFT)
+      .addOutput({
+        to: contract.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: contractUtxo.token!.category,
+          amount: 0n,
+          nft: {
+            capability: 'mutable',
+            commitment: contractUtxo.token!.nft!.commitment || '',
+          },
+        },
+      })
+      // Output 1: MUSD to user (must match input 1's lockingBytecode per contract)
+      .addOutput({
+        to: userTokenAddr,
+        amount: 800n,
+        token: {
+          category: MUSD_CATEGORY_TXID,
+          amount: musdPayoutAmount,
+        },
+      });
+
+    // Handle token change (if partial redemption)
+    if (hasTokenChange) {
+      tx.addOutput({
+        to: userTokenAddr,
+        amount: 1000n,
+        token: {
+          category: tokenUtxo.token!.category,
+          amount: tokenAmount - redeemAmount,
+        },
+      });
+    }
+
+    // Handle MUSD change back to coordinator
+    if (hasMusdChange) {
+      tx.addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: MUSD_CATEGORY_TXID,
+          amount: musdUtxoAmount - musdPayoutAmount,
+        },
+      });
+    }
+
+    // Calculate BCH change
+    const totalInputBch = feeUtxo.satoshis + contractUtxo.satoshis + tokenUtxo.satoshis + musdUtxo.satoshis;
+    let totalOutputBch = 1000n + 800n;
+    if (hasTokenChange) totalOutputBch += 1000n;
+    if (hasMusdChange) totalOutputBch += 1000n;
+    const fee = 3000n;
+    const bchChange = totalInputBch - totalOutputBch - fee;
+
+    if (bchChange > 546n) {
+      tx.addOutput({ to: coordinator.address, amount: bchChange });
+    }
+
+    // Generate WalletConnect transaction object
+    const wcTransactionObj = tx.generateWcTransactionObject({
+      broadcast: true,
+      userPrompt: `Redeem ${formatMusd(redeemAmount)} MUSD from prediction market`,
+    });
+
+    console.log(`[Coordinator] Transaction prepared for user signing`);
+
+    // Return the transaction object (use stringify for BigInt serialization)
+    return c.json({
+      success: true,
+      marketId: id,
+      wcTransactionObject: JSON.parse(stringify(wcTransactionObj)),
+      musdAmount: musdPayoutAmount.toString(),
+      userAddress: userTokenAddr,
+    });
+
+  } catch (error: any) {
+    console.error('[Coordinator] Prepare redemption failed:', error);
+    return c.json({
+      error: 'Failed to prepare redemption transaction',
       message: error.message,
     }, 500);
   }
@@ -3708,14 +4059,15 @@ app.post('/linked-markets/:id/resolve', async (c) => {
         const oracleMessage = new Uint8Array([outcomeValue]);
         const oracleSignature = oracle.signSchnorr(oracleMessage);
         
-        // Get contract UTXO
+        // Get contract UTXO - use stored oracle public key
         const yesCategoryBytes = hexToBin(market.yesCategory!);
         const noCategoryBytes = hexToBin(market.noCategory!);
         const musdCategoryBytes = getMusdCategoryBytes();
-        
+        const storedOraclePk = hexToBin(market.oraclePk);
+
         const contract = new Contract(
           ConditionalTokensArtifact,
-          [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(market.minResolutionBlock), musdCategoryBytes],
+          [yesCategoryBytes, noCategoryBytes, storedOraclePk, BigInt(market.minResolutionBlock), musdCategoryBytes],
           { provider },
         );
         
@@ -3929,8 +4281,13 @@ app.post('/orders/cancel', async (c) => {
     console.log(`  Found UTXO: ${covenantUtxo.satoshis} sats, ${covenantUtxo.token?.amount} tokens`);
 
     // Get coordinator's BCH UTXOs for fees
+    // IMPORTANT: Use the SMALLEST sufficient UTXO because the contract only allows
+    // 1 output (no change). Everything from inputs minus output becomes miner fee!
     const coordUtxos = await provider.getUtxos(coordinator.tokenAddress);
-    const feeUtxo = coordUtxos.find((u) => !u.token && u.satoshis >= 2000n);
+    const bchUtxos = coordUtxos
+      .filter((u) => !u.token && u.satoshis >= 2000n)
+      .sort((a, b) => Number(a.satoshis - b.satoshis)); // Sort ascending by size
+    const feeUtxo = bchUtxos[0]; // Use smallest sufficient UTXO
 
     if (!feeUtxo) {
       return c.json({ error: 'Coordinator has no BCH for transaction fees' }, 500);
@@ -4023,6 +4380,11 @@ serve({
 
 console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
 
+// Helper to reverse byte order of hex string (big-endian txid to little-endian category)
+function reverseBytesHex(hex: string): string {
+  return hex.match(/.{2}/g)?.reverse().join('') || hex;
+}
+
 // Load markets and events from database on startup
 (async () => {
   try {
@@ -4030,22 +4392,35 @@ console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
     const dbMarkets = await getAllMarketsFromDb();
     for (const market of dbMarkets) {
       // Convert DB market to StoredMarket format
-      // Note: DB uses snake_case (yes_category), StoredMarket uses camelCase
+      // Note: DB stores txid format (big-endian), but yesCategory needs little-endian
+      // The database yes_category field may contain txid OR category format depending on source
+      const yesTxid = market.yes_category || undefined;
+      const noTxid = market.no_category || undefined;
+
+      // Convert txid (big-endian) to category (little-endian) for contract reconstruction
+      const yesCategory = yesTxid ? reverseBytesHex(yesTxid) : undefined;
+      const noCategory = noTxid ? reverseBytesHex(noTxid) : undefined;
+
+      // Determine outcome and status
+      const outcome = market.outcome === 1 ? 'yes' : market.outcome === 0 ? 'no' : undefined;
+      // If outcome is set, status is 'resolved'; otherwise use DB status
+      const status = outcome ? 'resolved' : (market.status as 'pending' | 'active' | 'resolved');
+
       const storedMarket: StoredMarket = {
         id: market.id,
         question: market.question,
         oraclePk: Buffer.from(oracle.publicKey).toString('hex'),
         minResolutionBlock: 0,
         createdAt: new Date(market.created_at).toISOString(),
-        status: market.status as 'pending' | 'active',
-        yesCategory: market.yes_category || undefined,
-        noCategory: market.no_category || undefined,
+        status,
+        yesCategory,
+        noCategory,
         contractAddress: market.contract_address || undefined,
-        yesCategoryTxid: market.yes_category || undefined,
-        noCategoryTxid: market.no_category || undefined,
+        yesCategoryTxid: yesTxid,
+        noCategoryTxid: noTxid,
         activatedAt: market.activated_at ? new Date(market.activated_at).toISOString() : undefined,
-        genesisTxid: market.yes_category || undefined, // Using yesCategory as proxy
-        outcome: market.outcome === 1 ? 'yes' : market.outcome === 0 ? 'no' : undefined,
+        genesisTxid: yesTxid, // txid format (big-endian)
+        outcome,
       };
       marketRegistry.set(market.id, storedMarket);
     }

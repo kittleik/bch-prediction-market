@@ -38,6 +38,9 @@ function storedMarketToMarket(stored: StoredMarket): Market {
     description: `Prediction market: ${stored.question}`,
     tokenCategory: stored.yesCategoryTxid, // Use txid format (big-endian) to match wallet balance
     contractAddress: stored.contractAddress,
+    // Resolution fields
+    status: stored.status,
+    outcome: stored.outcome,
   };
 }
 
