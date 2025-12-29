@@ -51,6 +51,12 @@ src/sdk/       - TypeScript SDK wrappers for contracts
 - Use `MockNetworkProvider` for unit tests
 - Use chipnet for integration tests
 
+## Change Scope Guidelines
+
+**IMPORTANT: Only make changes that are explicitly requested by the user.**
+
+Before making any changes beyond what was specifically asked for (refactoring, "improvements", cleanup, etc.), you MUST ask the user for permission first. Previously working code has broken due to unrequested changes. Stick to exactly what is asked.
+
 ## Git Commit Guidelines
 
 **IMPORTANT: Do NOT commit or push to git unless explicitly instructed by the user.**

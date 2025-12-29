@@ -348,14 +348,6 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - [contracts/README.md](./contracts/README.md) - Smart contract documentation
 - [src/sdk/README.md](./src/sdk/README.md) - SDK documentation
 
-## Contributing
-
-Contributions welcome! Please read the project rules in `.cursorrules` before submitting changes.
-
-## License
-
-MIT License
-
 ---
 
 **Built on Bitcoin Cash with CashTokens** ⚡
