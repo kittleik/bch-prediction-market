@@ -10,6 +10,7 @@ import { binToHex, hexToBin, hash160 } from '@bitauth/libauth';
 import BuyOrderArtifact from '../../artifacts/BuyOrder.json';
 import SellOrderArtifact from '../../artifacts/SellOrder.json';
 import { getMusdCategoryBytes } from '../config/musd.js';
+import { getCoordinatorPkhBytes } from '../config/coordinator.js';
 
 // =============================================================================
 // Types
@@ -100,6 +101,7 @@ export function categoryToContractFormat(categoryTxid: string): Uint8Array {
 
 /**
  * Create a BuyOrder contract instance
+ * BuyOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh
  */
 export function createBuyOrderContract(
   provider: ElectrumNetworkProvider,
@@ -109,15 +111,17 @@ export function createBuyOrderContract(
   makerTokenPkh: Uint8Array,
 ): Contract {
   const musdCategory = getMusdCategoryBytes();
+  const coordinatorPkh = getCoordinatorPkhBytes();
   return new Contract(
     BuyOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory],
+    [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
     { provider },
   );
 }
 
 /**
  * Create a SellOrder contract instance
+ * SellOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh
  */
 export function createSellOrderContract(
   provider: ElectrumNetworkProvider,
@@ -127,9 +131,10 @@ export function createSellOrderContract(
   makerMusdPkh: Uint8Array,
 ): Contract {
   const musdCategory = getMusdCategoryBytes();
+  const coordinatorPkh = getCoordinatorPkhBytes();
   return new Contract(
     SellOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory],
+    [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
     { provider },
   );
 }

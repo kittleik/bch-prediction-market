@@ -35,6 +35,8 @@ import { Wallet } from '../../scripts/common.js';
 // Import contract artifacts
 import BuyOrderArtifact from '../../artifacts/BuyOrder.json' with { type: 'json' };
 import SellOrderArtifact from '../../artifacts/SellOrder.json' with { type: 'json' };
+import { getMusdCategoryBytes } from '../config/musd.js';
+import { getCoordinatorPkhBytes } from '../config/coordinator.js';
 
 export interface SettlementConfig {
   network: 'mainnet' | 'chipnet';
@@ -286,6 +288,7 @@ export class CovenantSettlementService {
   
   /**
    * Reconstruct a BuyOrder contract from order parameters
+   * BuyOrder has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh
    */
   createBuyOrderContract(
     makerPkh: Uint8Array,
@@ -293,25 +296,30 @@ export class CovenantSettlementService {
     pricePerToken: bigint,
     makerTokenPkh: Uint8Array,
   ): Contract {
+    const musdCategory = getMusdCategoryBytes();
+    const coordinatorPkh = getCoordinatorPkhBytes();
     return new Contract(
       BuyOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh],
+      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
       { provider: this.provider },
     );
   }
-  
+
   /**
    * Reconstruct a SellOrder contract from order parameters
+   * SellOrder has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh
    */
   createSellOrderContract(
     makerPkh: Uint8Array,
     tokenCategory: Uint8Array,
     pricePerToken: bigint,
-    makerBchPkh: Uint8Array,
+    makerMusdPkh: Uint8Array,
   ): Contract {
+    const musdCategory = getMusdCategoryBytes();
+    const coordinatorPkh = getCoordinatorPkhBytes();
     return new Contract(
       SellOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerBchPkh],
+      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
       { provider: this.provider },
     );
   }

@@ -1367,17 +1367,18 @@ app.post('/markets/:id/distribute', async (c) => {
       console.log(`[Coordinator] Filling YES BuyOrder covenant...`);
       
       // Reconstruct the BuyOrder contract
-      // NOTE: Token category must be in little-endian (contract format)
-      // The stored market has it in big-endian (txid format), so we reverse it
+      // NOTE: storedMarket.yesCategory is already in little-endian (contract format)
+      // Do NOT reverse it - it was stored as categoryHex which is LE bytes
       const makerPkhBytes = hexToBin(yesCovenant.makerPkh);
-      const tokenCategoryBytes = hexToBin(reverseHex(storedMarket.yesCategory!));
+      const tokenCategoryBytes = hexToBin(storedMarket.yesCategory!);
       const pricePerToken = BigInt(yesCovenant.price);
       const makerTokenPkhBytes = makerPkhBytes; // Same as maker (tokens go to same address)
       const musdCategoryBytes = getMusdCategoryBytes();
-      
+      const coordinatorPkhBytes = coordinator.publicKeyHash;
+
       const buyOrderContract = new Contract(
         BuyOrderArtifact,
-        [makerPkhBytes, tokenCategoryBytes, pricePerToken, makerTokenPkhBytes, musdCategoryBytes],
+        [makerPkhBytes, tokenCategoryBytes, pricePerToken, makerTokenPkhBytes, musdCategoryBytes, coordinatorPkhBytes],
         { provider },
       );
       
@@ -1673,17 +1674,18 @@ app.post('/markets/:id/distribute', async (c) => {
       console.log(`[Coordinator] Filling NO BuyOrder covenant...`);
       
       // Reconstruct the BuyOrder contract
-      // NOTE: Token category must be in little-endian (contract format)
-      // The stored market has it in big-endian (txid format), so we reverse it
+      // NOTE: storedMarket.noCategory is already in little-endian (contract format)
+      // Do NOT reverse it - it was stored as categoryHex which is LE bytes
       const noMakerPkhBytes = hexToBin(noCovenant.makerPkh);
-      const noTokenCategoryBytes = hexToBin(reverseHex(storedMarket.noCategory!));
+      const noTokenCategoryBytes = hexToBin(storedMarket.noCategory!);
       const noPricePerToken = BigInt(noCovenant.price);
       const noMakerTokenPkhBytes = noMakerPkhBytes;
       const noMusdCategoryBytes = getMusdCategoryBytes();
-      
+      const noCoordinatorPkhBytes = coordinator.publicKeyHash;
+
       const buyOrderContract = new Contract(
         BuyOrderArtifact,
-        [noMakerPkhBytes, noTokenCategoryBytes, noPricePerToken, noMakerTokenPkhBytes, noMusdCategoryBytes],
+        [noMakerPkhBytes, noTokenCategoryBytes, noPricePerToken, noMakerTokenPkhBytes, noMusdCategoryBytes, noCoordinatorPkhBytes],
         { provider },
       );
       

@@ -27,6 +27,7 @@ import {
 } from '@bitauth/libauth';
 import { OrderSide, OrderTokenType, ActiveMarket } from './types.js';
 import { getMusdCategoryBytes } from '../config/musd.js';
+import { getCoordinatorPkhBytes } from '../config/coordinator.js';
 
 // Import contract artifacts
 import BuyOrderArtifact from '../../artifacts/BuyOrder.json' with { type: 'json' };
@@ -250,11 +251,12 @@ export class OrderCovenant {
     // For simplicity, we'll use the same pkh since the locking bytecode is identical
     const makerTokenPkh = makerPkh;
     const musdCategory = getMusdCategoryBytes();
-    
-    // Create the BuyOrder contract
+    const coordinatorPkh = getCoordinatorPkhBytes();
+
+    // Create the BuyOrder contract (6 parameters)
     const contract = new Contract(
       BuyOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory],
+      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
       { provider: this.provider },
     );
     
@@ -347,11 +349,12 @@ export class OrderCovenant {
     const makerPkh = hash160(wallet.publicKey);
     const makerMusdPkh = makerPkh; // Maker receives MUSD at same address
     const musdCategory = getMusdCategoryBytes();
-    
-    // Create the SellOrder contract
+    const coordinatorPkh = getCoordinatorPkhBytes();
+
+    // Create the SellOrder contract (6 parameters)
     const contract = new Contract(
       SellOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory],
+      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
       { provider: this.provider },
     );
     
@@ -821,6 +824,7 @@ export class OrderCovenant {
   
   /**
    * Reconstruct a BuyOrder contract from parameters
+   * BuyOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh
    */
   createBuyOrderContract(
     makerPkh: Uint8Array,
@@ -829,15 +833,17 @@ export class OrderCovenant {
     makerTokenPkh: Uint8Array,
   ): Contract {
     const musdCategory = getMusdCategoryBytes();
+    const coordinatorPkh = getCoordinatorPkhBytes();
     return new Contract(
       BuyOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory],
+      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
       { provider: this.provider },
     );
   }
   
   /**
    * Reconstruct a SellOrder contract from parameters
+   * SellOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh
    */
   createSellOrderContract(
     makerPkh: Uint8Array,
@@ -846,9 +852,10 @@ export class OrderCovenant {
     makerMusdPkh: Uint8Array,
   ): Contract {
     const musdCategory = getMusdCategoryBytes();
+    const coordinatorPkh = getCoordinatorPkhBytes();
     return new Contract(
       SellOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory],
+      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
       { provider: this.provider },
     );
   }
