@@ -778,11 +778,11 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
 
                  return (
                    <div key={trade.id} className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-6">
-                     {/* User (Taker address) */}
+                     {/* User (recipient who received tokens) */}
                      <div className="flex items-center gap-2 col-span-1">
                        <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-slate-500 to-slate-600"></div>
-                       <span className="text-sm text-slate-200 truncate" title={trade.taker || trade.maker}>
-                         {formatAddress(trade.taker || trade.maker)}
+                       <span className="text-sm text-slate-200 truncate" title={trade.recipient || trade.maker}>
+                         {formatAddress(trade.recipient || trade.maker)}
                        </span>
                      </div>
 

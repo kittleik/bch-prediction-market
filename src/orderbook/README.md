@@ -333,13 +333,38 @@ Result:
 
 ## Files
 
+```
+src/orderbook/
+├── server.ts           # App setup + route mounting (~170 lines)
+├── state.ts            # Shared state with getters
+├── types.ts            # TypeScript types and helpers
+├── OrderBook.ts        # Order book engine with price-time priority matching
+├── settlement.ts       # On-chain settlement integration
+├── websocket.ts        # WebSocket handler for real-time updates
+├── index.ts            # Re-exports
+├── routes/
+│   ├── health.ts       # GET /health
+│   ├── markets.ts      # Market info, orderbook, price endpoints
+│   ├── orders.ts       # Order submission and management
+│   ├── trades.ts       # Trade history and match settlement
+│   └── covenant.ts     # Covenant fill/cancel operations
+└── helpers/
+    ├── validation.ts   # Covenant UTXO validation
+    ├── matching.ts     # Cross-book order matching
+    ├── loaders.ts      # DB loading on startup
+    ├── activation.ts   # Market activation logic
+    ├── distribution.ts # Token distribution
+    └── broadcast.ts    # WebSocket broadcasts
+```
+
 | File | Description |
 |------|-------------|
+| `server.ts` | Hono REST API server with route mounting |
+| `state.ts` | Shared state: orderBookManager, pendingMatches, marketStatus |
+| `types.ts` | TypeScript types, interfaces, and serialization helpers |
 | `OrderBook.ts` | Order book engine with price-time priority matching |
-| `server.ts` | Hono REST API server |
-| `websocket.ts` | WebSocket handler for real-time updates |
-| `settlement.ts` | On-chain settlement integration |
-| `types.ts` | TypeScript types and helpers |
+| `routes/*.ts` | Modular route handlers for each endpoint group |
+| `helpers/*.ts` | Reusable business logic extracted from routes |
 
 ## Development
 

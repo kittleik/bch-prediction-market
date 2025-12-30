@@ -1,0 +1,289 @@
+/**
+ * Coordinator Markets Routes
+ *
+ * Routes for market CRUD operations.
+ * - GET /markets - List all markets
+ * - GET /markets/:id - Get single market
+ * - POST /markets - Create new instant market with pre-minted tokens
+ */
+
+import { Hono } from 'hono';
+import {
+  TransactionBuilder,
+  SignatureTemplate,
+  Contract,
+} from 'cashscript';
+import { coordinator, oracle, hexToBin } from '../../../scripts/common.js';
+import { getMusdCategoryBytes } from '../../config/musd.js';
+import { TOTAL_TOKEN_SUPPLY } from '../../sdk/types.js';
+import type { StoredMarket } from '../types.js';
+import { getMarketRegistry, getProvider } from '../state.js';
+import { registerWithOrderBook } from '../utils.js';
+import ConditionalTokensArtifact from '../../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
+
+export const marketRoutes = new Hono();
+
+// Get state references
+const provider = getProvider();
+const marketRegistry = getMarketRegistry();
+
+/**
+ * List all markets
+ */
+marketRoutes.get('/', (c) => {
+  const markets = Array.from(marketRegistry.values());
+  return c.json(markets);
+});
+
+/**
+ * Get single market
+ */
+marketRoutes.get('/:id', (c) => {
+  const id = c.req.param('id');
+  const market = marketRegistry.get(id);
+
+  if (!market) {
+    return c.json({ error: 'Market not found' }, 404);
+  }
+
+  return c.json(market);
+});
+
+/**
+ * Create a new market (INSTANT - with pre-minted tokens)
+ *
+ * This creates the market instantly with 1 billion YES and 1 billion NO tokens.
+ * All tokens are held by the coordinator and distributed when orders match.
+ *
+ * Body: { question: string, minResolutionBlock?: number }
+ */
+marketRoutes.post('/', async (c) => {
+  try {
+    const body = await c.req.json();
+    const { question, minResolutionBlock = 0 } = body;
+
+    if (!question) {
+      return c.json({ error: 'Question is required' }, 400);
+    }
+
+    console.log('\n[Coordinator] Creating instant market with pre-minted tokens...');
+    console.log(`Question: ${question}`);
+    console.log(`Total supply: ${TOTAL_TOKEN_SUPPLY} per token type (YES/NO)`);
+
+    // Generate unique market ID
+    const marketId = `market_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+
+    // Step 1: Create pre-genesis UTXO for YES category
+    console.log('[Coordinator] Creating pre-genesis UTXO for YES...');
+    const utxos1 = await provider.getUtxos(coordinator.address);
+    const fundingUtxo1 = utxos1.find(u => !u.token && u.satoshis >= 5000n);
+
+    if (!fundingUtxo1) {
+      return c.json({ error: 'Coordinator needs BCH for pre-genesis' }, 500);
+    }
+
+    const yesPreGenesisTx = new TransactionBuilder({ provider })
+      .addInput(fundingUtxo1, sigTemplate.unlockP2PKH())
+      .addOutput({ to: coordinator.address, amount: 1000n });
+
+    const yesChange = fundingUtxo1.satoshis - 1500n;
+    if (yesChange > 546n) {
+      yesPreGenesisTx.addOutput({ to: coordinator.address, amount: yesChange });
+    }
+
+    const yesPreGenesisResult = await yesPreGenesisTx.send();
+    const yesPreGenesisTxid = typeof yesPreGenesisResult === 'string' ? yesPreGenesisResult : yesPreGenesisResult.txid;
+    console.log(`  YES pre-genesis TX: ${yesPreGenesisTxid}`);
+
+    // Wait for propagation
+    await new Promise(r => setTimeout(r, 2000));
+
+    // Step 2: Create pre-genesis UTXO for NO category
+    console.log('[Coordinator] Creating pre-genesis UTXO for NO...');
+    const utxos2 = await provider.getUtxos(coordinator.address);
+    const fundingUtxo2 = utxos2.find(u => !u.token && u.satoshis >= 5000n && u.txid !== yesPreGenesisTxid);
+
+    if (!fundingUtxo2) {
+      return c.json({ error: 'Coordinator needs more BCH for pre-genesis' }, 500);
+    }
+
+    const noPreGenesisTx = new TransactionBuilder({ provider })
+      .addInput(fundingUtxo2, sigTemplate.unlockP2PKH())
+      .addOutput({ to: coordinator.address, amount: 1000n });
+
+    const noChange = fundingUtxo2.satoshis - 1500n;
+    if (noChange > 546n) {
+      noPreGenesisTx.addOutput({ to: coordinator.address, amount: noChange });
+    }
+
+    const noPreGenesisResult = await noPreGenesisTx.send();
+    const noPreGenesisTxid = typeof noPreGenesisResult === 'string' ? noPreGenesisResult : noPreGenesisResult.txid;
+    console.log(`  NO pre-genesis TX: ${noPreGenesisTxid}`);
+
+    // Wait for propagation
+    console.log('[Coordinator] Waiting for pre-genesis propagation...');
+    await new Promise(r => setTimeout(r, 5000));
+
+    // Step 3: Build genesis transaction with full supply
+    console.log('[Coordinator] Building genesis transaction with full supply...');
+
+    // Get UTXOs for genesis
+    const allUtxos = await provider.getUtxos(coordinator.address);
+
+    // Find the pre-genesis UTXOs
+    const yesPreGenesisUtxo = allUtxos.find(u => u.txid === yesPreGenesisTxid && u.vout === 0);
+    const noPreGenesisUtxo = allUtxos.find(u => u.txid === noPreGenesisTxid && u.vout === 0);
+
+    if (!yesPreGenesisUtxo || !noPreGenesisUtxo) {
+      return c.json({
+        error: 'Pre-genesis UTXOs not found',
+        yesFound: !!yesPreGenesisUtxo,
+        noFound: !!noPreGenesisUtxo,
+      }, 500);
+    }
+
+    // Find funding UTXO for dust outputs
+    const fundingUtxo = allUtxos.find(u =>
+      !u.token &&
+      u.satoshis >= 10000n &&
+      u.txid !== yesPreGenesisTxid &&
+      u.txid !== noPreGenesisTxid
+    );
+
+    if (!fundingUtxo) {
+      return c.json({ error: 'Coordinator needs BCH for genesis transaction' }, 500);
+    }
+
+    // Create the contract for this market (used for resolution)
+    const yesCategoryBytes = hexToBin(yesPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || yesPreGenesisTxid);
+    const noCategoryBytes = hexToBin(noPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || noPreGenesisTxid);
+    const musdCategoryBytes = getMusdCategoryBytes();
+
+    const contract = new Contract(
+      ConditionalTokensArtifact,
+      [yesCategoryBytes, noCategoryBytes, oracle.publicKey, BigInt(minResolutionBlock), musdCategoryBytes],
+      { provider },
+    );
+
+    // Build genesis transaction
+    // Inputs: YES pre-genesis (vout 0), NO pre-genesis (vout 0), BCH funding
+    // Outputs:
+    //   0: Contract state NFT (mutable, for resolution tracking)
+    //   1: All YES tokens to coordinator (1 billion)
+    //   2: All NO tokens to coordinator (1 billion)
+    //   3: BCH change
+
+    const initialState = new Uint8Array(6); // resolved (0) + outcome (0) + block (0)
+
+    let tx = new TransactionBuilder({ provider })
+      .addInput(yesPreGenesisUtxo, sigTemplate.unlockP2PKH())
+      .addInput(noPreGenesisUtxo, sigTemplate.unlockP2PKH())
+      .addInput(fundingUtxo, sigTemplate.unlockP2PKH())
+      // Output 0: Contract state NFT
+      .addOutput({
+        to: contract.tokenAddress,
+        amount: 5000n,
+        token: {
+          category: yesPreGenesisTxid, // State NFT uses YES category
+          amount: 0n,
+          nft: {
+            capability: 'mutable',
+            commitment: Buffer.from(initialState).toString('hex'),
+          },
+        },
+      })
+      // Output 1: All YES tokens to coordinator
+      .addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: yesPreGenesisTxid,
+          amount: TOTAL_TOKEN_SUPPLY,
+        },
+      })
+      // Output 2: All NO tokens to coordinator
+      .addOutput({
+        to: coordinator.tokenAddress,
+        amount: 1000n,
+        token: {
+          category: noPreGenesisTxid,
+          amount: TOTAL_TOKEN_SUPPLY,
+        },
+      });
+
+    // BCH change
+    const inputTotal = yesPreGenesisUtxo.satoshis + noPreGenesisUtxo.satoshis + fundingUtxo.satoshis;
+    const outputTotal = 5000n + 1000n + 1000n; // state + YES + NO
+    const fee = 1000n;
+    const changeAmount = inputTotal - outputTotal - fee;
+
+    if (changeAmount > 546n) {
+      tx = tx.addOutput({ to: coordinator.address, amount: changeAmount });
+    }
+
+    // Send genesis transaction
+    const genesisResult = await tx.send();
+    const genesisTxid = typeof genesisResult === 'string' ? genesisResult : genesisResult.txid;
+
+    console.log(`[Coordinator] Genesis TX: ${genesisTxid}`);
+    console.log(`[Coordinator] YES tokens minted: ${TOTAL_TOKEN_SUPPLY}`);
+    console.log(`[Coordinator] NO tokens minted: ${TOTAL_TOKEN_SUPPLY}`);
+    console.log(`[Coordinator] Contract address: ${contract.address}`);
+
+    // Category hex (little-endian)
+    const yesCategoryHex = yesPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || yesPreGenesisTxid;
+    const noCategoryHex = noPreGenesisTxid.match(/.{2}/g)?.reverse().join('') || noPreGenesisTxid;
+
+    // Store in registry
+    const storedMarket: StoredMarket = {
+      id: marketId,
+      question,
+      oraclePk: Buffer.from(oracle.publicKey).toString('hex'),
+      minResolutionBlock,
+      createdAt: new Date().toISOString(),
+      status: 'active', // Instantly active!
+      contractAddress: contract.address,
+      tokenAddress: contract.tokenAddress,
+      yesCategory: yesCategoryHex,
+      yesCategoryTxid: yesPreGenesisTxid,
+      noCategory: noCategoryHex,
+      noCategoryTxid: noPreGenesisTxid,
+      genesisTxid,
+      activatedAt: new Date().toISOString(),
+      totalSupply: TOTAL_TOKEN_SUPPLY.toString(),
+      yesCirculating: '0',
+      noCirculating: '0',
+      musdCollateral: '0',
+    };
+
+    marketRegistry.set(storedMarket.id, storedMarket);
+
+    console.log(`[Coordinator] Market created: ${storedMarket.id}`);
+    console.log(`[Coordinator] Status: ACTIVE (ready to trade immediately)`);
+
+    // Register with order book server
+    const orderBookRegistered = await registerWithOrderBook(storedMarket);
+
+    return c.json({
+      success: true,
+      market: storedMarket,
+      transactions: {
+        yesPreGenesis: yesPreGenesisTxid,
+        noPreGenesis: noPreGenesisTxid,
+        genesis: genesisTxid,
+      },
+      orderBookRegistered,
+      explorerUrl: `https://chipnet.imaginary.cash/tx/${genesisTxid}`,
+      message: 'Market created instantly with pre-minted tokens. Ready to trade!',
+    });
+
+  } catch (error: any) {
+    console.error('[Coordinator] Market creation failed:', error);
+    return c.json({
+      error: 'Market creation failed',
+      message: error.message,
+    }, 500);
+  }
+});

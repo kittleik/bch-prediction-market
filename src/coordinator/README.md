@@ -1,0 +1,257 @@
+# BCH Prediction Market - Coordinator Service
+
+Backend service that manages market lifecycle, token minting, and resolution with coordinator credentials.
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    Coordinator Server                        │
+├─────────────────────────────────────────────────────────────┤
+│                                                              │
+│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐  │
+│  │   REST API   │    │   Market     │    │   Token      │  │
+│  │    (Hono)    │    │   Registry   │    │  Management  │  │
+│  └──────┬───────┘    └──────┬───────┘    └──────┬───────┘  │
+│         │                   │                   │           │
+│         └───────────────────┴───────────────────┘           │
+│                             │                                │
+│              ┌──────────────┴──────────────┐                │
+│              │      Coordinator Wallet      │                │
+│              │  (Holds pre-minted tokens)   │                │
+│              └──────────────┬──────────────┘                │
+│                             │                                │
+└─────────────────────────────┼────────────────────────────────┘
+                              │
+                              ▼
+                    Bitcoin Cash (Chipnet)
+```
+
+## Quick Start
+
+```bash
+# Start the coordinator server
+npm run coordinator
+
+# Server runs on port 3002
+curl http://localhost:3002/
+```
+
+## Instant Pre-Mint Architecture
+
+Markets are created instantly with pre-minted tokens:
+
+1. **Market Creation**: POST /markets creates market with 1B YES + 1B NO tokens
+2. **Token Custody**: All tokens held by coordinator initially
+3. **Distribution**: Tokens distributed when orders are matched
+4. **Cross-Book Matching**: YES BUY + NO BUY triggers token distribution
+
+```
+User A: BUY 100 YES @ $0.60  ─┐
+                              ├─► Cross-book match
+User B: BUY 100 NO  @ $0.40  ─┘
+                              │
+                              ▼
+              ┌─────────────────────────────┐
+              │  Coordinator distributes:   │
+              │  - 100 YES tokens → User A  │
+              │  - 100 NO tokens  → User B  │
+              │  - Collects $1.00 MUSD      │
+              └─────────────────────────────┘
+```
+
+## REST API
+
+### Health & Info
+
+```bash
+GET  /                  # Health check
+GET  /config            # Server configuration
+GET  /coordinator       # Coordinator wallet info
+```
+
+### Binary Markets
+
+```bash
+# Market CRUD
+GET  /markets                    # List all markets
+POST /markets                    # Create new market
+GET  /markets/:id                # Get market details
+
+# Market Actions
+POST /markets/:id/activate       # Activate market (first trade)
+POST /markets/:id/resolve        # Resolve market (oracle)
+POST /markets/:id/redeem         # Redeem winning tokens for MUSD
+
+# Token Operations
+POST /markets/:id/mint           # Mint additional tokens
+POST /markets/:id/distribute     # Distribute tokens to user
+POST /markets/:id/transfer       # Transfer existing tokens
+GET  /markets/:id/supply         # Get coordinator token supply
+```
+
+### Multi-Outcome Events
+
+```bash
+# Event CRUD
+GET  /events                     # List all events
+POST /events                     # Create multi-outcome event
+GET  /events/:id                 # Get event details
+
+# Event Actions
+POST /events/:id/activate        # Activate event
+POST /events/:id/resolve         # Resolve with winning outcome
+POST /events/:id/redeem          # Redeem winning tokens
+GET  /events/:id/probabilities   # Get implied probabilities
+```
+
+### Linked Binary Markets
+
+Multi-outcome support using linked binary markets:
+
+```bash
+GET  /linked-markets             # List linked market groups
+POST /linked-markets             # Create linked market group
+GET  /linked-markets/:id         # Get group details
+POST /linked-markets/:id/resolve # Resolve all linked markets
+```
+
+### Orders
+
+```bash
+GET  /orders                     # List all orders
+GET  /orders/:id                 # Get order details
+POST /orders/:id/cancel          # Cancel order
+```
+
+## Market Types
+
+### Binary Markets (YES/NO)
+
+Standard prediction market with two outcomes:
+
+```json
+{
+  "question": "Will BTC reach $100k by end of 2025?",
+  "oraclePk": "02...",
+  "minResolutionBlock": 1000000
+}
+```
+
+### Multi-Outcome Events
+
+Multiple mutually exclusive outcomes:
+
+```json
+{
+  "name": "2024 US Presidential Election",
+  "description": "Who will win?",
+  "outcomes": ["Biden", "Trump", "Other"],
+  "oraclePk": "02..."
+}
+```
+
+### Linked Binary Markets
+
+Each outcome becomes its own binary market:
+
+```
+Election Event with 3 outcomes:
+├── Market 1: "Does Biden win?" (YES/NO)
+├── Market 2: "Does Trump win?" (YES/NO)
+└── Market 3: "Does Other win?" (YES/NO)
+```
+
+**Benefits:**
+- Reuses proven ConditionalTokensMVP contract
+- Each market has independent 1:1 collateral
+- Arbitrage keeps prices balanced (sum → 1.0)
+
+## Files
+
+```
+src/coordinator/
+├── server.ts           # App setup + route mounting (~185 lines)
+├── types.ts            # StoredMarket, StoredEvent, LinkedMarkets
+├── state.ts            # In-memory registries with getters
+├── utils.ts            # Utility functions (reverseBytesHex, etc.)
+├── index.ts            # Re-exports
+└── routes/
+    ├── health.ts       # GET /, /config, /coordinator
+    ├── markets.ts      # Market CRUD operations
+    ├── marketActions.ts # Activate, resolve, redeem, mint, distribute
+    ├── events.ts       # Multi-outcome event endpoints
+    ├── linkedMarkets.ts # Linked binary market groups
+    └── orders.ts       # Order management
+```
+
+| File | Description |
+|------|-------------|
+| `server.ts` | Hono REST API server with route mounting |
+| `types.ts` | TypeScript interfaces for markets, events, linked markets |
+| `state.ts` | In-memory registries (marketRegistry, eventRegistry) |
+| `utils.ts` | Helper functions for byte conversion, orderbook registration |
+| `routes/*.ts` | Modular route handlers for each endpoint group |
+
+## Configuration
+
+The coordinator uses credentials from `scripts/common.ts`:
+
+```typescript
+// Coordinator wallet (holds tokens, executes distributions)
+coordinator.address  // bchtest:z...
+coordinator.publicKey
+coordinator.privateKey
+
+// Oracle (signs resolutions)
+oracle.address
+oracle.publicKey
+```
+
+## Token Constants
+
+```typescript
+TOKEN_SCALE = 100_000      // 1 share = 100,000 raw units
+PRICE_SCALE = 100_000_000  // $1.00 = 100,000,000 units
+MUSD_DECIMALS = 6          // 1 MUSD = 1,000,000 raw units
+```
+
+## Database Integration
+
+Markets and events are persisted to MongoDB:
+
+- Loaded on startup from `src/db/`
+- Synchronized with in-memory registries
+- Enables server restarts without data loss
+
+## Interaction with Order Book
+
+The coordinator registers markets with the order book server:
+
+```typescript
+// On market creation
+await registerWithOrderBook(market);
+
+// Order book URL (default)
+const ORDERBOOK_URL = 'http://localhost:3003';
+```
+
+## Development
+
+```bash
+# Start both servers
+npm run coordinator &  # Port 3002
+npm run orderbook &    # Port 3003
+
+# Test endpoints
+curl http://localhost:3002/
+curl http://localhost:3002/markets
+curl http://localhost:3002/coordinator
+```
+
+## Security Considerations
+
+- Coordinator private key must be kept secure
+- Only coordinator can mint/distribute tokens
+- Oracle signature required for market resolution
+- All transactions are atomic (BCH script enforcement)
