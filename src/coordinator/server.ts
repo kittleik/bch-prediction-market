@@ -32,6 +32,7 @@ import { eventRoutes } from './routes/events.js';
 import { linkedMarketRoutes } from './routes/linkedMarkets.js';
 import { marketRoutes } from './routes/markets.js';
 import { orderRoutes } from './routes/orders.js';
+import { faucetRoutes } from './routes/faucet.js';
 
 // Database
 import { getAllMarketsFromDb, getAllEvents as dbGetAllEvents } from '../db/index.js';
@@ -63,6 +64,9 @@ app.route('/markets', marketRoutes);
 
 // Mount order routes (/orders/*)
 app.route('/orders', orderRoutes);
+
+// Mount faucet routes (/faucet/*)
+app.route('/faucet', faucetRoutes);
 
 // Start server
 const PORT = 3002;
@@ -182,3 +186,6 @@ console.log('  POST /events/:id/redeem   - Redeem winning tokens for MUSD');
 console.log('  GET  /events/:id/probabilities - Get implied probabilities');
 console.log('\n  Admin:');
 console.log('  GET  /coordinator          - Coordinator info');
+console.log('\n  Faucet (Testing):');
+console.log('  POST /faucet/claim         - Claim 1000 tMUSD');
+console.log('  GET  /faucet/balance       - Check faucet balance');

@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import Button from './Button';
 import ConnectModal from './ConnectModal';
+import FaucetModal from './FaucetModal';
 import PortfolioDropdown from './PortfolioDropdown';
-import { Menu, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker } from 'lucide-react';
+import { Menu, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker, Coins } from 'lucide-react';
 import { useWallet } from '../src/wallet';
+import { claimMusd } from '../src/services/coordinatorApi';
 
 const NavLinks: React.FC = () => {
   const location = useLocation();
@@ -39,18 +41,21 @@ const NavLinks: React.FC = () => {
 };
 
 const Navbar: React.FC = () => {
-  const { 
-    isConnected, 
-    isConnecting, 
-    error, 
+  const {
+    isConnected,
+    isConnecting,
+    error,
     displayAddress,
     address,
+    tokenAddress,
     pairingUri,
     connect,
-    disconnect 
+    disconnect,
+    refreshMusdBalance,
   } = useWallet();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isFaucetModalOpen, setIsFaucetModalOpen] = useState(false);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -82,6 +87,23 @@ const Navbar: React.FC = () => {
     setIsDropdownOpen(false);
   };
 
+  const handleClaimMusd = async () => {
+    if (!tokenAddress) {
+      return { success: false, message: 'No wallet connected' };
+    }
+    try {
+      const result = await claimMusd(tokenAddress);
+      if (result.success) {
+        // Refresh MUSD balance after successful claim
+        refreshMusdBalance?.();
+      }
+      return result;
+    } catch (err: any) {
+      console.error('Claim failed:', err);
+      return { success: false, message: err.message || 'Failed to claim' };
+    }
+  };
+
   return (
     <>
       <nav className="sticky top-0 z-50 bg-market-dark/80 backdrop-blur-md border-b border-slate-800">
@@ -103,6 +125,20 @@ const Navbar: React.FC = () => {
           <div className="flex items-center gap-4">
             {/* Portfolio Dropdown (only shows when connected) */}
             <PortfolioDropdown />
+
+            {/* Faucet Button (only shows when connected) */}
+            {isConnected && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setIsFaucetModalOpen(true)}
+                className="gap-1.5"
+                title="Get MUSD for trading"
+              >
+                <Coins size={14} />
+                Get MUSD
+              </Button>
+            )}
 
             {isConnected && displayAddress ? (
               <div className="relative">
@@ -188,6 +224,13 @@ const Navbar: React.FC = () => {
         error={error}
         onConnect={handleConnect}
         pairingUri={pairingUri}
+      />
+
+      {/* Faucet Modal */}
+      <FaucetModal
+        isOpen={isFaucetModalOpen}
+        onClose={() => setIsFaucetModalOpen(false)}
+        onClaim={handleClaimMusd}
       />
     </>
   );

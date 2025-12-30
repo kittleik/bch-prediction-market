@@ -353,3 +353,44 @@ export async function cancelCovenantOrder(
 
   return data;
 }
+
+// =============================================================================
+// Faucet (Testing)
+// =============================================================================
+
+export interface ClaimMusdResponse {
+  success: boolean;
+  txid?: string;
+  amount?: string;
+  recipient?: string;
+  message?: string;
+  code?: string;
+}
+
+/**
+ * Claim tMUSD from the faucet
+ *
+ * Requests 1000 tMUSD from the coordinator's faucet.
+ * The coordinator will transfer tokens to the provided address.
+ */
+export async function claimMusd(recipientAddress: string): Promise<ClaimMusdResponse> {
+  const response = await fetch(`${COORDINATOR_URL}/faucet/claim`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ recipientAddress }),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    return {
+      success: false,
+      code: data.code || 'UNKNOWN_ERROR',
+      message: data.message || 'Failed to claim MUSD',
+    };
+  }
+
+  return data;
+}

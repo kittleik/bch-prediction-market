@@ -124,6 +124,24 @@ GET  /orders/:id                 # Get order details
 POST /orders/:id/cancel          # Cancel order
 ```
 
+### Faucet (Testing)
+
+Get test MUSD tokens for development:
+
+```bash
+POST /faucet/claim               # Claim 1000 tMUSD
+     Body: { "recipientAddress": "bchtest:zq..." }
+     Response: { success, txid, amount, recipient }
+
+GET  /faucet/balance             # Check faucet balance
+     Response: { balanceRaw, balanceFormatted, claimsAvailable }
+```
+
+**Notes:**
+- No rate limiting (for local testing simplicity)
+- Automatically converts regular addresses to token addresses
+- Returns error codes: `INVALID_ADDRESS`, `INSUFFICIENT_MUSD`, `INSUFFICIENT_BCH`
+
 ## Market Types
 
 ### Binary Markets (YES/NO)
@@ -182,7 +200,8 @@ src/coordinator/
     ├── marketActions.ts # Activate, resolve, redeem, mint, distribute
     ├── events.ts       # Multi-outcome event endpoints
     ├── linkedMarkets.ts # Linked binary market groups
-    └── orders.ts       # Order management
+    ├── orders.ts       # Order management
+    └── faucet.ts       # Test MUSD faucet (POST /claim, GET /balance)
 ```
 
 | File | Description |
@@ -192,6 +211,7 @@ src/coordinator/
 | `state.ts` | In-memory registries (marketRegistry, eventRegistry) |
 | `utils.ts` | Helper functions for byte conversion, orderbook registration |
 | `routes/*.ts` | Modular route handlers for each endpoint group |
+| `routes/faucet.ts` | Test MUSD faucet for development |
 
 ## Configuration
 
