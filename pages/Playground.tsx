@@ -381,6 +381,33 @@ export default function Playground() {
         </div>
       </div>
 
+      {/* Info Cards */}
+      <div className="grid md:grid-cols-2 gap-4 mb-6">
+        <div className="bg-gradient-to-br from-blue-500/10 to-purple-500/10 border border-blue-500/20 rounded-xl p-4">
+          <h3 className="text-white font-semibold mb-2 flex items-center gap-2 text-sm">
+            <FileText size={16} className="text-blue-400" />
+            Commands
+          </h3>
+          <div className="space-y-1.5 text-xs">
+            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run coordinator</code>
+            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run orderbook</code>
+            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run demo:market</code>
+          </div>
+        </div>
+
+        <div className="bg-gradient-to-br from-amber-500/10 to-orange-500/10 border border-amber-500/20 rounded-xl p-4">
+          <h3 className="text-white font-semibold mb-2 flex items-center gap-2 text-sm">
+            <AlertTriangle size={16} className="text-amber-400" />
+            Notes
+          </h3>
+          <ul className="text-xs text-slate-300 space-y-1">
+            <li>• Testnet only (<span className="text-amber-400">chipnet</span>)</li>
+            <li>• Coordinator creates markets</li>
+            <li>• Users trade via WalletConnect</li>
+          </ul>
+        </div>
+      </div>
+
       {/* Quick Actions */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
         <button 
@@ -523,34 +550,6 @@ export default function Playground() {
             </div>
           );
         })()}
-      </div>
-
-      {/* Info Cards */}
-      <div className="grid md:grid-cols-2 gap-4">
-        <div className="bg-gradient-to-br from-blue-500/10 to-purple-500/10 border border-blue-500/20 rounded-xl p-4">
-          <h3 className="text-white font-semibold mb-2 flex items-center gap-2 text-sm">
-            <FileText size={16} className="text-blue-400" />
-            Commands
-          </h3>
-          <div className="space-y-1.5 text-xs">
-            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run coordinator</code>
-            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run orderbook</code>
-            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run demo:market</code>
-          </div>
-        </div>
-
-        <div className="bg-gradient-to-br from-amber-500/10 to-orange-500/10 border border-amber-500/20 rounded-xl p-4">
-          <h3 className="text-white font-semibold mb-2 flex items-center gap-2 text-sm">
-            <AlertTriangle size={16} className="text-amber-400" />
-            Notes
-          </h3>
-          <ul className="text-xs text-slate-300 space-y-1">
-            <li>• Testnet only (<span className="text-amber-400">chipnet</span>)</li>
-            <li>• Coordinator creates markets</li>
-            <li>• Users trade via WalletConnect</li>
-            <li>• Tokens are FREE for testing</li>
-          </ul>
-        </div>
       </div>
 
       {/* Create Market Modal */}

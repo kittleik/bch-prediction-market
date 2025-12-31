@@ -108,8 +108,8 @@ const FaucetModal: React.FC<FaucetModalProps> = ({
                   What is MUSD?
                 </h3>
                 <p className="text-sm text-slate-400 leading-relaxed">
-                  MUSD is the stablecoin used to trade on prediction markets.
-                  You need MUSD to place orders and buy outcome tokens.
+                  MUSD is a decentralized stablecoin on Bitcoin Cash backed by BCH collateral.
+                  BCH Predict uses MUSD to place orders and buy outcome tokens.
                 </p>
               </div>
 
@@ -161,9 +161,18 @@ const FaucetModal: React.FC<FaucetModalProps> = ({
               {/* Mainnet Info (Placeholder for future) */}
               <div className="border-t border-slate-700/50 pt-4">
                 <p className="text-xs text-slate-500 text-center">
-                  On mainnet, you can acquire MUSD by minting directly or swapping on{' '}
+                  On mainnet, you can acquire MUSD by{' '}
                   <a
-                    href="https://cauldron.quest"
+                    href="https://v1.moria.money/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-bch-green hover:underline"
+                  >
+                    minting directly
+                  </a>
+                  {' '}or swapping on{' '}
+                  <a
+                    href="https://app.cauldron.quest/swap/b38a33f750f84c5c169a6f23cb873e6e79605021585d4f3408789689ed87f366"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-bch-green hover:underline"
