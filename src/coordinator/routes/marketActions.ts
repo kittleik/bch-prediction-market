@@ -38,6 +38,7 @@ import {
   getPendingMarkets,
   getProvider,
   getFactory,
+  ORDERBOOK_URL,
 } from '../state.js';
 import {
   ensurePrefixGlobal,
@@ -58,6 +59,34 @@ const provider = getProvider();
 const factory = getFactory();
 const marketRegistry = getMarketRegistry();
 const pendingMarkets = getPendingMarkets();
+
+/**
+ * Notify orderbook about a partial fill so it can update the covenant UTXO reference.
+ * After a partial fill, the original UTXO is spent and a new one is created.
+ */
+async function notifyOrderbookPartialFill(
+  orderId: string,
+  fillTxid: string,
+  fillVout: number,
+  filledAmount: string
+): Promise<void> {
+  try {
+    const response = await fetch(`${ORDERBOOK_URL}/orders/${orderId}/partial-fill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fillTxid, fillVout, filledAmount }),
+    });
+
+    if (response.ok) {
+      console.log(`[Coordinator] 📝 Notified orderbook: order ${orderId} partial fill at ${fillTxid}:${fillVout}`);
+    } else {
+      const data = await response.json().catch(() => ({}));
+      console.warn(`[Coordinator] ⚠️ Failed to notify orderbook of partial fill:`, data);
+    }
+  } catch (err) {
+    console.warn(`[Coordinator] ⚠️ Error notifying orderbook of partial fill:`, err);
+  }
+}
 
 // =============================================================================
 // MARKET ACTIVATION
@@ -1018,6 +1047,16 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         console.log(`[Coordinator] ✅ YES BuyOrder filled: ${yesTxid}`);
         console.log(`[Coordinator]   MUSD collected: ${formatMusd(fillMusdAmount)}`);
+
+        // Notify orderbook of partial fill so it can update covenant UTXO reference
+        if (isPartialFill && yesCovenant.orderId) {
+          await notifyOrderbookPartialFill(
+            yesCovenant.orderId,
+            yesTxid,
+            0, // Output 0 is the new covenant
+            tokenAmount.toString()
+          );
+        }
       }
     } else {
       // No covenant - direct token send (legacy/fallback mode)
@@ -1352,6 +1391,16 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         console.log(`[Coordinator] ✅ NO BuyOrder filled: ${noTxid}`);
         console.log(`[Coordinator]   MUSD collected: ${formatMusd(fillMusdAmount)}`);
+
+        // Notify orderbook of partial fill so it can update covenant UTXO reference
+        if (isPartialFill && noCovenant.orderId) {
+          await notifyOrderbookPartialFill(
+            noCovenant.orderId,
+            noTxid,
+            0, // Output 0 is the new covenant
+            tokenAmount.toString()
+          );
+        }
       }
     } else {
       // No covenant - direct token send (legacy/fallback mode)

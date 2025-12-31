@@ -390,3 +390,60 @@ covenantRoutes.post('/orders/:id/cancel-covenant', async (c) => {
     }, 500);
   }
 });
+
+/**
+ * POST /orders/:id/partial-fill - Update order after partial fill
+ *
+ * Called by coordinator after a partial fill to update the covenant UTXO reference.
+ * The original UTXO is spent and a new one is created at output 0 of the fill tx.
+ */
+covenantRoutes.post('/orders/:id/partial-fill', async (c) => {
+  const orderId = c.req.param('id');
+
+  try {
+    const body = await c.req.json<{
+      fillTxid: string;      // The fill transaction txid
+      fillVout: number;      // The output index of the new covenant (usually 0)
+      filledAmount: string;  // Total amount filled so far
+    }>();
+
+    const order = await db.getOrder(orderId);
+    if (!order) {
+      return c.json({
+        code: 'ORDER_NOT_FOUND',
+        message: `Order not found: ${orderId}`,
+      }, 404);
+    }
+
+    if (!order.lock_txid) {
+      return c.json({
+        code: 'NOT_COVENANT_ORDER',
+        message: 'Order does not have a covenant lock',
+      }, 400);
+    }
+
+    // Update the order with new covenant UTXO reference
+    await db.updateOrderCovenantUtxo(
+      orderId,
+      body.fillTxid,
+      body.fillVout,
+      body.filledAmount
+    );
+
+    console.log(`[OrderBook] 📝 Order ${orderId} partial fill recorded: new UTXO ${body.fillTxid}:${body.fillVout}`);
+
+    return c.json({
+      success: true,
+      orderId,
+      newLockTxid: body.fillTxid,
+      newLockVout: body.fillVout,
+      filledAmount: body.filledAmount,
+    });
+  } catch (err: any) {
+    console.error('Partial fill update error:', err);
+    return c.json({
+      code: 'UPDATE_FAILED',
+      message: err.message,
+    }, 500);
+  }
+});

@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Holder, Trade, OutcomeType, Market } from '../types';
 import { MOCK_HOLDERS, MOCK_TRADES } from '../constants';
 import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock, X, AlertTriangle } from 'lucide-react';
@@ -50,6 +50,78 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   const { cancelOrderFromApi, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [orderToCancel, setOrderToCancel] = useState<FillableOrder | null>(null);
+
+  // History entry type for expanded order history
+  // When an order is partially filled then cancelled, we show two separate entries
+  type HistoryEntryType = 'fill' | 'cancel';
+  interface HistoryEntry {
+    id: string;           // Unique key for React (orderId + entryType)
+    orderId: string;      // Original order ID
+    order: HistoricalOrder;
+    entryType: HistoryEntryType;
+    eventDate: Date;      // When this specific event happened
+    displayAmount: string; // Amount relevant to this entry (filled or remaining)
+  }
+
+  // Transform historicalOrders into expanded history entries
+  // Orders that were partially filled then cancelled become TWO entries
+  const historyEntries = useMemo((): HistoryEntry[] => {
+    const entries: HistoryEntry[] = [];
+
+    for (const order of historicalOrders) {
+      const filledAmount = BigInt(order.filledAmount);
+      const totalAmount = BigInt(order.amount);
+      const wasCancelledWithFill = order.status === 'cancelled' && filledAmount > 0n;
+
+      if (wasCancelledWithFill) {
+        // Entry 1: The partial fill event
+        if (order.lastFilledAt) {
+          entries.push({
+            id: `${order.id}-fill`,
+            orderId: order.id,
+            order,
+            entryType: 'fill',
+            eventDate: new Date(order.lastFilledAt),
+            displayAmount: order.filledAmount,
+          });
+        }
+
+        // Entry 2: The cancellation event
+        const cancelDate = order.cancelledAt
+          ? new Date(order.cancelledAt)
+          : new Date(order.createdAt); // Fallback for old orders without timestamp
+        entries.push({
+          id: `${order.id}-cancel`,
+          orderId: order.id,
+          order,
+          entryType: 'cancel',
+          eventDate: cancelDate,
+          displayAmount: (totalAmount - filledAmount).toString(),
+        });
+      } else {
+        // Single entry for fully filled or simply cancelled orders
+        const eventDate = order.status === 'cancelled' && order.cancelledAt
+          ? new Date(order.cancelledAt)
+          : order.status === 'filled' && order.lastFilledAt
+            ? new Date(order.lastFilledAt)
+            : new Date(order.createdAt);
+
+        entries.push({
+          id: order.id,
+          orderId: order.id,
+          order,
+          entryType: order.status === 'cancelled' ? 'cancel' : 'fill',
+          eventDate,
+          displayAmount: order.status === 'cancelled' ? order.remainingAmount : order.filledAmount,
+        });
+      }
+    }
+
+    // Sort by event date, most recent first
+    entries.sort((a, b) => b.eventDate.getTime() - a.eventDate.getTime());
+
+    return entries;
+  }, [historicalOrders]);
 
   // Show confirmation dialog
   const showCancelConfirmation = useCallback((order: FillableOrder) => {
@@ -1072,31 +1144,34 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                 );
               })}
 
-              {/* Historical Orders list */}
-              {!isLoadingOrders && ordersFilter === 'history' && historicalOrders.length > 0 && historicalOrders.map((order) => {
+              {/* Historical Orders list - now uses expanded historyEntries */}
+              {!isLoadingOrders && ordersFilter === 'history' && historyEntries.length > 0 && historyEntries.map((entry) => {
+                const { order, entryType, eventDate, displayAmount } = entry;
                 const isBuyOrder = order.side === 'buy';
-                const filledAmount = order.filledAmount;
-                const orderDate = new Date(order.createdAt);
 
-                // Status icon and color
-                const statusConfig = {
-                  filled: { icon: CheckCircle2, color: 'text-emerald-400', bg: 'bg-emerald-900/30', label: 'Filled' },
-                  partial: { icon: Clock, color: 'text-amber-400', bg: 'bg-amber-900/30', label: 'Partial' },
-                  cancelled: { icon: XCircle, color: 'text-rose-400', bg: 'bg-rose-900/30', label: 'Cancelled' },
-                };
-                const status = statusConfig[order.status] || statusConfig.cancelled;
-                const StatusIcon = status.icon;
+                // Determine status display based on entry type
+                const isFillEntry = entryType === 'fill';
+                const isPartialFill = isFillEntry && order.status !== 'filled';
+
+                // Status config for this specific entry
+                const statusConfig = isFillEntry
+                  ? isPartialFill
+                    ? { icon: Clock, color: 'text-amber-400', bg: 'bg-amber-900/30', label: 'Partial Fill' }
+                    : { icon: CheckCircle2, color: 'text-emerald-400', bg: 'bg-emerald-900/30', label: 'Filled' }
+                  : { icon: XCircle, color: 'text-rose-400', bg: 'bg-rose-900/30', label: 'Cancelled' };
+
+                const StatusIcon = statusConfig.icon;
 
                 return (
                   <div
-                    key={order.id}
+                    key={entry.id}
                     className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-7"
                   >
                     {/* Status */}
                     <div className="col-span-1">
-                      <span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded font-medium ${status.bg} ${status.color}`}>
+                      <span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded font-medium ${statusConfig.bg} ${statusConfig.color}`}>
                         <StatusIcon size={12} />
-                        {status.label}
+                        {statusConfig.label}
                       </span>
                     </div>
                     {/* Type */}
@@ -1119,17 +1194,17 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                         {order.tokenType.toUpperCase()}
                       </span>
                     </div>
-                    {/* Filled Amount */}
+                    {/* Amount - show relevant amount for this entry */}
                     <div className="col-span-1 text-right font-mono text-sm text-slate-300">
-                      {formatTokenAmount(filledAmount)}/{formatTokenAmount(order.amount)}
+                      {formatTokenAmount(displayAmount)}/{formatTokenAmount(order.amount)}
                     </div>
                     {/* Price */}
                     <div className="col-span-1 text-right font-mono text-sm text-slate-200">
                       {formatPrice(order.price)}
                     </div>
-                    {/* Date */}
+                    {/* Date - shows when THIS event happened */}
                     <div className="col-span-1 text-right text-xs text-slate-400">
-                      {orderDate.toLocaleDateString()}
+                      {eventDate.toLocaleDateString()}
                     </div>
                     {/* Explorer link */}
                     <div className="col-span-1 text-right">
@@ -1165,7 +1240,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
               )}
 
               {/* Empty state for historical orders */}
-              {!isLoadingOrders && ordersFilter === 'history' && historicalOrders.length === 0 && (
+              {!isLoadingOrders && ordersFilter === 'history' && historyEntries.length === 0 && (
                 <div className="p-8 text-center">
                   <History size={32} className="mx-auto text-slate-600 mb-3" />
                   <p className="text-sm text-slate-400 mb-1">No order history</p>

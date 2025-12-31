@@ -609,6 +609,8 @@ orderRoutes.get('/history', async (c) => {
         remainingAmount: (BigInt(o.amount) - BigInt(o.filled_amount)).toString(),
         status: o.status,
         createdAt: new Date(o.created_at).toISOString(),
+        lastFilledAt: o.last_filled_at ? new Date(o.last_filled_at).toISOString() : null,
+        cancelledAt: o.cancelled_at ? new Date(o.cancelled_at).toISOString() : null,
         lockTxid: o.lock_txid,
         lockVout: o.lock_vout,
         covenantAddress: o.covenant_address,

@@ -23,12 +23,14 @@ export async function executeDistribution(
   console.log(`[Distribution]   NO buyer: ${match.noOrder.maker}`);
 
   // Build covenant info if orders have covenants locked
+  // Include orderId so coordinator can notify orderbook after partial fills
   const yesCovenant = match.yesOrder.covenantAddress ? {
     lockTxid: match.yesOrder.lockTxid,
     lockVout: match.yesOrder.lockVout,
     address: match.yesOrder.covenantAddress,
     makerPkh: match.yesOrder.makerPkh,
     price: match.yesOrder.covenantPrice,
+    orderId: match.yesOrder.id,
   } : undefined;
 
   const noCovenant = match.noOrder.covenantAddress ? {
@@ -37,6 +39,7 @@ export async function executeDistribution(
     address: match.noOrder.covenantAddress,
     makerPkh: match.noOrder.makerPkh,
     price: match.noOrder.covenantPrice,
+    orderId: match.noOrder.id,
   } : undefined;
 
   if (yesCovenant) {

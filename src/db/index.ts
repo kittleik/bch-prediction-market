@@ -86,6 +86,9 @@ export interface Order {
   status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking';
   filled_amount: string;
   created_at: number;
+  // Event timestamps
+  last_filled_at: number | null;  // When the last fill occurred
+  cancelled_at: number | null;    // When the order was cancelled
   // Covenant-locked order fields
   lock_txid: string | null;      // Transaction ID of the lock transaction
   lock_vout: number | null;      // Output index of the covenant UTXO
@@ -160,6 +163,9 @@ interface OrderDoc {
   status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking';
   filledAmount: string;
   createdAt: number;
+  // Event timestamps
+  lastFilledAt: number | null;    // When the last fill occurred
+  cancelledAt: number | null;     // When the order was cancelled
   // Covenant-locked order fields
   lockTxid: string | null;
   lockVout: number | null;
@@ -268,6 +274,9 @@ function docToOrder(doc: OrderDoc): Order {
     status: doc.status,
     filled_amount: doc.filledAmount,
     created_at: doc.createdAt,
+    // Event timestamps
+    last_filled_at: doc.lastFilledAt ?? null,
+    cancelled_at: doc.cancelledAt ?? null,
     // Covenant fields
     lock_txid: doc.lockTxid ?? null,
     lock_vout: doc.lockVout ?? null,
@@ -787,6 +796,9 @@ export async function createOrder(order: {
     status: hasCovenant ? 'open' : 'locking',  // 'locking' if no covenant yet
     filledAmount: '0',
     createdAt: now,
+    // Event timestamps
+    lastFilledAt: null,
+    cancelledAt: null,
     // Covenant fields
     lockTxid: order.lockTxid ?? null,
     lockVout: order.lockVout ?? null,
@@ -844,22 +856,28 @@ export async function getOrdersByMaker(maker: string, status?: 'open' | 'filled'
 }
 
 export async function updateOrderStatus(
-  id: string, 
+  id: string,
   status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking',
   filledAmount?: string
 ): Promise<Order | null> {
   await ensureDb();
-  
-  const updateFields: any = { status };
+
+  const updateFields: Record<string, unknown> = { status };
   if (filledAmount !== undefined) {
     updateFields.filledAmount = filledAmount;
+    // Set lastFilledAt when fill amount changes (partial or full fill)
+    updateFields.lastFilledAt = Date.now();
   }
-  
+  // Set cancelledAt when order is cancelled
+  if (status === 'cancelled') {
+    updateFields.cancelledAt = Date.now();
+  }
+
   await ordersCollection.updateOne(
     { _id: id },
     { $set: updateFields }
   );
-  
+
   console.log(`[DB] Updated order ${id}: status=${status}${filledAmount ? `, filled=${filledAmount}` : ''}`);
   return getOrder(id);
 }
@@ -895,6 +913,35 @@ export async function updateOrderCovenant(
 }
 
 /**
+ * Update order's covenant UTXO reference after a partial fill
+ * Called when a covenant is partially filled and a new UTXO is created
+ */
+export async function updateOrderCovenantUtxo(
+  id: string,
+  newLockTxid: string,
+  newLockVout: number,
+  filledAmount: string
+): Promise<Order | null> {
+  await ensureDb();
+
+  await ordersCollection.updateOne(
+    { _id: id },
+    {
+      $set: {
+        status: 'partial',
+        lockTxid: newLockTxid,
+        lockVout: newLockVout,
+        filledAmount,
+        lastFilledAt: Date.now(),
+      },
+    }
+  );
+
+  console.log(`[DB] Updated order ${id} covenant UTXO after partial fill: ${newLockTxid}:${newLockVout} (filled: ${filledAmount})`);
+  return getOrder(id);
+}
+
+/**
  * Get orders that have locked covenants (ready to fill)
  */
 export async function getLockedOrders(marketId: string): Promise<Order[]> {
@@ -902,7 +949,7 @@ export async function getLockedOrders(marketId: string): Promise<Order[]> {
 
   const query = {
     marketId,
-    status: 'open' as const,
+    status: { $in: ['open', 'partial'] as const },
     lockTxid: { $ne: null },
   };
   console.log(`[DB] getLockedOrders query:`, JSON.stringify(query));

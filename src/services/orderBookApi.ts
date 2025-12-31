@@ -426,6 +426,9 @@ export interface HistoricalOrder {
   remainingAmount: string;
   status: 'filled' | 'partial' | 'cancelled';
   createdAt: string;
+  // Event timestamps
+  lastFilledAt?: string | null;   // When the last fill occurred
+  cancelledAt?: string | null;    // When the order was cancelled
   lockTxid?: string;
   lockVout?: number;
   covenantAddress?: string;

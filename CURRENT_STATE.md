@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 28, 2025  
+**Last Updated:** December 31, 2025  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -585,6 +585,40 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 ---
 
 ## Recent Changes
+
+### December 31, 2025: Order History Event Timestamps & Separate Entries
+
+**Enhancement: Detailed Order History with Event Timestamps**
+
+Orders now track individual event timestamps, allowing the order history to display separate entries for partial fills and cancellations. Previously, an order that was partially filled then cancelled would show as a single entry. Now it shows as two distinct events.
+
+**Changes:**
+
+1. **Database Layer** (`src/db/index.ts`)
+   - Added `last_filled_at` timestamp to `Order` interface
+   - Added `cancelled_at` timestamp to `Order` interface
+   - `updateOrderStatus()` now sets `lastFilledAt` when fill amount changes
+   - `updateOrderStatus()` now sets `cancelledAt` when status becomes 'cancelled'
+   - `updateOrderCovenantUtxo()` sets `lastFilledAt` on partial fills
+
+2. **API Layer** (`src/services/orderBookApi.ts`, `src/orderbook/routes/orders.ts`)
+   - `HistoricalOrder` interface includes `lastFilledAt` and `cancelledAt`
+   - `/orders/history` endpoint returns event timestamps
+
+3. **Frontend** (`components/MarketTabs.tsx`)
+   - Added `historyEntries` transformation via `useMemo`
+   - Orders with both fills and cancellations expand into separate entries
+   - Each entry shows its specific event type and timestamp
+   - Entries sorted by event date (most recent first)
+
+**Result:**
+```
+Before: "Cancelled BUY YES 10/20 $0.60 12/31/2025" (single entry)
+After:  "Partial Fill BUY YES 10/20 $0.60 12/30/2025" (fill entry)
+        "Cancelled BUY YES 10/20 $0.60 12/31/2025"   (cancel entry)
+```
+
+---
 
 ### December 28, 2025: Frontend Redemption UI with WalletConnect
 

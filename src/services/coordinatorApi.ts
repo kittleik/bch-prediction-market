@@ -70,6 +70,7 @@ export interface CovenantInfo {
   address: string;         // Covenant contract address
   makerPkh: string;        // Maker's public key hash (hex, 40 chars)
   price: string;           // Price per token used in covenant
+  orderId?: string;        // Order ID in orderbook (for partial fill updates)
 }
 
 export interface DistributeTokensRequest {
