@@ -4,6 +4,11 @@ import { useWallet, WcTransactionObject } from '../src/wallet';
 import { Trophy, AlertCircle, Loader2, ExternalLink, Wallet, CheckCircle2 } from 'lucide-react';
 import Button from './Button';
 import { ElectrumNetworkProvider } from 'cashscript';
+import {
+  recordRedemption as recordRedemptionApi,
+  getRedemptions,
+  RedemptionRecord,
+} from '../src/services/coordinatorApi';
 
 interface RedemptionPanelProps {
   market: Market;
@@ -16,6 +21,81 @@ interface TokenHoldings {
   noAmount: bigint;
   yesUtxos: Array<{ txid: string; vout: number; amount: bigint }>;
   noUtxos: Array<{ txid: string; vout: number; amount: bigint }>;
+}
+
+// Helpers for redemption history persistence (server-first, localStorage fallback)
+async function getRedemptionHistoryAsync(
+  marketId: string,
+  userAddress: string,
+): Promise<RedemptionRecord | null> {
+  try {
+    // Try server first
+    const redemptions = await getRedemptions(marketId, userAddress);
+    if (redemptions.length > 0) {
+      return redemptions[0]; // Return most recent
+    }
+    return null;
+  } catch (error) {
+    console.warn('[RedemptionPanel] Server fetch failed, trying localStorage:', error);
+    // Fallback to localStorage
+    try {
+      const key = `redemption_${marketId}_${userAddress}`;
+      const stored = localStorage.getItem(key);
+      if (stored) {
+        const local = JSON.parse(stored);
+        // Convert localStorage format to RedemptionRecord format
+        return {
+          id: '',
+          market_id: local.marketId,
+          user_address: userAddress,
+          token_type: 'yes', // Default, localStorage didn't store this
+          amount: local.musdReceived,
+          musd_received: local.musdReceived,
+          txid: local.txid,
+          created_at: local.timestamp,
+        };
+      }
+    } catch {
+      // Ignore localStorage errors
+    }
+    return null;
+  }
+}
+
+async function saveRedemptionHistoryAsync(
+  marketId: string,
+  userAddress: string,
+  tokenType: 'yes' | 'no',
+  amount: string,
+  musdReceived: string,
+  txid: string,
+): Promise<void> {
+  try {
+    // Save to server
+    await recordRedemptionApi({
+      marketId,
+      userAddress,
+      tokenType,
+      amount,
+      musdReceived,
+      txid,
+    });
+  } catch (error) {
+    console.warn('[RedemptionPanel] Server save failed, using localStorage only:', error);
+  }
+
+  // Always save to localStorage as backup
+  try {
+    const key = `redemption_${marketId}_${userAddress}`;
+    localStorage.setItem(key, JSON.stringify({
+      marketId,
+      musdReceived,
+      txid,
+      timestamp: Date.now(),
+    }));
+  } catch {
+    // Ignore localStorage errors
+  }
 }
 
 const TOKEN_SCALE = 100000n; // 100,000 raw units = 1 share
@@ -46,6 +126,20 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
   const [isRedeeming, setIsRedeeming] = useState(false);
   const [redeemError, setRedeemError] = useState<string | null>(null);
   const [redeemSuccess, setRedeemSuccess] = useState<{ txid: string; musdReceived: string } | null>(null);
+
+  // Past redemption history
+  const [pastRedemption, setPastRedemption] = useState<RedemptionRecord | null>(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
+  // Load past redemption history on connect (async, server-first)
+  useEffect(() => {
+    if (isConnected && tokenAddress && market.id) {
+      setIsLoadingHistory(true);
+      getRedemptionHistoryAsync(market.id, tokenAddress)
+        .then(record => setPastRedemption(record))
+        .finally(() => setIsLoadingHistory(false));
+    }
+  }, [isConnected, tokenAddress, market.id]);
 
   const outcomeWon = market.outcome; // 'yes' or 'no'
   const isYesWinner = outcomeWon === 'yes';
@@ -160,10 +254,34 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
         }
       }
 
-      setRedeemSuccess({
+      const successData = {
         txid: txids[txids.length - 1],
         musdReceived: totalMusdReceived.toString(),
-      });
+      };
+      setRedeemSuccess(successData);
+
+      // Save to server (with localStorage backup)
+      if (tokenAddress) {
+        await saveRedemptionHistoryAsync(
+          market.id,
+          tokenAddress,
+          isYesWinner ? 'yes' : 'no',
+          winningAmount.toString(),
+          totalMusdReceived.toString(),
+          txids[txids.length - 1],
+        );
+        // Update local state with the new record
+        setPastRedemption({
+          id: '',
+          market_id: market.id,
+          user_address: tokenAddress,
+          token_type: isYesWinner ? 'yes' : 'no',
+          amount: winningAmount.toString(),
+          musd_received: totalMusdReceived.toString(),
+          txid: txids[txids.length - 1],
+          created_at: Date.now(),
+        });
+      }
 
       // Refresh holdings after successful redemption
       setTimeout(fetchHoldings, 3000);
@@ -262,6 +380,32 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                       </p>
                     </div>
                   </div>
+                </div>
+              ) : pastRedemption ? (
+                <div className="p-4 rounded-lg bg-emerald-900/20 border border-emerald-800/30">
+                  <div className="flex items-center gap-2 text-emerald-400 mb-2">
+                    <CheckCircle2 className="w-5 h-5" />
+                    <span className="font-medium">Already Claimed</span>
+                  </div>
+                  <p className="text-slate-300 text-sm">
+                    You claimed <strong>${formatMusd(BigInt(pastRedemption.musd_received))}</strong> MUSD
+                    <span className="text-slate-500 ml-1">
+                      on {new Date(pastRedemption.created_at).toLocaleDateString()}
+                    </span>
+                  </p>
+                  <a
+                    href={`https://chipnet.imaginary.cash/tx/${pastRedemption.txid}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-sm text-emerald-400 hover:text-emerald-300 mt-2"
+                  >
+                    View transaction
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              ) : isLoadingHistory ? (
+                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700 text-center">
+                  <Loader2 className="w-4 h-4 mx-auto animate-spin text-slate-500" />
                 </div>
               ) : (
                 <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700">

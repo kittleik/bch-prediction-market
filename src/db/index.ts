@@ -11,6 +11,7 @@ let marketsCollection: Collection<MarketDoc>;
 let tradesCollection: Collection<TradeDoc>;
 let ordersCollection: Collection<OrderDoc>;
 let eventsCollection: Collection<EventDoc>;
+let redemptionsCollection: Collection<RedemptionDoc>;
 
 // Types (keeping same interface for compatibility)
 export interface Market {
@@ -166,6 +167,29 @@ interface OrderDoc {
   covenantType: 'buy' | 'sell' | null;
 }
 
+interface RedemptionDoc {
+  _id?: ObjectId;
+  marketId: string;
+  userAddress: string;
+  tokenType: 'yes' | 'no';
+  amount: string;           // Raw token units (bigint as string)
+  musdReceived: string;     // Raw MUSD units (bigint as string)
+  txid: string;
+  createdAt: number;
+}
+
+// Public interface for redemption records
+export interface Redemption {
+  id: string;
+  market_id: string;
+  user_address: string;
+  token_type: 'yes' | 'no';
+  amount: string;
+  musd_received: string;
+  txid: string;
+  created_at: number;
+}
+
 // Convert MongoDB document to Market interface
 function docToMarket(doc: MarketDoc): Market {
   return {
@@ -252,6 +276,20 @@ function docToOrder(doc: OrderDoc): Order {
   };
 }
 
+// Convert MongoDB document to Redemption interface
+function docToRedemption(doc: RedemptionDoc & { _id: ObjectId }): Redemption {
+  return {
+    id: doc._id.toString(),
+    market_id: doc.marketId,
+    user_address: doc.userAddress,
+    token_type: doc.tokenType,
+    amount: doc.amount,
+    musd_received: doc.musdReceived,
+    txid: doc.txid,
+    created_at: doc.createdAt,
+  };
+}
+
 // Initialize MongoDB connection
 async function initDb(): Promise<void> {
   if (db) return; // Already initialized
@@ -264,7 +302,8 @@ async function initDb(): Promise<void> {
     tradesCollection = db.collection('trades');
     ordersCollection = db.collection('orders');
     eventsCollection = db.collection('events');
-    
+    redemptionsCollection = db.collection('redemptions');
+
     // Create indexes
     await marketsCollection.createIndex({ createdAt: -1 });
     await marketsCollection.createIndex({ eventId: 1 });
@@ -276,6 +315,10 @@ async function initDb(): Promise<void> {
     await ordersCollection.createIndex({ createdAt: -1 });
     await eventsCollection.createIndex({ createdAt: -1 });
     await eventsCollection.createIndex({ status: 1 });
+    // Redemption indexes
+    await redemptionsCollection.createIndex({ marketId: 1, userAddress: 1 });
+    await redemptionsCollection.createIndex({ userAddress: 1 });
+    await redemptionsCollection.createIndex({ createdAt: -1 });
     
     console.log('[DB] MongoDB connected to:', MONGO_URI);
   } catch (error) {
@@ -1213,6 +1256,102 @@ export async function getEventProbabilities(id: string): Promise<{
     total,
     arbitrageOpportunity,
   };
+}
+
+// =============================================================================
+// Redemption Functions
+// =============================================================================
+
+/**
+ * Record a new redemption
+ */
+export async function recordRedemption(
+  marketId: string,
+  userAddress: string,
+  tokenType: 'yes' | 'no',
+  amount: string,
+  musdReceived: string,
+  txid: string,
+): Promise<Redemption> {
+  await ensureDb();
+
+  const now = Date.now();
+  const doc: RedemptionDoc = {
+    marketId,
+    userAddress,
+    tokenType,
+    amount,
+    musdReceived,
+    txid,
+    createdAt: now,
+  };
+
+  const result = await redemptionsCollection.insertOne(doc);
+  console.log(`[DB] Recorded redemption: ${txid} for market ${marketId} (user: ${userAddress.slice(0, 12)}...)`);
+
+  return {
+    id: result.insertedId.toString(),
+    market_id: marketId,
+    user_address: userAddress,
+    token_type: tokenType,
+    amount,
+    musd_received: musdReceived,
+    txid,
+    created_at: now,
+  };
+}
+
+/**
+ * Get redemptions for a specific user and market
+ */
+export async function getRedemptionsByUserAndMarket(
+  marketId: string,
+  userAddress: string,
+): Promise<Redemption[]> {
+  await ensureDb();
+
+  const docs = await redemptionsCollection
+    .find({ marketId, userAddress })
+    .sort({ createdAt: -1 })
+    .toArray() as (RedemptionDoc & { _id: ObjectId })[];
+
+  return docs.map(docToRedemption);
+}
+
+/**
+ * Get all redemptions for a user
+ */
+export async function getRedemptionsByUser(
+  userAddress: string,
+  limit: number = 100,
+): Promise<Redemption[]> {
+  await ensureDb();
+
+  const docs = await redemptionsCollection
+    .find({ userAddress })
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .toArray() as (RedemptionDoc & { _id: ObjectId })[];
+
+  return docs.map(docToRedemption);
+}
+
+/**
+ * Get all redemptions for a market
+ */
+export async function getRedemptionsByMarket(
+  marketId: string,
+  limit: number = 100,
+): Promise<Redemption[]> {
+  await ensureDb();
+
+  const docs = await redemptionsCollection
+    .find({ marketId })
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .toArray() as (RedemptionDoc & { _id: ObjectId })[];
+
+  return docs.map(docToRedemption);
 }
 
 // Initialize on module load

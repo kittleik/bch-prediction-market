@@ -394,3 +394,82 @@ export async function claimMusd(recipientAddress: string): Promise<ClaimMusdResp
 
   return data;
 }
+
+// =============================================================================
+// Redemption History
+// =============================================================================
+
+export interface RedemptionRecord {
+  id: string;
+  market_id: string;
+  user_address: string;
+  token_type: 'yes' | 'no';
+  amount: string;
+  musd_received: string;
+  txid: string;
+  created_at: number;
+}
+
+export interface RecordRedemptionRequest {
+  marketId: string;
+  userAddress: string;
+  tokenType: 'yes' | 'no';
+  amount: string;
+  musdReceived: string;
+  txid: string;
+}
+
+/**
+ * Record a redemption to server-side storage
+ */
+export async function recordRedemption(
+  params: RecordRedemptionRequest,
+): Promise<{ success: boolean; redemption: RedemptionRecord }> {
+  const response = await fetch(`${COORDINATOR_URL}/redemptions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to record redemption');
+  }
+  return data;
+}
+
+/**
+ * Get redemptions for a user and market
+ */
+export async function getRedemptions(
+  marketId: string,
+  userAddress: string,
+): Promise<RedemptionRecord[]> {
+  const response = await fetch(
+    `${COORDINATOR_URL}/redemptions/market/${encodeURIComponent(marketId)}/user/${encodeURIComponent(userAddress)}`
+  );
+
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to get redemptions');
+  }
+  return data.redemptions;
+}
+
+/**
+ * Get all redemptions for a user
+ */
+export async function getUserRedemptions(
+  userAddress: string,
+  limit?: number,
+): Promise<RedemptionRecord[]> {
+  const url = new URL(`${COORDINATOR_URL}/redemptions/user/${encodeURIComponent(userAddress)}`);
+  if (limit) url.searchParams.set('limit', limit.toString());
+
+  const response = await fetch(url.toString());
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to get redemptions');
+  }
+  return data.redemptions;
+}

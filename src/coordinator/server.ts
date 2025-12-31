@@ -33,6 +33,7 @@ import { linkedMarketRoutes } from './routes/linkedMarkets.js';
 import { marketRoutes } from './routes/markets.js';
 import { orderRoutes } from './routes/orders.js';
 import { faucetRoutes } from './routes/faucet.js';
+import { redemptionRoutes } from './routes/redemptions.js';
 
 // Database
 import { getAllMarketsFromDb, getAllEvents as dbGetAllEvents } from '../db/index.js';
@@ -67,6 +68,9 @@ app.route('/orders', orderRoutes);
 
 // Mount faucet routes (/faucet/*)
 app.route('/faucet', faucetRoutes);
+
+// Mount redemption routes (/redemptions/*)
+app.route('/redemptions', redemptionRoutes);
 
 // Start server
 const PORT = 3002;
@@ -189,3 +193,8 @@ console.log('  GET  /coordinator          - Coordinator info');
 console.log('\n  Faucet (Testing):');
 console.log('  POST /faucet/claim         - Claim 1000 tMUSD');
 console.log('  GET  /faucet/balance       - Check faucet balance');
+console.log('\n  Redemptions:');
+console.log('  POST /redemptions                              - Record a redemption');
+console.log('  GET  /redemptions/market/:id                   - Get redemptions by market');
+console.log('  GET  /redemptions/user/:addr                   - Get redemptions by user');
+console.log('  GET  /redemptions/market/:id/user/:addr        - Get user redemptions for market');
