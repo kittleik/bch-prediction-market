@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { OrderBookEntry, Market, OutcomeType } from '../types';
-import { getOrderBook as fetchOrderBook } from '../src/services/orderBookApi';
+import { getOrderBook as fetchOrderBook, getMarketVolume } from '../src/services/orderbookApi';
 
 interface OrderBookProps {
   bids?: OrderBookEntry[];
@@ -68,6 +68,23 @@ const OrderBook: React.FC<OrderBookProps> = ({
   const [liveBids, setLiveBids] = useState<OrderBookEntry[]>([]);
   const [liveAsks, setLiveAsks] = useState<OrderBookEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [tradeCount, setTradeCount] = useState<number>(0);
+
+  // Fetch trade count once on mount
+  useEffect(() => {
+    if (!useLiveData || !marketId) return;
+
+    const fetchTradeCount = async () => {
+      try {
+        const volume = await getMarketVolume(marketId);
+        setTradeCount(volume.tradeCount);
+      } catch {
+        // Ignore errors, default to 0
+      }
+    };
+
+    fetchTradeCount();
+  }, [useLiveData, marketId]);
 
   // Fetch live order book data
   useEffect(() => {
@@ -75,7 +92,7 @@ const OrderBook: React.FC<OrderBookProps> = ({
 
     const fetchData = async () => {
       try {
-    setIsLoading(true);
+        setIsLoading(true);
         const tokenType = selectedSide === OutcomeType.YES ? 'YES' : 'NO';
         const data = await fetchOrderBook(marketId, tokenType);
         
@@ -176,13 +193,17 @@ const OrderBook: React.FC<OrderBookProps> = ({
 
       <div className="flex-1 overflow-y-auto scrollbar-hide flex flex-col bg-slate-900/20 relative">
         {isEmpty ? (
-          /* Fully Empty State */
+          /* Empty State - different message based on trade history */
           <div className="flex-1 flex flex-col items-center justify-center py-8 px-4">
             <div className="text-slate-500 text-center">
-              <div className="text-2xl mb-2">📊</div>
-              <p className="font-medium text-slate-400">No orders yet</p>
+              <div className="text-2xl mb-2">{tradeCount > 0 ? '📋' : '📊'}</div>
+              <p className="font-medium text-slate-400">
+                {tradeCount > 0 ? 'No active orders' : 'No orders yet'}
+              </p>
               <p className="text-xs text-slate-500 mt-1">
-                Be the first to place a limit order!
+                {tradeCount > 0
+                  ? 'Place a limit order to get started'
+                  : 'Be the first to place a limit order!'}
               </p>
             </div>
           </div>

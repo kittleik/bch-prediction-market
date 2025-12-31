@@ -1,27 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useWallet, toTokenAddress } from '../src/wallet';
-import { 
-  checkCoordinatorHealth, 
-  listMarkets, 
+import { useWallet } from '../src/wallet';
+import {
+  checkCoordinatorHealth,
+  listMarkets,
   createMarket,
   getCoordinatorInfo,
-  buyTokens,
   getMarketSupply,
   resolveMarket,
   type StoredMarket,
   type CoordinatorInfo,
   type MarketSupply,
 } from '../src/services/coordinatorApi';
-import { 
-  Beaker, 
-  Wallet, 
-  Plus, 
-  RefreshCw, 
-  CheckCircle, 
+import {
+  Beaker,
+  Wallet,
+  Plus,
+  RefreshCw,
+  CheckCircle,
   XCircle,
-  Copy,
-  ExternalLink,
   Coins,
   FileText,
   Zap,
@@ -30,13 +26,9 @@ import {
   X,
   Loader2,
   TrendingUp,
-  Clock,
-  ShoppingCart,
-  ThumbsUp,
-  ThumbsDown,
-  Gavel,
-  Trophy
 } from 'lucide-react';
+import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
+import { getMarketPrice, getMarketVolume, type MarketPrice, type MarketVolume } from '../src/services/orderbookApi';
 
 type TestResult = {
   id: string;
@@ -47,7 +39,6 @@ type TestResult = {
 };
 
 export default function Playground() {
-  const navigate = useNavigate();
   const { isConnected, address, balance, isLoadingBalance, refreshBalance } = useWallet();
   const [testResults, setTestResults] = useState<TestResult[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -57,6 +48,8 @@ export default function Playground() {
   const [coordinatorInfo, setCoordinatorInfo] = useState<CoordinatorInfo | null>(null);
   const [markets, setMarkets] = useState<StoredMarket[]>([]);
   const [marketSupplies, setMarketSupplies] = useState<Map<string, MarketSupply>>(new Map());
+  const [marketPrices, setMarketPrices] = useState<Map<string, MarketPrice>>(new Map());
+  const [marketVolumes, setMarketVolumes] = useState<Map<string, MarketVolume>>(new Map());
   const [isLoadingMarkets, setIsLoadingMarkets] = useState(false);
   
   // Create market modal
@@ -65,19 +58,13 @@ export default function Playground() {
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  // Buy modal
-  const [showBuyModal, setShowBuyModal] = useState(false);
-  const [buyMarket, setBuyMarket] = useState<StoredMarket | null>(null);
-  const [buyTokenType, setBuyTokenType] = useState<'yes' | 'no'>('yes');
-  const [buyAmount, setBuyAmount] = useState('1000');
-  const [isBuying, setIsBuying] = useState(false);
-  const [buyError, setBuyError] = useState<string | null>(null);
-  const [buySuccess, setBuySuccess] = useState<{ txid: string; amount: string } | null>(null);
-
   // Resolve state (per-market)
   const [resolvingMarket, setResolvingMarket] = useState<string | null>(null);
   const [resolveOutcome, setResolveOutcome] = useState<Map<string, 0 | 1>>(new Map());
   const [resolveError, setResolveError] = useState<string | null>(null);
+
+  // Market filter
+  const [marketFilter, setMarketFilter] = useState<'active' | 'resolved'>('active');
 
   // Check coordinator on mount
   useEffect(() => {
@@ -104,18 +91,44 @@ export default function Playground() {
     try {
       const data = await listMarkets();
       setMarkets(data);
-      
-      // Load supplies for each market
+
+      // Load supplies, prices, and volumes for each market in parallel
       const supplies = new Map<string, MarketSupply>();
-      for (const market of data) {
-        try {
-          const supply = await getMarketSupply(market.id);
-          supplies.set(market.id, supply);
-        } catch (e) {
-          console.error(`Failed to get supply for ${market.id}:`, e);
-        }
-      }
+      const prices = new Map<string, MarketPrice>();
+      const volumes = new Map<string, MarketVolume>();
+
+      await Promise.all(
+        data.map(async (market) => {
+          // Fetch supply
+          try {
+            const supply = await getMarketSupply(market.id);
+            supplies.set(market.id, supply);
+          } catch (e) {
+            console.error(`Failed to get supply for ${market.id}:`, e);
+          }
+
+          // Fetch price from orderbook
+          try {
+            const price = await getMarketPrice(market.id);
+            prices.set(market.id, price);
+          } catch (e) {
+            // Market may not be registered with orderbook yet
+            console.debug(`No price data for ${market.id}`);
+          }
+
+          // Fetch volume from orderbook
+          try {
+            const volume = await getMarketVolume(market.id);
+            volumes.set(market.id, volume);
+          } catch (e) {
+            console.debug(`No volume data for ${market.id}`);
+          }
+        })
+      );
+
       setMarketSupplies(supplies);
+      setMarketPrices(prices);
+      setMarketVolumes(volumes);
     } catch (e) {
       console.error('Failed to load markets:', e);
     } finally {
@@ -148,65 +161,23 @@ export default function Playground() {
     }
   };
 
-  const openBuyModal = (market: StoredMarket, tokenType: 'yes' | 'no') => {
-    setBuyMarket(market);
-    setBuyTokenType(tokenType);
-    setBuyAmount('1000');
-    setBuyError(null);
-    setBuySuccess(null);
-    setShowBuyModal(true);
-  };
-
-  const handleBuyTokens = async () => {
-    if (!buyMarket || !address) return;
-    
-    setIsBuying(true);
-    setBuyError(null);
-    setBuySuccess(null);
-    
-    try {
-      // Convert address to token address format using proper encoding
-      const tokenAddr = toTokenAddress(address);
-      console.log('[Buy] Token address:', tokenAddr);
-      
-      const result = await buyTokens(buyMarket.id, {
-        amount: parseInt(buyAmount),
-        tokenType: buyTokenType,
-        recipientTokenAddress: tokenAddr,
-      });
-      
-      console.log('Buy result:', result);
-      setBuySuccess({ txid: result.txid, amount: result.amount });
-      
-      // Refresh balance and market supply
-      await refreshBalance();
-      await loadMarkets();
-      
-    } catch (err: any) {
-      console.error('Buy failed:', err);
-      setBuyError(err.message || 'Failed to buy tokens');
-    } finally {
-      setIsBuying(false);
-    }
-  };
-
-  const handleResolveMarket = async (marketId: string) => {
-    const outcome = resolveOutcome.get(marketId);
-    if (outcome === undefined) {
+  const handleResolveMarket = async (marketId: string, outcome?: 0 | 1) => {
+    // Use passed outcome or fall back to state
+    const finalOutcome = outcome ?? resolveOutcome.get(marketId);
+    if (finalOutcome === undefined) {
       setResolveError('Please select an outcome');
       return;
     }
-    
+
     setResolvingMarket(marketId);
     setResolveError(null);
-    
+
     try {
-      const result = await resolveMarket(marketId, { outcome });
+      const result = await resolveMarket(marketId, { outcome: finalOutcome });
       console.log('Resolve result:', result);
-      
+
       // Refresh markets list
       await loadMarkets();
-      
     } catch (err: any) {
       console.error('Resolve failed:', err);
       setResolveError(err.message || 'Failed to resolve market');
@@ -317,34 +288,7 @@ export default function Playground() {
     setIsRunning(false);
   };
 
-  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-
-  const copyToClipboard = async (text: string) => {
-    await navigator.clipboard.writeText(text);
-  };
-
-  const formatSupply = (supply: string | undefined) => {
-    if (!supply) return 'TBD';
-    const num = BigInt(supply);
-    if (num >= 1000000000n) return `${(Number(num) / 1e9).toFixed(2)}B`;
-    if (num >= 1000000n) return `${(Number(num) / 1e6).toFixed(2)}M`;
-    if (num >= 1000n) return `${(Number(num) / 1e3).toFixed(1)}K`;
-    return num.toString();
-  };
-
-  // TOKEN_SCALE: 100,000 raw units = 1 share
-  const TOKEN_SCALE = 100000n;
-
-  const formatTokenAmount = (amount: bigint) => {
-    // Convert from raw units to shares
-    const shares = Number(amount) / Number(TOKEN_SCALE);
-    
-    if (shares >= 1000000) return `${(shares / 1e6).toFixed(2)}M`;
-    if (shares >= 1000) return `${(shares / 1e3).toFixed(1)}K`;
-    if (shares >= 1) return shares.toLocaleString();
-    // Handle fractional shares
-    return shares.toFixed(2);
-  };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-8">
@@ -505,226 +449,80 @@ export default function Playground() {
         </div>
       )}
 
-      {/* Markets List */}
-      <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-5 mb-6">
+      {/* Markets Section */}
+      <div className="mb-6">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <TrendingUp className="text-bch-green" size={18} />
-            <span className="font-medium text-white">Markets ({markets.length})</span>
+            <span className="font-medium text-white">Markets ({markets.filter((m) => m.status !== 'pending').length})</span>
           </div>
-          {!coordinatorOnline && (
-            <span className="text-xs text-slate-500">Start coordinator to see markets</span>
-          )}
-        </div>
-
-        {markets.length > 0 ? (
-          <div className="space-y-4">
-            {markets.map(market => {
-              const supply = marketSupplies.get(market.id);
-              return (
-                <div 
-                  key={market.id} 
-                  className="p-4 bg-slate-900/50 rounded-xl border border-slate-700 hover:border-slate-600 transition-colors"
+          <div className="flex items-center gap-2">
+            {!coordinatorOnline ? (
+              <span className="text-xs text-slate-500">Start coordinator to see markets</span>
+            ) : (
+              <div className="flex bg-slate-800 rounded-lg p-0.5">
+                <button
+                  onClick={() => setMarketFilter('active')}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    marketFilter === 'active'
+                      ? 'bg-blue-500/20 text-blue-400'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
                 >
-                  {/* Market Header - Clickable to navigate to detail page */}
-                  <div 
-                    className="flex items-start justify-between mb-3 cursor-pointer group"
-                    onClick={() => navigate(`/market/${market.id}`)}
-                  >
-                    <h3 className="text-white font-medium flex-1 pr-4 group-hover:text-blue-400 transition-colors">{market.question}</h3>
-                    <span className={`px-2 py-0.5 rounded text-xs flex items-center gap-1 ${
-                      market.status === 'resolved'
-                        ? market.outcome === 'yes'
-                        ? 'bg-green-500/20 text-green-400' 
-                          : 'bg-red-500/20 text-red-400'
-                        : market.status === 'active' 
-                          ? 'bg-blue-500/20 text-blue-400' 
-                          : 'bg-yellow-500/20 text-yellow-400'
-                    }`}>
-                      {market.status === 'resolved' && <Trophy size={12} />}
-                      {market.status === 'pending' ? '⏳ pending' : 
-                       market.status === 'resolved' ? `${market.outcome?.toUpperCase()} wins` :
-                       market.status}
-                    </span>
-                  </div>
-
-                  {/* YES/NO Options */}
-                  <div className="grid grid-cols-2 gap-3 mb-4">
-                    {/* YES Option */}
-                    <div className="bg-green-500/10 border border-green-500/30 rounded-lg p-3">
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex items-center gap-2">
-                          <ThumbsUp className="text-green-400" size={16} />
-                          <span className="text-green-400 font-semibold">YES</span>
-                        </div>
-                        {supply && (
-                          <span className="text-xs text-green-400/70">
-                            {formatSupply(supply.yesSupply)} available
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        onClick={() => market.status === 'active' ? openBuyModal(market, 'yes') : navigate(`/market/${market.id}`)}
-                        disabled={!isConnected || market.status === 'resolved'}
-                        className="w-full py-2 bg-green-500/20 hover:bg-green-500/30 border border-green-500/50 rounded-lg text-green-400 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                      >
-                        <ShoppingCart size={14} />
-                        {market.status === 'active' ? 'Buy YES' : market.status === 'resolved' ? 'Resolved' : 'Place YES Order'}
-                      </button>
-                    </div>
-
-                    {/* NO Option */}
-                    <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3">
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex items-center gap-2">
-                          <ThumbsDown className="text-red-400" size={16} />
-                          <span className="text-red-400 font-semibold">NO</span>
-                        </div>
-                        {supply && (
-                          <span className="text-xs text-red-400/70">
-                            {formatSupply(supply.noSupply)} available
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        onClick={() => market.status === 'active' ? openBuyModal(market, 'no') : navigate(`/market/${market.id}`)}
-                        disabled={!isConnected || market.status === 'resolved'}
-                        className="w-full py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 rounded-lg text-red-400 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                      >
-                        <ShoppingCart size={14} />
-                        {market.status === 'active' ? 'Buy NO' : market.status === 'resolved' ? 'Resolved' : 'Place NO Order'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Resolve Market Section - Only for active markets */}
-                  {market.status === 'active' && (
-                    <div className="mb-4 p-3 bg-purple-500/10 border border-purple-500/30 rounded-lg">
-                      <div className="flex items-center gap-2 mb-2">
-                        <Gavel className="text-purple-400" size={16} />
-                        <span className="text-purple-400 font-medium text-sm">Resolve Market</span>
-                        <span className="text-xs text-slate-500">(Admin/Testing)</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={resolveOutcome.get(market.id) ?? ''}
-                          onChange={(e) => {
-                            const newMap = new Map(resolveOutcome);
-                            newMap.set(market.id, parseInt(e.target.value) as 0 | 1);
-                            setResolveOutcome(newMap);
-                          }}
-                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/50"
-                        >
-                          <option value="">Select outcome...</option>
-                          <option value="1">YES wins</option>
-                          <option value="0">NO wins</option>
-                        </select>
-                        <button
-                          onClick={() => handleResolveMarket(market.id)}
-                          disabled={resolvingMarket === market.id || resolveOutcome.get(market.id) === undefined}
-                          className="px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-lg text-white text-sm font-medium transition-colors flex items-center gap-2"
-                        >
-                          {resolvingMarket === market.id ? (
-                            <>
-                              <Loader2 className="animate-spin" size={14} />
-                              Resolving...
-                            </>
-                          ) : (
-                            <>
-                              <Gavel size={14} />
-                              Resolve
-                            </>
-                          )}
-                        </button>
-                      </div>
-                      {resolveError && resolvingMarket === null && (
-                        <p className="text-red-400 text-xs mt-2">{resolveError}</p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Resolved Status */}
-                  {market.status === 'resolved' && (
-                    <div className={`mb-4 p-3 rounded-lg border ${
-                      market.outcome === 'yes' 
-                        ? 'bg-green-500/10 border-green-500/30' 
-                        : 'bg-red-500/10 border-red-500/30'
-                    }`}>
-                      <div className="flex items-center gap-2">
-                        <Trophy className={market.outcome === 'yes' ? 'text-green-400' : 'text-red-400'} size={18} />
-                        <span className={`font-semibold ${market.outcome === 'yes' ? 'text-green-400' : 'text-red-400'}`}>
-                          Market Resolved: {market.outcome?.toUpperCase()} wins!
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                  
-                  {/* Market Details */}
-                  <div className="grid grid-cols-2 gap-2 text-xs mb-3">
-                    <div>
-                      <span className="text-slate-500">Contract</span>
-                      {market.contractAddress ? (
-                      <div className="flex items-center gap-1 mt-0.5">
-                        <code className="text-slate-400">{market.contractAddress.slice(0, 20)}...</code>
-                        <button onClick={() => copyToClipboard(market.contractAddress)} className="text-slate-500 hover:text-white">
-                          <Copy size={10} />
-                        </button>
-                      </div>
-                      ) : (
-                        <p className="text-slate-500 mt-0.5 italic">Pending activation</p>
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-slate-500">Total Supply</span>
-                      <p className="text-slate-300 mt-0.5">
-                        {market.tokenSupply ? `${Number(market.tokenSupply).toLocaleString()} each` : 'TBD'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1 text-xs text-slate-500">
-                      <Clock size={12} />
-                      {new Date(market.createdAt).toLocaleDateString()}
-                    </div>
-                    {market.contractAddress ? (
-                    <a 
-                      href={`https://chipnet.imaginary.cash/address/${market.contractAddress}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
-                    >
-                      View on Explorer <ExternalLink size={10} />
-                    </a>
-                    ) : (
-                      <span className="text-xs text-slate-500">Awaiting first trade</span>
-                    )}
-                  </div>
-
-                  {/* Connect wallet hint */}
-                  {!isConnected && (
-                    <div className="mt-3 p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-400 text-xs text-center">
-                      Connect your wallet to buy tokens
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="text-center py-8 text-slate-500">
-            <FileText size={32} className="mx-auto mb-2 opacity-50" />
-            <p className="text-sm">No markets yet</p>
-            {coordinatorOnline && (
-              <button 
-                onClick={() => setShowCreateModal(true)}
-                className="mt-2 text-purple-400 hover:text-purple-300 text-sm"
-              >
-                Create the first market →
-              </button>
+                  Active
+                </button>
+                <button
+                  onClick={() => setMarketFilter('resolved')}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    marketFilter === 'resolved'
+                      ? 'bg-purple-500/20 text-purple-400'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Resolved
+                </button>
+              </div>
             )}
           </div>
-        )}
+        </div>
+
+        {(() => {
+          const filteredMarkets = markets.filter((m) => m.status === marketFilter);
+          return filteredMarkets.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredMarkets.map((market) => {
+              const priceData = marketPrices.get(market.id);
+              const volumeData = marketVolumes.get(market.id);
+              return (
+                <PlaygroundMarketCard
+                  key={market.id}
+                  market={market}
+                  yesPrice={priceData?.yesPrice ?? null}
+                  noPrice={priceData?.noPrice ?? null}
+                  volume={volumeData?.totalVolume ?? 0}
+                  onResolve={handleResolveMarket}
+                  isResolving={resolvingMarket === market.id}
+                />
+              );
+              })}
+            </div>
+          ) : (
+            <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-8 text-center text-slate-500">
+              <FileText size={32} className="mx-auto mb-2 opacity-50" />
+              <p className="text-sm">
+                {marketFilter === 'active' ? 'No active markets' : 'No resolved markets'}
+              </p>
+              {coordinatorOnline && marketFilter === 'active' && (
+                <button
+                  onClick={() => setShowCreateModal(true)}
+                  className="mt-2 text-purple-400 hover:text-purple-300 text-sm"
+                >
+                  Create the first market →
+                </button>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Info Cards */}
@@ -827,162 +625,6 @@ export default function Playground() {
         </div>
       )}
 
-      {/* Buy Tokens Modal */}
-      {showBuyModal && buyMarket && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowBuyModal(false)} />
-          
-          <div className="relative bg-slate-800 border border-slate-700 rounded-2xl p-6 w-full max-w-md animate-in fade-in zoom-in-95 duration-200">
-            <button 
-              onClick={() => setShowBuyModal(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white"
-            >
-              <X size={20} />
-            </button>
-
-            <div className="flex items-center gap-3 mb-6">
-              <div className={`p-2 rounded-lg ${buyTokenType === 'yes' ? 'bg-green-500/20' : 'bg-red-500/20'}`}>
-                {buyTokenType === 'yes' ? (
-                  <ThumbsUp className="text-green-400" size={20} />
-                ) : (
-                  <ThumbsDown className="text-red-400" size={20} />
-                )}
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold text-white">
-                  Buy {buyTokenType.toUpperCase()} Tokens
-                </h2>
-                <p className="text-sm text-slate-400 truncate max-w-[300px]">{buyMarket.question}</p>
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              {/* Token Type Selection */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => setBuyTokenType('yes')}
-                  className={`p-3 rounded-lg border-2 transition-colors ${
-                    buyTokenType === 'yes'
-                      ? 'border-green-500 bg-green-500/20 text-green-400'
-                      : 'border-slate-700 bg-slate-900/50 text-slate-400 hover:border-slate-600'
-                  }`}
-                >
-                  <ThumbsUp className="mx-auto mb-1" size={20} />
-                  <span className="font-medium">YES</span>
-                </button>
-                <button
-                  onClick={() => setBuyTokenType('no')}
-                  className={`p-3 rounded-lg border-2 transition-colors ${
-                    buyTokenType === 'no'
-                      ? 'border-red-500 bg-red-500/20 text-red-400'
-                      : 'border-slate-700 bg-slate-900/50 text-slate-400 hover:border-slate-600'
-                  }`}
-                >
-                  <ThumbsDown className="mx-auto mb-1" size={20} />
-                  <span className="font-medium">NO</span>
-                </button>
-              </div>
-
-              {/* Amount */}
-              <div>
-                <label className="block text-sm text-slate-400 mb-2">Amount</label>
-                <input
-                  type="number"
-                  value={buyAmount}
-                  onChange={(e) => setBuyAmount(e.target.value)}
-                  min="1"
-                  max="1000000"
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500/50"
-                  placeholder="1000"
-                />
-                <div className="flex gap-2 mt-2">
-                  {[100, 1000, 10000, 100000].map(amt => (
-                    <button
-                      key={amt}
-                      onClick={() => setBuyAmount(amt.toString())}
-                      className="flex-1 py-1 text-xs bg-slate-700/50 hover:bg-slate-700 rounded text-slate-300"
-                    >
-                      {amt >= 1000 ? `${amt/1000}K` : amt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Recipient */}
-              <div>
-                <label className="block text-sm text-slate-400 mb-2">Recipient (your token address)</label>
-                <div className="bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-slate-300 text-sm font-mono truncate">
-                  {address ? toTokenAddress(address) : 'Not connected'}
-                </div>
-              </div>
-
-              {buyError && (
-                <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">
-                  {buyError}
-                </div>
-              )}
-
-              {buySuccess && (
-                <div className="p-3 bg-green-500/10 border border-green-500/30 rounded-lg text-green-400 text-sm">
-                  <p className="font-medium mb-1">✓ Tokens sent successfully!</p>
-                  <p className="text-xs">Amount: {buySuccess.amount} tokens</p>
-                  <a 
-                    href={`https://chipnet.imaginary.cash/tx/${buySuccess.txid}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs text-blue-400 hover:underline flex items-center gap-1 mt-1"
-                  >
-                    View transaction <ExternalLink size={10} />
-                  </a>
-                </div>
-              )}
-
-              <div className="bg-slate-900/50 rounded-lg p-3 text-xs text-slate-400">
-                <p>🎁 <span className="text-amber-400">FREE for testing!</span> On mainnet, you'd pay BCH for tokens.</p>
-              </div>
-
-              <button
-                onClick={handleBuyTokens}
-                disabled={isBuying || !address || buySuccess !== null}
-                className={`w-full py-3 rounded-lg font-medium transition-colors flex items-center justify-center gap-2 ${
-                  buyTokenType === 'yes'
-                    ? 'bg-green-600 hover:bg-green-500 disabled:bg-slate-700'
-                    : 'bg-red-600 hover:bg-red-500 disabled:bg-slate-700'
-                } text-white disabled:cursor-not-allowed`}
-              >
-                {isBuying ? (
-                  <>
-                    <Loader2 className="animate-spin" size={18} />
-                    Sending Tokens...
-                  </>
-                ) : buySuccess ? (
-                  <>
-                    <CheckCircle size={18} />
-                    Tokens Received!
-                  </>
-                ) : (
-                  <>
-                    <ShoppingCart size={18} />
-                    Get {buyAmount} {buyTokenType.toUpperCase()} Tokens
-                  </>
-                )}
-              </button>
-
-              {buySuccess && (
-                <button
-                  onClick={() => {
-                    setShowBuyModal(false);
-                    refreshBalance();
-                  }}
-                  className="w-full py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-slate-300 text-sm"
-                >
-                  Close
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
