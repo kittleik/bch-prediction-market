@@ -492,6 +492,96 @@ Redemption: User must sign 4 separate transactions in wallet
 - `components/RedemptionPanel.tsx` - Sequential UTXO redemption loop (lines 120-161)
 - `src/coordinator/server.ts` - `POST /markets/:id/prepare-redemption` endpoint
 
+### Single Coordinator Wallet Scalability (Future)
+
+**Issue:** The coordinator wallet currently holds ALL assets for ALL markets in a single hot wallet:
+- Pre-minted tokens (1B YES + 1B NO per market)
+- MUSD collateral collected from all trades
+- State NFTs for each market
+- BCH for transaction fees
+
+At scale (100+ markets, millions in volume), this creates several challenges:
+
+**1. UTXO Management Explosion**
+```
+Current (5 markets):     ~50 UTXOs
+At scale (100 markets):  ~5,000+ UTXOs
+High volume:             ~50,000+ UTXOs
+
+UTXO selection time: O(n) → O(n²) for optimal selection
+Transaction building becomes slow and memory-intensive
+```
+
+**2. Transaction Throughput Bottleneck**
+- Sequential signing limits throughput (~10-50 tx/second max)
+- Cross-book matches require coordinator to build AND sign transactions
+- High-activity periods could cause order execution delays
+- BCH block time (10 min avg) adds confirmation latency
+
+**3. Hot Wallet Security Risk**
+- Single private key controls ALL collateral across ALL markets
+- High-value target: $10M+ in MUSD = significant attack incentive
+- Key compromise = total loss (no recovery possible)
+- No multisig protection in current architecture
+
+**4. UTXO Contention / Race Conditions**
+```
+Thread A: Select UTXO #123 for Market A distribution
+Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
+→ One transaction fails with "UTXO already spent"
+```
+- Concurrent operations may select same UTXOs
+- Need UTXO locking/reservation mechanism
+- Failed transactions require retry logic
+
+**5. Centralization & Trust**
+- Users must trust coordinator to:
+  - Not steal funds (rug pull risk)
+  - Properly distribute tokens (no "accidents")
+  - Handle redemptions honestly
+  - Not censor specific users/orders
+- Regulatory risk: Single entity holding user funds
+
+**6. Token Category Confusion**
+- Each market has unique YES/NO token categories (64-char hex strings)
+- Coordinator must track which tokens belong to which market
+- Mix-up could send wrong tokens to users
+- No on-chain enforcement of market-token mapping
+
+**Potential Solutions:**
+
+| Solution | Complexity | Security Benefit | Scalability Benefit |
+|----------|------------|------------------|---------------------|
+| Market-Specific Wallets | Medium | High (isolation) | High |
+| HD Wallet (derived keys) | Low | Medium | Medium |
+| Multi-Coordinator Nodes | High | Medium | Very High |
+| Multisig Cold Storage | Medium | Very High | Low |
+| Covenant-Based Escrow | High | Very High | Medium |
+| UTXO Pre-splitting | Low | None | Medium |
+
+**Recommended Phased Approach:**
+
+**Phase 1 (Near-term):** UTXO Management
+- Implement UTXO reservation/locking to prevent race conditions
+- Pre-split BCH UTXOs during low activity for fee payments
+- Add UTXO consolidation job for dust cleanup
+
+**Phase 2 (Medium-term):** Market Isolation
+- HD wallet structure: `m/44'/145'/0'/market_index'/0`
+- Each market gets derived address for its tokens + collateral
+- Single seed backup, isolated failure domains
+
+**Phase 3 (Long-term):** Decentralization
+- Multisig cold storage for majority of MUSD collateral
+- Hot wallet holds only "working capital" (e.g., 10% of total)
+- Consider covenant-based escrow for trustless collateral management
+- Explore multi-coordinator architecture for horizontal scaling
+
+**Files involved:**
+- `scripts/common.ts` - Coordinator wallet initialization
+- `src/coordinator/server.ts` - All token/MUSD operations
+- `src/sdk/MarketFactory.ts` - Market creation and token distribution
+
 ---
 
 ## Recent Changes

@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Holder, Trade, OutcomeType, Market } from '../types';
 import { MOCK_HOLDERS, MOCK_TRADES } from '../constants';
-import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock, X } from 'lucide-react';
+import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, History, CheckCircle2, XCircle, Clock, X, AlertTriangle } from 'lucide-react';
 import { useWallet } from '../src/wallet';
 import { useCovenantLocking } from '../src/wallet/useCovenantLocking';
 import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade, getMarketVolume, MarketVolume, getMarketHolders, MarketHolders } from '../src/services/orderBookApi';
@@ -969,6 +969,24 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                 </div>
               )}
 
+              {/* Warning banner for resolved markets with stranded orders */}
+              {!isLoadingOrders && ordersFilter === 'active' && (market.status === 'resolved' || market.outcome) && myOrders.length > 0 && (
+                <div className="m-3 p-3 bg-amber-900/20 border border-amber-800/30 rounded-lg">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <p className="text-sm text-amber-400 font-medium">
+                        Market Resolved - Orders Stranded
+                      </p>
+                      <p className="text-xs text-amber-400/70 mt-1">
+                        This market has been resolved. Your active orders will never be filled.
+                        Cancel them to reclaim your locked funds.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Active Orders list */}
               {!isLoadingOrders && ordersFilter === 'active' && myOrders.length > 0 && myOrders.map((order) => {
                 const isBuyOrder = order.covenantType === 'buy';
@@ -1025,18 +1043,14 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                       </button>
                       <button
                         onClick={() => showCancelConfirmation(order)}
-                        disabled={cancellingOrderId === order.orderId || !yesTokenCategory || !noTokenCategory || market.status === 'resolved' || !!market.outcome}
+                        disabled={cancellingOrderId === order.orderId || !yesTokenCategory || !noTokenCategory}
                         className={`text-xs px-2 py-1 rounded transition-colors flex items-center gap-1 ${
                           cancellingOrderId === order.orderId
                             ? 'bg-slate-700 text-slate-400 cursor-wait'
-                            : market.status === 'resolved' || market.outcome
-                            ? 'bg-slate-700 text-slate-500 cursor-not-allowed'
                             : 'bg-rose-900/30 text-rose-400 hover:bg-rose-900/50'
                         }`}
                         title={
-                          market.status === 'resolved' || market.outcome
-                            ? 'Market has been resolved'
-                            : !yesTokenCategory || !noTokenCategory
+                          !yesTokenCategory || !noTokenCategory
                             ? 'Token categories not loaded'
                             : 'Cancel order and reclaim funds'
                         }
@@ -1046,8 +1060,6 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                             <Loader2 size={12} className="animate-spin" />
                             {cancelStep === 'signing' ? 'Processing...' : cancelStep === 'confirming' ? 'Confirming...' : 'Cancelling...'}
                           </>
-                        ) : market.status === 'resolved' || market.outcome ? (
-                          <span className="text-slate-500">Resolved</span>
                         ) : (
                           <>
                             <X size={12} />

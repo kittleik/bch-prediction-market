@@ -7,6 +7,7 @@ import TradeForm from './TradeForm';
 import MarketTabs from './MarketTabs';
 import MarketInfoModal from './MarketInfoModal';
 import RedemptionPanel from './RedemptionPanel';
+import StrandedOrdersPanel from './StrandedOrdersPanel';
 import { getOrderBook, getMultiOutcomeHistory } from '../constants';
 import { getMarketPriceHistory, PriceHistoryPoint } from '../src/services/orderBookApi';
 import { ArrowLeft, Share2, Star, Info, BarChart3 } from 'lucide-react';
@@ -227,11 +228,19 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
         <div className="lg:col-span-4 space-y-6">
           {/* Show RedemptionPanel for resolved markets, TradeForm + OrderBook otherwise */}
           {market.status === 'resolved' || market.outcome ? (
-            <RedemptionPanel
-              market={market}
-              yesTokenCategory={yesTokenCategory}
-              noTokenCategory={noTokenCategory}
-            />
+            <>
+              <RedemptionPanel
+                market={market}
+                yesTokenCategory={yesTokenCategory}
+                noTokenCategory={noTokenCategory}
+              />
+              <StrandedOrdersPanel
+                market={market}
+                liveMarketId={marketId}
+                yesTokenCategory={yesTokenCategory}
+                noTokenCategory={noTokenCategory}
+              />
+            </>
           ) : (
             <>
               <div className="h-auto">
