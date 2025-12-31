@@ -16,11 +16,8 @@ import {
   Wallet,
   Plus,
   RefreshCw,
-  CheckCircle,
-  XCircle,
   Coins,
   FileText,
-  Zap,
   AlertTriangle,
   Server,
   X,
@@ -30,19 +27,9 @@ import {
 import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
 import { getMarketPrice, getMarketVolume, type MarketPrice, type MarketVolume } from '../src/services/orderbookApi';
 
-type TestResult = {
-  id: string;
-  name: string;
-  status: 'pending' | 'running' | 'success' | 'error';
-  message?: string;
-  txid?: string;
-};
-
 export default function Playground() {
   const { isConnected, address, balance, isLoadingBalance, refreshBalance } = useWallet();
-  const [testResults, setTestResults] = useState<TestResult[]>([]);
-  const [isRunning, setIsRunning] = useState(false);
-  
+
   // Coordinator state
   const [coordinatorOnline, setCoordinatorOnline] = useState(false);
   const [coordinatorInfo, setCoordinatorInfo] = useState<CoordinatorInfo | null>(null);
@@ -186,110 +173,6 @@ export default function Playground() {
     }
   };
 
-  // Tests
-  const testWalletConnection = async () => {
-    const testId = 'wallet-connection';
-    updateTest(testId, 'Wallet Connection', 'running');
-    await sleep(500);
-    
-    if (isConnected && address) {
-      updateTest(testId, 'Wallet Connection', 'success', `Connected: ${address.slice(0, 20)}...`);
-    } else {
-      updateTest(testId, 'Wallet Connection', 'error', 'Not connected');
-    }
-  };
-
-  const testBalance = async () => {
-    const testId = 'balance-check';
-    updateTest(testId, 'Balance Check', 'running');
-    
-    try {
-      await refreshBalance();
-      await sleep(500);
-      
-      if (balance && balance.satoshis > 0n) {
-        const sats = Number(balance.satoshis);
-        updateTest(testId, 'Balance Check', 'success', `${sats.toLocaleString()} sats`);
-      } else if (balance) {
-        updateTest(testId, 'Balance Check', 'success', '0 sats');
-      } else {
-        updateTest(testId, 'Balance Check', 'error', 'Balance not available');
-      }
-    } catch (err: any) {
-      updateTest(testId, 'Balance Check', 'error', err.message);
-    }
-  };
-
-  const testCoordinatorServer = async () => {
-    const testId = 'coordinator-server';
-    updateTest(testId, 'Coordinator API', 'running');
-    
-    const online = await checkCoordinatorHealth();
-    if (online) {
-      updateTest(testId, 'Coordinator API', 'success', 'Running on port 3002');
-    } else {
-      updateTest(testId, 'Coordinator API', 'error', 'Not running. Start with: npm run coordinator');
-    }
-  };
-
-  const testOrderBookServer = async () => {
-    const testId = 'orderbook-server';
-    updateTest(testId, 'Order Book Server', 'running');
-    
-    try {
-      const response = await fetch('http://localhost:3000/markets');
-      if (response.ok) {
-        const data = await response.json();
-        updateTest(testId, 'Order Book Server', 'success', `${data.length || 0} markets`);
-      } else {
-        updateTest(testId, 'Order Book Server', 'error', `HTTP ${response.status}`);
-      }
-    } catch (e) {
-      updateTest(testId, 'Order Book Server', 'error', 'Not running. Start with: npm run orderbook');
-    }
-  };
-
-  const testElectrumConnection = async () => {
-    const testId = 'electrum-connection';
-    updateTest(testId, 'Electrum (Chipnet)', 'running');
-    
-    try {
-      const { getBlockHeight } = await import('../src/wallet/electrum');
-      const blockHeight = await getBlockHeight();
-      updateTest(testId, 'Electrum (Chipnet)', 'success', `Block ${blockHeight.toLocaleString()}`);
-    } catch (e: any) {
-      updateTest(testId, 'Electrum (Chipnet)', 'error', e.message);
-    }
-  };
-
-  const updateTest = (id: string, name: string, status: TestResult['status'], message?: string, txid?: string) => {
-    setTestResults(prev => {
-      const existing = prev.findIndex(t => t.id === id);
-      const newResult = { id, name, status, message, txid };
-      if (existing >= 0) {
-        const updated = [...prev];
-        updated[existing] = newResult;
-        return updated;
-      }
-      return [...prev, newResult];
-    });
-  };
-
-  const runAllTests = async () => {
-    setIsRunning(true);
-    setTestResults([]);
-    
-    await testWalletConnection();
-    await testElectrumConnection();
-    await testBalance();
-    await testCoordinatorServer();
-    await testOrderBookServer();
-    
-    setIsRunning(false);
-  };
-
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
   return (
     <div className="max-w-5xl mx-auto px-4 py-8">
       {/* Header */}
@@ -391,7 +274,6 @@ export default function Playground() {
           <div className="space-y-1.5 text-xs">
             <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run coordinator</code>
             <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run orderbook</code>
-            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run demo:market</code>
           </div>
         </div>
 
@@ -409,16 +291,7 @@ export default function Playground() {
       </div>
 
       {/* Quick Actions */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-        <button 
-          onClick={runAllTests}
-          disabled={isRunning}
-          className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-bch-green/50 transition-all disabled:opacity-50"
-        >
-          <RefreshCw className={`text-bch-green ${isRunning ? 'animate-spin' : ''}`} size={22} />
-          <span className="text-xs text-slate-300">Run Tests</span>
-        </button>
-
+      <div className="grid grid-cols-3 gap-3 mb-6">
         <button 
           onClick={() => setShowCreateModal(true)}
           disabled={!coordinatorOnline}
@@ -447,34 +320,6 @@ export default function Playground() {
           <span className="text-xs text-slate-300">Get tBCH</span>
         </a>
       </div>
-
-      {/* Test Results */}
-      {testResults.length > 0 && (
-        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-5 mb-6">
-          <div className="flex items-center gap-2 mb-3">
-            <Zap className="text-amber-400" size={18} />
-            <span className="font-medium text-white">Test Results</span>
-          </div>
-          <div className="space-y-2">
-            {testResults.map(test => (
-              <div key={test.id} className="flex items-center justify-between p-2 bg-slate-900/50 rounded-lg">
-                <div className="flex items-center gap-2">
-                  {test.status === 'running' && <RefreshCw className="text-blue-400 animate-spin" size={14} />}
-                  {test.status === 'success' && <CheckCircle className="text-green-400" size={14} />}
-                  {test.status === 'error' && <XCircle className="text-red-400" size={14} />}
-                  <span className="text-sm text-white">{test.name}</span>
-                </div>
-                <span className={`text-xs ${
-                  test.status === 'success' ? 'text-green-400' :
-                  test.status === 'error' ? 'text-red-400' : 'text-slate-400'
-                }`}>
-                  {test.message}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Markets Section */}
       <div className="mb-6">
