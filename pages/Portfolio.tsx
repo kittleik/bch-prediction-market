@@ -20,8 +20,12 @@ import {
   Clock,
   Wallet,
   ArrowLeft,
+  X,
+  Loader2,
+  AlertTriangle,
 } from 'lucide-react';
 import { useWallet } from '../src/wallet';
+import { useCovenantLocking } from '../src/wallet/useCovenantLocking';
 import {
   getFillableOrders,
   getOrderHistory,
@@ -44,6 +48,8 @@ interface TokenHolding {
 
 interface UserOrder extends FillableOrder {
   marketQuestion?: string;
+  yesCategory?: string;
+  noCategory?: string;
 }
 
 type HistoryEntryType = 'fill' | 'cancel';
@@ -83,6 +89,9 @@ export default function Portfolio() {
     refreshMusdBalance,
   } = useWallet();
 
+  // Order cancellation
+  const { cancelOrderFromApi, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
+
   // State
   const [activeTab, setActiveTab] = useState<'holdings' | 'orders' | 'history'>('holdings');
   const [markets, setMarkets] = useState<StoredMarket[]>([]);
@@ -92,6 +101,8 @@ export default function Portfolio() {
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [orderToCancel, setOrderToCancel] = useState<UserOrder | null>(null);
 
   // =============================================================================
   // Data Fetching
@@ -157,6 +168,8 @@ export default function Portfolio() {
             .map(o => ({
               ...o,
               marketQuestion: market.question,
+              yesCategory: market.yesCategoryTxid,
+              noCategory: market.noCategoryTxid,
             }));
           allOrders.push(...userOrders);
         } catch {
@@ -276,6 +289,42 @@ export default function Portfolio() {
       setIsRefreshing(false);
     }
   };
+
+  // =============================================================================
+  // Order Cancellation
+  // =============================================================================
+
+  // Show confirmation dialog
+  const showCancelConfirmation = useCallback((order: UserOrder) => {
+    setOrderToCancel(order);
+  }, []);
+
+  // Handle order cancellation (after confirmation)
+  const handleCancelOrder = useCallback(async (order: UserOrder) => {
+    setOrderToCancel(null);
+
+    // Determine the token category based on the order's token type
+    const tokenCategory = order.tokenType === 'YES' ? order.yesCategory : order.noCategory;
+    if (!tokenCategory) {
+      console.error('[Portfolio] Cannot cancel order: token category not available');
+      return;
+    }
+
+    setCancellingOrderId(order.orderId);
+    console.log('[Portfolio] Starting cancel for order:', order.orderId);
+    try {
+      const result = await cancelOrderFromApi(order, tokenCategory);
+      if (result.success) {
+        console.log('[Portfolio] Order cancelled successfully:', result.txid);
+        // Remove the cancelled order from the list
+        setOrders(prev => prev.filter(o => o.orderId !== order.orderId));
+      }
+    } catch (err) {
+      console.error('[Portfolio] Cancel error:', err);
+    } finally {
+      setCancellingOrderId(null);
+    }
+  }, [cancelOrderFromApi]);
 
   // =============================================================================
   // Formatting Helpers
@@ -542,13 +591,32 @@ export default function Portfolio() {
                     <div className="text-right text-sm font-mono text-slate-300">
                       {formatPrice(order.price)}
                     </div>
-                    <div className="text-right">
+                    <div className="text-right flex items-center justify-end gap-1">
                       <button
                         onClick={(e) => handleViewOnExplorer(e, order.lockTxid)}
                         className="p-2 text-slate-500 hover:text-bch-green transition-colors"
                         title="View on explorer"
                       >
                         <ExternalLink size={16} />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          showCancelConfirmation(order);
+                        }}
+                        disabled={cancellingOrderId === order.orderId || !order.yesCategory || !order.noCategory}
+                        className={`p-2 transition-colors ${
+                          cancellingOrderId === order.orderId
+                            ? 'text-slate-600'
+                            : 'text-slate-500 hover:text-rose-400'
+                        }`}
+                        title="Cancel order"
+                      >
+                        {cancellingOrderId === order.orderId ? (
+                          <Loader2 size={16} className="animate-spin" />
+                        ) : (
+                          <X size={16} />
+                        )}
                       </button>
                     </div>
                   </div>
@@ -561,6 +629,16 @@ export default function Portfolio() {
                 <p className="text-sm text-slate-500">
                   Place limit orders from market pages
                 </p>
+              </div>
+            )}
+
+            {/* Cancel Error Message */}
+            {cancelError && (
+              <div className="mx-6 mb-4 p-3 bg-rose-900/30 border border-rose-700/50 rounded-lg">
+                <div className="flex items-center gap-2 text-rose-400 text-sm">
+                  <AlertTriangle size={16} />
+                  <span>{cancelError}</span>
+                </div>
               </div>
             )}
           </div>
@@ -577,13 +655,14 @@ export default function Portfolio() {
             ) : historyEntries.length > 0 ? (
               <div className="divide-y divide-slate-700">
                 {/* Table Header */}
-                <div className="grid grid-cols-7 gap-4 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
+                <div className="grid grid-cols-8 gap-4 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
                   <div>Status</div>
                   <div>Type</div>
                   <div className="col-span-2">Market</div>
                   <div className="text-right">Amount</div>
                   <div className="text-right">Price</div>
                   <div className="text-right">Date</div>
+                  <div className="text-right">Tx</div>
                 </div>
 
                 {/* History Entries */}
@@ -604,7 +683,7 @@ export default function Portfolio() {
                     <div
                       key={entry.id}
                       onClick={() => handleNavigateToMarket(order.marketId)}
-                      className="grid grid-cols-7 gap-4 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
+                      className="grid grid-cols-8 gap-4 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
                     >
                       <div>
                         <span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded font-medium ${statusConfig.bg} ${statusConfig.color}`}>
@@ -640,6 +719,17 @@ export default function Portfolio() {
                       <div className="text-right text-xs text-slate-400">
                         {eventDate.toLocaleDateString()}
                       </div>
+                      <div className="text-right">
+                        {order.lockTxid && (
+                          <button
+                            onClick={(e) => handleViewOnExplorer(e, order.lockTxid!)}
+                            className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
+                            title="View on explorer"
+                          >
+                            <ExternalLink size={14} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -656,6 +746,91 @@ export default function Portfolio() {
           </div>
         )}
       </div>
+
+      {/* Cancel Confirmation Dialog */}
+      {orderToCancel && (
+        <>
+          {/* Backdrop */}
+          <div
+            className="fixed inset-0 bg-black/60 z-40"
+            onClick={() => setOrderToCancel(null)}
+          />
+
+          {/* Dialog */}
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="bg-slate-800 border border-slate-700 rounded-xl shadow-2xl max-w-md w-full p-6 animate-in fade-in zoom-in-95 duration-200">
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-10 h-10 rounded-full bg-rose-500/20 flex items-center justify-center">
+                  <AlertTriangle size={20} className="text-rose-400" />
+                </div>
+                <h3 className="text-lg font-semibold text-white">Cancel Order</h3>
+              </div>
+
+              <p className="text-slate-300 mb-4">
+                Are you sure you want to cancel this order?
+              </p>
+
+              {/* Order Details */}
+              <div className="bg-slate-700/30 rounded-lg p-4 mb-6 space-y-2">
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-400">Type</span>
+                  <span className="text-white flex items-center gap-2">
+                    <span className={`text-xs font-bold px-2 py-0.5 rounded ${
+                      orderToCancel.side === 'buy'
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : 'bg-rose-500/20 text-rose-400'
+                    }`}>
+                      {orderToCancel.side.toUpperCase()}
+                    </span>
+                    <span className={`text-xs font-bold px-2 py-0.5 rounded ${
+                      orderToCancel.tokenType === 'YES'
+                        ? 'bg-emerald-500/10 text-emerald-300'
+                        : 'bg-rose-500/10 text-rose-300'
+                    }`}>
+                      {orderToCancel.tokenType}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-400">Amount</span>
+                  <span className="font-mono text-white">
+                    {formatTokens(BigInt(orderToCancel.remainingAmount))} shares
+                  </span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-400">Price</span>
+                  <span className="font-mono text-white">
+                    {formatPrice(orderToCancel.price)}
+                  </span>
+                </div>
+                {orderToCancel.marketQuestion && (
+                  <div className="pt-2 border-t border-slate-600">
+                    <p className="text-xs text-slate-400 truncate">
+                      {orderToCancel.marketQuestion}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Actions */}
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setOrderToCancel(null)}
+                  className="flex-1 px-4 py-2.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg font-medium transition-colors"
+                >
+                  Keep Order
+                </button>
+                <button
+                  onClick={() => handleCancelOrder(orderToCancel)}
+                  className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-medium transition-colors"
+                >
+                  Cancel Order
+                </button>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
