@@ -4,16 +4,18 @@ import Button from './Button';
 import ConnectModal from './ConnectModal';
 import FaucetModal from './FaucetModal';
 import PortfolioDropdown from './PortfolioDropdown';
-import { Menu, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker, Coins } from 'lucide-react';
+import { Menu, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker, Coins, Briefcase } from 'lucide-react';
 import { useWallet } from '../src/wallet';
 import { claimMusd } from '../src/services/coordinatorApi';
 
 const NavLinks: React.FC = () => {
   const location = useLocation();
-  
+  const { isConnected } = useWallet();
+
   const links = [
     { to: '/', label: 'Markets' },
     { to: '/playground', label: 'Playground', icon: Beaker },
+    ...(isConnected ? [{ to: '/portfolio', label: 'Portfolio', icon: Briefcase }] : []),
   ];
 
   return (
