@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** December 31, 2025  
+**Last Updated:** January 2, 2026  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -161,6 +161,8 @@ Cross-book matching only occurs when YES + NO buy prices sum to >= $1.00:
 | `TradeForm.tsx` | Order placement (buy/sell YES/NO) | ✅ Working |
 | `OrderBook.tsx` | Live order book display | ✅ Working |
 | `WalletConnect` | Wallet connection via WC v2 | ✅ Working |
+| `Portfolio.tsx` | Holdings, open orders, order history (mobile-responsive) | ✅ Working |
+| `Navbar.tsx` | Navigation with Portfolio link (when connected) | ✅ Working |
 
 ### Smart Contracts
 
@@ -418,11 +420,14 @@ npm run mint:tmusd
 - [x] **Live price history charts** (aggregated from trade data)
 - [x] **Top Holders tab** with live data from MongoDB trades
 - [x] **Frontend redemption UI** with WalletConnect user signing
+- [x] **Portfolio page** with holdings, open orders, and order history
+- [x] **Mobile-responsive tables** in Portfolio (card layout on mobile)
+- [x] **Get MUSD prompt** on Portfolio when balance is 0
+- [x] **Portfolio nav link** in navbar (shows when wallet connected)
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
 - [ ] Trade history UI
-- [ ] Mobile-responsive design
 - [ ] Production deployment
 
 ---
@@ -585,6 +590,46 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 ---
 
 ## Recent Changes
+
+### January 2, 2026: Portfolio Page & Navigation
+
+**Major: Full Portfolio Page Implementation**
+
+Added a comprehensive Portfolio page accessible via navbar link (when wallet connected).
+
+**Features:**
+
+1. **Holdings Tab**
+   - MUSD balance display with visual feedback (green when positive, amber when zero)
+   - "Get tMUSD" button when balance is 0 (triggers faucet claim)
+   - Token holdings list with market context
+
+2. **Open Orders Tab**
+   - All active covenant-locked orders across markets
+   - Cancel functionality with confirmation dialog
+   - Explorer links for transaction verification
+   - Mobile-responsive card layout
+
+3. **Order History Tab**
+   - Filled and cancelled orders with timestamps
+   - Separate entries for partial fills and cancellations
+   - Status indicators (Filled, Partial, Cancelled)
+
+4. **Navigation Integration**
+   - Portfolio link in navbar (only visible when connected)
+   - Portfolio dropdown in header with quick balance view
+
+**Mobile Responsiveness:**
+- Card-based layout on mobile (`md:hidden`)
+- Table layout on desktop (`hidden md:grid`)
+- Custom grid column widths for optimal spacing
+
+**Files Changed:**
+- `pages/Portfolio.tsx` - Full portfolio implementation
+- `components/Navbar.tsx` - Added Portfolio nav link
+- `README.md` - Updated project structure and features
+
+---
 
 ### December 31, 2025: Order History Event Timestamps & Separate Entries
 
@@ -786,4 +831,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: December 28, 2025*
+*Report generated: January 2, 2026*

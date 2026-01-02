@@ -23,6 +23,7 @@ import {
   X,
   Loader2,
   AlertTriangle,
+  ArrowRight,
 } from 'lucide-react';
 import { useWallet } from '../src/wallet';
 import { useCovenantLocking } from '../src/wallet/useCovenantLocking';
@@ -32,7 +33,7 @@ import {
   FillableOrder,
   HistoricalOrder,
 } from '../src/services/orderBookApi';
-import { listMarkets, StoredMarket } from '../src/services/coordinatorApi';
+import { listMarkets, StoredMarket, claimMusd } from '../src/services/coordinatorApi';
 
 // =============================================================================
 // Types
@@ -103,6 +104,29 @@ export default function Portfolio() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [orderToCancel, setOrderToCancel] = useState<UserOrder | null>(null);
+  const [isClaimingMusd, setIsClaimingMusd] = useState(false);
+  const [claimResult, setClaimResult] = useState<{ success: boolean; message?: string } | null>(null);
+
+  // =============================================================================
+  // MUSD Faucet
+  // =============================================================================
+
+  const handleClaimMusd = async () => {
+    if (!tokenAddress) return;
+
+    setIsClaimingMusd(true);
+    setClaimResult(null);
+    try {
+      const result = await claimMusd(tokenAddress);
+      setClaimResult(result);
+      if (result.success) {
+        refreshMusdBalance?.();
+      }
+    } catch (err: any) {
+      setClaimResult({ success: false, message: err.message || 'Failed to claim' });
+    }
+    setIsClaimingMusd(false);
+  };
 
   // =============================================================================
   // Data Fetching
@@ -460,16 +484,62 @@ export default function Portfolio() {
         {activeTab === 'holdings' && (
           <div className="p-6">
             {/* MUSD Balance Card */}
-            <div className="bg-gradient-to-r from-emerald-900/30 to-emerald-800/20 border border-emerald-700/30 rounded-xl p-6 mb-6">
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 rounded-full bg-emerald-500/20 flex items-center justify-center">
-                  <DollarSign size={28} className="text-emerald-400" />
+            <div className={`rounded-xl p-6 mb-6 ${
+              musdBalance && musdBalance > 0n
+                ? 'bg-gradient-to-r from-emerald-900/30 to-emerald-800/20 border border-emerald-700/30'
+                : 'bg-gradient-to-r from-amber-900/20 to-orange-900/20 border border-amber-700/30'
+            }`}>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-4">
+                  <div className={`w-14 h-14 rounded-full flex items-center justify-center ${
+                    musdBalance && musdBalance > 0n ? 'bg-emerald-500/20' : 'bg-amber-500/20'
+                  }`}>
+                    <DollarSign size={28} className={musdBalance && musdBalance > 0n ? 'text-emerald-400' : 'text-amber-400'} />
+                  </div>
+                  <div>
+                    <p className={`text-sm ${musdBalance && musdBalance > 0n ? 'text-emerald-300/70' : 'text-amber-300/70'}`}>
+                      MUSD Balance
+                    </p>
+                    <p className="text-3xl font-bold text-white">${displayMusd}</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-sm text-emerald-300/70">MUSD Balance</p>
-                  <p className="text-3xl font-bold text-white">${displayMusd}</p>
-                </div>
+
+                {/* Get MUSD button when balance is 0 */}
+                {(!musdBalance || musdBalance === 0n) && (
+                  <button
+                    onClick={handleClaimMusd}
+                    disabled={isClaimingMusd}
+                    className="flex items-center gap-2 px-4 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    {isClaimingMusd ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin" />
+                        Sending...
+                      </>
+                    ) : (
+                      <>
+                        <Coins size={16} />
+                        Get tMUSD
+                        <ArrowRight size={14} />
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
+
+              {/* Zero balance info */}
+              {(!musdBalance || musdBalance === 0n) && (
+                <div className="mt-4 pt-4 border-t border-amber-700/30">
+                  <p className="text-sm text-slate-400">
+                    You need MUSD to place orders and trade. Click "Get tMUSD" to receive 1000 test MUSD for free.
+                  </p>
+                  {claimResult && (
+                    <p className={`mt-2 text-sm ${claimResult.success ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {claimResult.success ? '1000 tMUSD sent to your wallet!' : claimResult.message}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Token Holdings */}
