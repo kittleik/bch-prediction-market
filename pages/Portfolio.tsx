@@ -550,8 +550,8 @@ export default function Portfolio() {
               </div>
             ) : orders.length > 0 ? (
               <div className="divide-y divide-slate-700">
-                {/* Table Header */}
-                <div className="grid grid-cols-[120px_1fr_80px_70px_140px] gap-4 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
+                {/* Table Header - Desktop only */}
+                <div className="hidden md:grid grid-cols-[120px_1fr_80px_70px_140px] gap-4 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
                   <div>Type</div>
                   <div>Market</div>
                   <div className="text-right">Amount</div>
@@ -564,70 +564,135 @@ export default function Portfolio() {
                   <div
                     key={order.orderId}
                     onClick={() => handleNavigateToMarket(order.marketId)}
-                    className="grid grid-cols-[120px_1fr_80px_70px_140px] gap-4 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
+                    className="hover:bg-slate-700/30 cursor-pointer"
                   >
-                    <div className="flex items-center gap-1.5">
-                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
-                        order.side === 'buy'
-                          ? 'bg-emerald-500/20 text-emerald-400'
-                          : 'bg-rose-500/20 text-rose-400'
-                      }`}>
-                        {order.side.toUpperCase()}
-                      </span>
-                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
-                        order.tokenType === 'YES'
-                          ? 'bg-emerald-500/10 text-emerald-300'
-                          : 'bg-rose-500/10 text-rose-300'
-                      }`}>
-                        {order.tokenType}
-                      </span>
+                    {/* Mobile Card View */}
+                    <div className="md:hidden p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                            order.side === 'buy'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : 'bg-rose-500/20 text-rose-400'
+                          }`}>
+                            {order.side.toUpperCase()}
+                          </span>
+                          <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                            order.tokenType === 'YES'
+                              ? 'bg-emerald-500/10 text-emerald-300'
+                              : 'bg-rose-500/10 text-rose-300'
+                          }`}>
+                            {order.tokenType}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={(e) => handleViewOnExplorer(e, order.lockTxid)}
+                            className="p-2 text-slate-500 hover:text-bch-green transition-colors"
+                          >
+                            <ExternalLink size={16} />
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              showCancelConfirmation(order);
+                            }}
+                            disabled={cancellingOrderId === order.orderId || !order.yesCategory || !order.noCategory}
+                            className={`text-xs px-2 py-1 rounded transition-colors flex items-center gap-1 ${
+                              cancellingOrderId === order.orderId
+                                ? 'bg-slate-700 text-slate-400 cursor-wait'
+                                : 'bg-rose-900/30 text-rose-400 hover:bg-rose-900/50'
+                            }`}
+                          >
+                            {cancellingOrderId === order.orderId ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <>
+                                <X size={12} />
+                                Cancel
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-sm text-slate-300 line-clamp-2">
+                        {order.marketQuestion || order.marketId}
+                      </p>
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-slate-400">
+                          {formatTokens(BigInt(order.remainingAmount))} shares
+                        </span>
+                        <span className="font-mono text-white">
+                          {formatPrice(order.price)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-sm text-slate-300 truncate">
-                      {order.marketQuestion || order.marketId}
-                    </div>
-                    <div className="text-right text-sm font-mono text-white">
-                      {formatTokens(BigInt(order.remainingAmount))}
-                    </div>
-                    <div className="text-right text-sm font-mono text-slate-300">
-                      {formatPrice(order.price)}
-                    </div>
-                    <div className="flex items-center justify-end gap-1">
-                      <button
-                        onClick={(e) => handleViewOnExplorer(e, order.lockTxid)}
-                        className="p-2 text-slate-500 hover:text-bch-green transition-colors"
-                        title="View on explorer"
-                      >
-                        <ExternalLink size={16} />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          showCancelConfirmation(order);
-                        }}
-                        disabled={cancellingOrderId === order.orderId || !order.yesCategory || !order.noCategory}
-                        className={`text-xs px-2 py-1 rounded transition-colors flex items-center gap-1 ${
-                          cancellingOrderId === order.orderId
-                            ? 'bg-slate-700 text-slate-400 cursor-wait'
-                            : 'bg-rose-900/30 text-rose-400 hover:bg-rose-900/50'
-                        }`}
-                        title={
-                          !order.yesCategory || !order.noCategory
-                            ? 'Token categories not loaded'
-                            : 'Cancel order and reclaim funds'
-                        }
-                      >
-                        {cancellingOrderId === order.orderId ? (
-                          <>
-                            <Loader2 size={12} className="animate-spin" />
-                            {cancelStep === 'signing' ? 'Processing...' : cancelStep === 'confirming' ? 'Confirming...' : 'Cancelling...'}
-                          </>
-                        ) : (
-                          <>
-                            <X size={12} />
-                            Cancel
-                          </>
-                        )}
-                      </button>
+
+                    {/* Desktop Table Row */}
+                    <div className="hidden md:grid grid-cols-[120px_1fr_80px_70px_140px] gap-4 px-6 py-4 items-center">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                          order.side === 'buy'
+                            ? 'bg-emerald-500/20 text-emerald-400'
+                            : 'bg-rose-500/20 text-rose-400'
+                        }`}>
+                          {order.side.toUpperCase()}
+                        </span>
+                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                          order.tokenType === 'YES'
+                            ? 'bg-emerald-500/10 text-emerald-300'
+                            : 'bg-rose-500/10 text-rose-300'
+                        }`}>
+                          {order.tokenType}
+                        </span>
+                      </div>
+                      <div className="text-sm text-slate-300 truncate">
+                        {order.marketQuestion || order.marketId}
+                      </div>
+                      <div className="text-right text-sm font-mono text-white">
+                        {formatTokens(BigInt(order.remainingAmount))}
+                      </div>
+                      <div className="text-right text-sm font-mono text-slate-300">
+                        {formatPrice(order.price)}
+                      </div>
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          onClick={(e) => handleViewOnExplorer(e, order.lockTxid)}
+                          className="p-2 text-slate-500 hover:text-bch-green transition-colors"
+                          title="View on explorer"
+                        >
+                          <ExternalLink size={16} />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            showCancelConfirmation(order);
+                          }}
+                          disabled={cancellingOrderId === order.orderId || !order.yesCategory || !order.noCategory}
+                          className={`text-xs px-2 py-1 rounded transition-colors flex items-center gap-1 ${
+                            cancellingOrderId === order.orderId
+                              ? 'bg-slate-700 text-slate-400 cursor-wait'
+                              : 'bg-rose-900/30 text-rose-400 hover:bg-rose-900/50'
+                          }`}
+                          title={
+                            !order.yesCategory || !order.noCategory
+                              ? 'Token categories not loaded'
+                              : 'Cancel order and reclaim funds'
+                          }
+                        >
+                          {cancellingOrderId === order.orderId ? (
+                            <>
+                              <Loader2 size={12} className="animate-spin" />
+                              {cancelStep === 'signing' ? 'Processing...' : cancelStep === 'confirming' ? 'Confirming...' : 'Cancelling...'}
+                            </>
+                          ) : (
+                            <>
+                              <X size={12} />
+                              Cancel
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -664,8 +729,8 @@ export default function Portfolio() {
               </div>
             ) : historyEntries.length > 0 ? (
               <div className="divide-y divide-slate-700">
-                {/* Table Header */}
-                <div className="grid grid-cols-[100px_100px_1fr_100px_70px_90px_50px] gap-3 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
+                {/* Table Header - Desktop only */}
+                <div className="hidden md:grid grid-cols-[100px_100px_1fr_100px_70px_90px_50px] gap-3 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
                   <div>Status</div>
                   <div>Type</div>
                   <div>Market</div>
@@ -693,52 +758,100 @@ export default function Portfolio() {
                     <div
                       key={entry.id}
                       onClick={() => handleNavigateToMarket(order.marketId)}
-                      className="grid grid-cols-[100px_100px_1fr_100px_70px_90px_50px] gap-3 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
+                      className="hover:bg-slate-700/30 cursor-pointer"
                     >
-                      <div>
-                        <span className={`inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded font-medium ${statusConfig.bg} ${statusConfig.color}`}>
-                          <StatusIcon size={12} />
-                          {statusConfig.label}
-                        </span>
+                      {/* Mobile Card View */}
+                      <div className="md:hidden p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className={`inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded font-medium ${statusConfig.bg} ${statusConfig.color}`}>
+                              <StatusIcon size={12} />
+                              {statusConfig.label}
+                            </span>
+                            <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                              order.side === 'buy'
+                                ? 'bg-emerald-500/20 text-emerald-400'
+                                : 'bg-rose-500/20 text-rose-400'
+                            }`}>
+                              {order.side.toUpperCase()}
+                            </span>
+                            <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                              order.tokenType.toUpperCase() === 'YES'
+                                ? 'bg-emerald-500/10 text-emerald-300'
+                                : 'bg-rose-500/10 text-rose-300'
+                            }`}>
+                              {order.tokenType.toUpperCase()}
+                            </span>
+                          </div>
+                          {order.lockTxid && (
+                            <button
+                              onClick={(e) => handleViewOnExplorer(e, order.lockTxid!)}
+                              className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
+                            >
+                              <ExternalLink size={14} />
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-sm text-slate-300 line-clamp-2">
+                          {marketQuestion || order.marketId}
+                        </p>
+                        <div className="flex items-center justify-between text-sm">
+                          <span className="text-slate-400">
+                            {formatTokens(BigInt(displayAmount))}/{formatTokens(BigInt(order.amount))} @ {formatPrice(order.price)}
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            {eventDate.toLocaleDateString()}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
-                          order.side === 'buy'
-                            ? 'bg-emerald-500/20 text-emerald-400'
-                            : 'bg-rose-500/20 text-rose-400'
-                        }`}>
-                          {order.side.toUpperCase()}
-                        </span>
-                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
-                          order.tokenType.toUpperCase() === 'YES'
-                            ? 'bg-emerald-500/10 text-emerald-300'
-                            : 'bg-rose-500/10 text-rose-300'
-                        }`}>
-                          {order.tokenType.toUpperCase()}
-                        </span>
-                      </div>
-                      <div className="text-sm text-slate-300 truncate">
-                        {marketQuestion || order.marketId}
-                      </div>
-                      <div className="text-right text-sm font-mono text-white">
-                        {formatTokens(BigInt(displayAmount))}/{formatTokens(BigInt(order.amount))}
-                      </div>
-                      <div className="text-right text-sm font-mono text-slate-300">
-                        {formatPrice(order.price)}
-                      </div>
-                      <div className="text-right text-xs text-slate-400">
-                        {eventDate.toLocaleDateString()}
-                      </div>
-                      <div className="text-right">
-                        {order.lockTxid && (
-                          <button
-                            onClick={(e) => handleViewOnExplorer(e, order.lockTxid!)}
-                            className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
-                            title="View on explorer"
-                          >
-                            <ExternalLink size={14} />
-                          </button>
-                        )}
+
+                      {/* Desktop Table Row */}
+                      <div className="hidden md:grid grid-cols-[100px_100px_1fr_100px_70px_90px_50px] gap-3 px-6 py-4 items-center">
+                        <div>
+                          <span className={`inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded font-medium ${statusConfig.bg} ${statusConfig.color}`}>
+                            <StatusIcon size={12} />
+                            {statusConfig.label}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                            order.side === 'buy'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : 'bg-rose-500/20 text-rose-400'
+                          }`}>
+                            {order.side.toUpperCase()}
+                          </span>
+                          <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                            order.tokenType.toUpperCase() === 'YES'
+                              ? 'bg-emerald-500/10 text-emerald-300'
+                              : 'bg-rose-500/10 text-rose-300'
+                          }`}>
+                            {order.tokenType.toUpperCase()}
+                          </span>
+                        </div>
+                        <div className="text-sm text-slate-300 truncate">
+                          {marketQuestion || order.marketId}
+                        </div>
+                        <div className="text-right text-sm font-mono text-white">
+                          {formatTokens(BigInt(displayAmount))}/{formatTokens(BigInt(order.amount))}
+                        </div>
+                        <div className="text-right text-sm font-mono text-slate-300">
+                          {formatPrice(order.price)}
+                        </div>
+                        <div className="text-right text-xs text-slate-400">
+                          {eventDate.toLocaleDateString()}
+                        </div>
+                        <div className="text-right">
+                          {order.lockTxid && (
+                            <button
+                              onClick={(e) => handleViewOnExplorer(e, order.lockTxid!)}
+                              className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
+                              title="View on explorer"
+                            >
+                              <ExternalLink size={14} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
