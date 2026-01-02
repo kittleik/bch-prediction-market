@@ -605,17 +605,27 @@ export default function Portfolio() {
                           showCancelConfirmation(order);
                         }}
                         disabled={cancellingOrderId === order.orderId || !order.yesCategory || !order.noCategory}
-                        className={`p-2 transition-colors ${
+                        className={`text-xs px-2 py-1 rounded transition-colors flex items-center gap-1 ${
                           cancellingOrderId === order.orderId
-                            ? 'text-slate-600'
-                            : 'text-slate-500 hover:text-rose-400'
+                            ? 'bg-slate-700 text-slate-400 cursor-wait'
+                            : 'bg-rose-900/30 text-rose-400 hover:bg-rose-900/50'
                         }`}
-                        title="Cancel order"
+                        title={
+                          !order.yesCategory || !order.noCategory
+                            ? 'Token categories not loaded'
+                            : 'Cancel order and reclaim funds'
+                        }
                       >
                         {cancellingOrderId === order.orderId ? (
-                          <Loader2 size={16} className="animate-spin" />
+                          <>
+                            <Loader2 size={12} className="animate-spin" />
+                            {cancelStep === 'signing' ? 'Processing...' : cancelStep === 'confirming' ? 'Confirming...' : 'Cancelling...'}
+                          </>
                         ) : (
-                          <X size={16} />
+                          <>
+                            <X size={12} />
+                            Cancel
+                          </>
                         )}
                       </button>
                     </div>
