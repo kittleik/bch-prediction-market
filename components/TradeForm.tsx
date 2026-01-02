@@ -699,6 +699,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
         </>
       );
     }
+    // For limit orders, show "Place Buy/Sell Order" since we're placing an order, not executing immediately
+    if (orderType === 'limit') {
+      return `Place ${mode === 'buy' ? 'Buy' : 'Sell'} Order`;
+    }
     return `${mode === 'buy' ? 'Buy' : 'Sell'} ${outcome}`;
   };
 
