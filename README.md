@@ -135,6 +135,15 @@ Resolution: If B wins → Market B: YES wins, Markets A/C/D: NO wins
 npm install
 ```
 
+### Environment Setup
+
+Create a `.env` file in the project root:
+
+```bash
+VITE_WALLETCONNECT_PROJECT_ID=b56e18d47c72ab683b10814fe9495694
+MONGO_URI=mongodb://10.0.0.114:27027/bchpredict
+```
+
 ### Start MongoDB
 
 **Option 1: Homebrew (macOS)**
@@ -169,28 +178,6 @@ npm run coordinator
 ```bash
 # Terminal 3: Next.js Dev Server (port 3000)
 npm run dev
-```
-
-### Run Tests
-
-```bash
-# Mint test MUSD tokens (first time setup)
-npm run mint:tmusd
-
-# Test instant market creation
-npx tsx scripts/test-instant-market.ts
-
-# MUSD binary market test
-npm run test:musd-binary
-
-# Linked binary markets test
-npm run test:linked-markets
-
-# MUSD covenant orders test
-npm run test:musd-orders
-
-# Secondary trading test
-npm run test:secondary-full
 ```
 
 ### Access Points
@@ -231,7 +218,8 @@ bch-prediction-market/
 │   └── RedemptionPanel.tsx          # Token redemption UI
 ├── pages/
 │   ├── Playground.tsx               # Main testing UI
-│   └── MarketDetailPage.tsx         # Market detail page
+│   ├── MarketDetailPage.tsx         # Market detail page
+│   └── Portfolio.tsx                # Portfolio with holdings, orders, history
 └── scripts/
     ├── mint-tmusd.ts                # Mint test MUSD on chipnet
     ├── test-instant-market.ts       # Test instant market creation
@@ -336,6 +324,7 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Multi-outcome events via linked binary markets
 - Live price history charts (aggregated from trade data)
 - **Frontend redemption UI** with WalletConnect user signing
+- **Portfolio page** with holdings, open orders, and order history (mobile-responsive)
 
 ### 📋 Planned
 - Production deployment with mainnet MUSD
