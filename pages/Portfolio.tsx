@@ -551,9 +551,9 @@ export default function Portfolio() {
             ) : orders.length > 0 ? (
               <div className="divide-y divide-slate-700">
                 {/* Table Header */}
-                <div className="grid grid-cols-6 gap-4 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
+                <div className="grid grid-cols-[120px_1fr_80px_70px_140px] gap-4 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
                   <div>Type</div>
-                  <div className="col-span-2">Market</div>
+                  <div>Market</div>
                   <div className="text-right">Amount</div>
                   <div className="text-right">Price</div>
                   <div className="text-right">Actions</div>
@@ -564,17 +564,17 @@ export default function Portfolio() {
                   <div
                     key={order.orderId}
                     onClick={() => handleNavigateToMarket(order.marketId)}
-                    className="grid grid-cols-6 gap-4 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
+                    className="grid grid-cols-[120px_1fr_80px_70px_140px] gap-4 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
                   >
-                    <div className="flex items-center gap-2">
-                      <span className={`text-xs font-bold px-2 py-1 rounded ${
+                    <div className="flex items-center gap-1.5">
+                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
                         order.side === 'buy'
                           ? 'bg-emerald-500/20 text-emerald-400'
                           : 'bg-rose-500/20 text-rose-400'
                       }`}>
                         {order.side.toUpperCase()}
                       </span>
-                      <span className={`text-xs font-bold px-2 py-1 rounded ${
+                      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
                         order.tokenType === 'YES'
                           ? 'bg-emerald-500/10 text-emerald-300'
                           : 'bg-rose-500/10 text-rose-300'
@@ -582,7 +582,7 @@ export default function Portfolio() {
                         {order.tokenType}
                       </span>
                     </div>
-                    <div className="col-span-2 text-sm text-slate-300 truncate">
+                    <div className="text-sm text-slate-300 truncate">
                       {order.marketQuestion || order.marketId}
                     </div>
                     <div className="text-right text-sm font-mono text-white">
@@ -591,7 +591,7 @@ export default function Portfolio() {
                     <div className="text-right text-sm font-mono text-slate-300">
                       {formatPrice(order.price)}
                     </div>
-                    <div className="text-right flex items-center justify-end gap-1">
+                    <div className="flex items-center justify-end gap-1">
                       <button
                         onClick={(e) => handleViewOnExplorer(e, order.lockTxid)}
                         className="p-2 text-slate-500 hover:text-bch-green transition-colors"
@@ -665,10 +665,10 @@ export default function Portfolio() {
             ) : historyEntries.length > 0 ? (
               <div className="divide-y divide-slate-700">
                 {/* Table Header */}
-                <div className="grid grid-cols-8 gap-4 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
+                <div className="grid grid-cols-[100px_100px_1fr_100px_70px_90px_50px] gap-3 px-6 py-3 bg-slate-800/50 text-xs font-medium text-slate-400 uppercase tracking-wide">
                   <div>Status</div>
                   <div>Type</div>
-                  <div className="col-span-2">Market</div>
+                  <div>Market</div>
                   <div className="text-right">Amount</div>
                   <div className="text-right">Price</div>
                   <div className="text-right">Date</div>
@@ -693,23 +693,23 @@ export default function Portfolio() {
                     <div
                       key={entry.id}
                       onClick={() => handleNavigateToMarket(order.marketId)}
-                      className="grid grid-cols-8 gap-4 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
+                      className="grid grid-cols-[100px_100px_1fr_100px_70px_90px_50px] gap-3 px-6 py-4 hover:bg-slate-700/30 cursor-pointer items-center"
                     >
                       <div>
-                        <span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded font-medium ${statusConfig.bg} ${statusConfig.color}`}>
+                        <span className={`inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded font-medium ${statusConfig.bg} ${statusConfig.color}`}>
                           <StatusIcon size={12} />
                           {statusConfig.label}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className={`text-xs font-bold px-2 py-1 rounded ${
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
                           order.side === 'buy'
                             ? 'bg-emerald-500/20 text-emerald-400'
                             : 'bg-rose-500/20 text-rose-400'
                         }`}>
                           {order.side.toUpperCase()}
                         </span>
-                        <span className={`text-xs font-bold px-2 py-1 rounded ${
+                        <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
                           order.tokenType.toUpperCase() === 'YES'
                             ? 'bg-emerald-500/10 text-emerald-300'
                             : 'bg-rose-500/10 text-rose-300'
@@ -717,7 +717,7 @@ export default function Portfolio() {
                           {order.tokenType.toUpperCase()}
                         </span>
                       </div>
-                      <div className="col-span-2 text-sm text-slate-300 truncate">
+                      <div className="text-sm text-slate-300 truncate">
                         {marketQuestion || order.marketId}
                       </div>
                       <div className="text-right text-sm font-mono text-white">
