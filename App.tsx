@@ -4,6 +4,7 @@ import Navbar from './components/Navbar';
 import Home from './pages/Home';
 import Playground from './pages/Playground';
 import MarketDetailPage from './pages/MarketDetailPage';
+import Portfolio from './pages/Portfolio';
 
 function App() {
   return (
@@ -15,6 +16,7 @@ function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/playground" element={<Playground />} />
+            <Route path="/portfolio" element={<Portfolio />} />
             <Route path="/market/:id" element={<MarketDetailPage />} />
           </Routes>
         </main>
