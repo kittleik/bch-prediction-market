@@ -4,7 +4,7 @@ import Button from './Button';
 import ConnectModal from './ConnectModal';
 import FaucetModal from './FaucetModal';
 import PortfolioDropdown from './PortfolioDropdown';
-import { Menu, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker, Coins, Briefcase } from 'lucide-react';
+import { Menu, X, Zap, Wallet, LogOut, ChevronDown, Copy, Check, Beaker, Coins, Briefcase } from 'lucide-react';
 import { useWallet } from '../src/wallet';
 import { claimMusd } from '../src/services/coordinatorApi';
 
@@ -43,6 +43,7 @@ const NavLinks: React.FC = () => {
 };
 
 const Navbar: React.FC = () => {
+  const location = useLocation();
   const {
     isConnected,
     isConnecting,
@@ -59,6 +60,7 @@ const Navbar: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isFaucetModalOpen, setIsFaucetModalOpen] = useState(false);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const handleConnectClick = () => {
@@ -75,6 +77,20 @@ const Navbar: React.FC = () => {
       setIsModalOpen(false);
     }
   }, [isConnected, isModalOpen]);
+
+  // Close mobile menu on navigation
+  React.useEffect(() => {
+    setIsMobileMenuOpen(false);
+  }, [location.pathname]);
+
+  // Close mobile menu when wallet connects (only when isConnected changes from false to true)
+  const prevIsConnected = React.useRef(isConnected);
+  React.useEffect(() => {
+    if (isConnected && !prevIsConnected.current && isMobileMenuOpen) {
+      setIsMobileMenuOpen(false);
+    }
+    prevIsConnected.current = isConnected;
+  }, [isConnected, isMobileMenuOpen]);
 
   const handleCopyAddress = async () => {
     if (address) {
@@ -125,16 +141,18 @@ const Navbar: React.FC = () => {
 
           {/* Portfolio & Wallet */}
           <div className="flex items-center gap-4">
-            {/* Portfolio Dropdown (only shows when connected) */}
-            <PortfolioDropdown />
+            {/* Portfolio Dropdown (only shows when connected, desktop only) */}
+            <div className="hidden md:block">
+              <PortfolioDropdown />
+            </div>
 
-            {/* Faucet Button (only shows when connected) */}
+            {/* Faucet Button (only shows when connected, desktop only) */}
             {isConnected && (
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={() => setIsFaucetModalOpen(true)}
-                className="gap-1.5"
+                className="gap-1.5 hidden md:flex"
                 title="Get MUSD for trading"
               >
                 <Coins size={14} />
@@ -143,8 +161,8 @@ const Navbar: React.FC = () => {
             )}
 
             {isConnected && displayAddress ? (
-              <div className="relative">
-                <button 
+              <div className="relative hidden md:block">
+                <button
                   onClick={() => setIsDropdownOpen(!isDropdownOpen)}
                   className="flex items-center gap-2 bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-lg px-3 py-1.5 transition-colors"
                 >
@@ -198,19 +216,22 @@ const Navbar: React.FC = () => {
                 )}
               </div>
             ) : (
-              <Button 
-                variant="primary" 
-                size="sm" 
-                onClick={handleConnectClick} 
-                className="gap-2"
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleConnectClick}
+                className="gap-2 hidden md:flex"
                 disabled={isConnecting}
               >
-                <Wallet size={16} /> 
+                <Wallet size={16} />
                 {isConnecting ? 'Connecting...' : 'Connect'}
               </Button>
             )}
 
-            <button className="md:hidden text-slate-400 hover:text-white">
+            <button
+              onClick={() => setIsMobileMenuOpen(true)}
+              className="md:hidden text-slate-400 hover:text-white"
+            >
               <Menu size={24} />
             </button>
           </div>
@@ -234,6 +255,154 @@ const Navbar: React.FC = () => {
         onClose={() => setIsFaucetModalOpen(false)}
         onClaim={handleClaimMusd}
       />
+
+      {/* Mobile Menu */}
+      {isMobileMenuOpen && (
+        <>
+          {/* Backdrop */}
+          <div
+            className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-40 md:hidden animate-in fade-in duration-200"
+            onClick={() => setIsMobileMenuOpen(false)}
+          />
+
+          {/* Slide-out Panel */}
+          <div className="fixed top-0 right-0 h-full w-80 max-w-[85vw] bg-market-dark border-l border-slate-700 z-50 md:hidden animate-in slide-in-from-right duration-200 flex flex-col">
+            {/* Header */}
+            <div className="flex items-center justify-between p-4 border-b border-slate-700">
+              <Link
+                to="/"
+                className="flex items-center gap-2"
+                onClick={() => setIsMobileMenuOpen(false)}
+              >
+                <div className="bg-bch-green p-1.5 rounded-lg">
+                  <Zap size={18} className="text-white fill-current" />
+                </div>
+                <span className="text-lg font-bold text-white">
+                  BCH<span className="text-bch-green">Predict</span>
+                </span>
+              </Link>
+              <button
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="p-2 text-slate-400 hover:text-white transition-colors"
+              >
+                <X size={24} />
+              </button>
+            </div>
+
+            {/* Navigation Links */}
+            <div className="flex-1 overflow-y-auto p-4">
+              <nav className="space-y-1">
+                <Link
+                  to="/"
+                  className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${
+                    location.pathname === '/'
+                      ? 'bg-slate-700/50 text-white'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Zap size={18} />
+                  Markets
+                </Link>
+                <Link
+                  to="/playground"
+                  className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${
+                    location.pathname === '/playground'
+                      ? 'bg-slate-700/50 text-white'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Beaker size={18} />
+                  Playground
+                </Link>
+                {isConnected && (
+                  <Link
+                    to="/portfolio"
+                    className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${
+                      location.pathname === '/portfolio'
+                        ? 'bg-slate-700/50 text-white'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Briefcase size={18} />
+                    Portfolio
+                  </Link>
+                )}
+              </nav>
+
+              {/* Divider */}
+              <div className="border-t border-slate-700 my-4" />
+
+              {/* Wallet Section */}
+              {isConnected ? (
+                <div className="space-y-3">
+                  {/* Address Display */}
+                  <div className="bg-slate-800/50 rounded-lg p-3">
+                    <div className="flex items-center gap-2 mb-2">
+                      <div className="w-2 h-2 rounded-full bg-bch-green animate-pulse" />
+                      <span className="text-xs text-slate-500">Connected</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <code className="text-xs text-slate-300 font-mono break-all flex-1">
+                        {address}
+                      </code>
+                      <button
+                        onClick={handleCopyAddress}
+                        className="text-slate-400 hover:text-white transition-colors p-1"
+                      >
+                        {copied ? (
+                          <Check size={14} className="text-bch-green" />
+                        ) : (
+                          <Copy size={14} />
+                        )}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-700">
+                      <span className="text-xs text-slate-500">Network</span>
+                      <span className="text-xs text-amber-400 font-medium">
+                        Chipnet (Testnet)
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Get MUSD Button */}
+                  <button
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      setIsFaucetModalOpen(true);
+                    }}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-bch-green/20 text-bch-green rounded-lg font-medium hover:bg-bch-green/30 transition-colors"
+                  >
+                    <Coins size={18} />
+                    Get MUSD
+                  </button>
+
+                  {/* Disconnect Button */}
+                  <button
+                    onClick={handleDisconnect}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-3 text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
+                  >
+                    <LogOut size={18} />
+                    Disconnect
+                  </button>
+                </div>
+              ) : (
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    handleConnectClick();
+                  }}
+                  className="w-full justify-center gap-2"
+                  disabled={isConnecting}
+                >
+                  <Wallet size={18} />
+                  {isConnecting ? 'Connecting...' : 'Connect Wallet'}
+                </Button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </>
   );
 };

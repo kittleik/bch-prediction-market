@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** January 2, 2026  
+**Last Updated:** January 3, 2026  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -424,6 +424,7 @@ npm run mint:tmusd
 - [x] **Mobile-responsive tables** in Portfolio (card layout on mobile)
 - [x] **Get MUSD prompt** on Portfolio when balance is 0
 - [x] **Portfolio nav link** in navbar (shows when wallet connected)
+- [x] **Mobile navigation menu** with slide-out drawer (hamburger menu)
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -590,6 +591,39 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 ---
 
 ## Recent Changes
+
+### January 3, 2026: Mobile Navigation Menu
+
+**Feature: Slide-out Mobile Navigation Drawer**
+
+Implemented a fully functional mobile navigation menu that slides out from the right when the hamburger icon is tapped.
+
+**Features:**
+- Slide-out drawer with smooth animation (`animate-in slide-in-from-right`)
+- Backdrop overlay with blur effect
+- Navigation links: Markets, Playground, Portfolio (when connected)
+- Wallet section with address display, copy, and disconnect
+- Get MUSD button (when connected)
+- Connect Wallet button (when not connected)
+
+**Auto-close Behavior:**
+- Closes on backdrop tap
+- Closes on X button tap
+- Closes when navigating to a new page
+- Closes when wallet successfully connects
+
+**Desktop Elements Hidden on Mobile:**
+- Portfolio dropdown
+- Get MUSD button
+- Wallet address dropdown
+- Connect button
+
+All wallet/navigation functionality moved into the mobile drawer for clean mobile UX.
+
+**Files Changed:**
+- `components/Navbar.tsx` - Mobile menu implementation
+
+---
 
 ### January 2, 2026: Portfolio Page & Navigation
 
@@ -831,4 +865,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: January 2, 2026*
+*Report generated: January 3, 2026*
