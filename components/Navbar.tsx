@@ -13,7 +13,7 @@ const NavLinks: React.FC = () => {
   const { isConnected } = useWallet();
 
   const links = [
-    { to: '/', label: 'Markets' },
+    { to: '/', label: 'Markets', icon: Zap },
     { to: '/playground', label: 'Playground', icon: Beaker },
     ...(isConnected ? [{ to: '/portfolio', label: 'Portfolio', icon: Briefcase }] : []),
   ];
