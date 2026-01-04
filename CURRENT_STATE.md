@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** January 3, 2026  
+**Last Updated:** January 4, 2026  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -18,6 +18,8 @@ The BCH Prediction Market is a decentralized prediction market platform using Bi
 - **Cross-Book Matching**: Complementary YES/NO buy orders trigger token distribution
 - **Price Sum Validation**: Guarantees 1:1 collateral (YES + NO prices = 1 MUSD)
 - **Linked Binary Markets**: Multi-outcome events via multiple linked YES/NO markets
+- **Multi-Outcome Market View**: Unified detail page with outcome switching and multi-line charts
+- **Grouped Market Cards**: Linked markets displayed as single card with resolve-all functionality
 - **Atomic Swaps**: Trustless covenant-to-covenant trading
 
 ---
@@ -156,9 +158,11 @@ Cross-book matching only occurs when YES + NO buy prices sum to >= $1.00:
 | Component | Purpose | Status |
 |-----------|---------|--------|
 | `Playground.tsx` | Main market browser and testing UI | ✅ Working |
-| `MarketDetailPage.tsx` | Individual market view | ✅ Working |
+| `MarketDetailPage.tsx` | Individual market view (multi-outcome aware) | ✅ Working |
+| `MarketDetail.tsx` | Market detail with outcome switching, multi-line charts | ✅ Working |
+| `PlaygroundGroupedMarketCard.tsx` | Grouped linked market card with resolve-all | ✅ Working |
 | `RedemptionPanel.tsx` | Token redemption for resolved markets | ✅ Working |
-| `TradeForm.tsx` | Order placement (buy/sell YES/NO) | ✅ Working |
+| `TradeForm.tsx` | Order placement with outcome switching | ✅ Working |
 | `OrderBook.tsx` | Live order book display | ✅ Working |
 | `WalletConnect` | Wallet connection via WC v2 | ✅ Working |
 | `Portfolio.tsx` | Holdings, open orders, order history (mobile-responsive) | ✅ Working |
@@ -320,8 +324,10 @@ bch-prediction-market/
 │   │   ├── server.ts                # Order book API (cross-book matching)
 │   │   ├── OrderBook.ts             # Matching engine
 │   │   └── settlement.ts            # Trade settlement
-│   └── db/
-│       └── index.ts                 # MongoDB module
+│   ├── db/
+│   │   └── index.ts                 # MongoDB module
+│   └── utils/
+│       └── outcomeColors.ts         # Color assignment for multi-outcome markets
 ├── scripts/
 │   ├── mint-tmusd.ts                # Mint test MUSD on chipnet
 │   ├── test-instant-market.ts       # Test instant market creation
@@ -425,6 +431,8 @@ npm run mint:tmusd
 - [x] **Get MUSD prompt** on Portfolio when balance is 0
 - [x] **Portfolio nav link** in navbar (shows when wallet connected)
 - [x] **Mobile navigation menu** with slide-out drawer (hamburger menu)
+- [x] **Multi-outcome market detail view** with outcome switching, multi-line charts
+- [x] **Grouped market cards** displaying linked markets as single card with resolve-all
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -591,6 +599,65 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 ---
 
 ## Recent Changes
+
+### January 4, 2026: Multi-Outcome Market Detail View & Grouped Cards
+
+**Feature: Multi-Outcome Market Detail View**
+
+When viewing a linked market (part of a group like "Tottenham vs. Sunderland"), the detail page now shows all outcomes together with seamless switching.
+
+**Components:**
+- **PriceChart**: Shows all outcomes on one multi-line chart with distinct colors
+- **TradeForm**: Allows switching between outcomes without navigating away
+- **OrderBook**: Updates per selected outcome
+- **MarketTabs**: Aggregates data across all submarkets
+
+**Implementation:**
+- `MarketDetailPage.tsx` fetches sibling markets when viewing linked market
+- `MarketDetail.tsx` manages `selectedSubmarketId` state for outcome switching
+- `src/utils/outcomeColors.ts` provides consistent color assignment (special handling for "Draw")
+- Price history fetched for all markets in group and merged by timestamp
+
+**Feature: Grouped Market Cards (Playground)**
+
+Linked markets now display as a single card in Playground instead of individual cards.
+
+**Components:**
+- `PlaygroundGroupedMarketCard.tsx`: Displays all outcomes in compact list
+- Shows category/subcategory with Tag icon
+- "Resolve All" functionality to settle entire group at once
+- Winner banner when all outcomes resolved
+
+**Data Flow:**
+```
+MarketDetailPage (URL: /market/:id)
+    │
+    ├── getMarket(id) → StoredMarket
+    │
+    ├── if isPartOfGroup && groupId:
+    │       listMarkets() → filter by groupId → siblings
+    │
+    └── storedMarketToMarket() → Market + relatedMarkets[]
+            │
+            └── MarketDetail
+                  ├── PriceChart (all outcomes, multi-line)
+                  ├── MarketTabs (aggregated, with filter)
+                  ├── TradeForm (selected submarket)
+                  └── OrderBook (selected submarket)
+```
+
+**Bug Fix:** Fixed null pointer error in TradeForm when `probYes`/`probNo` are null (markets without trades). Added `?? 0.5` fallback.
+
+**Files Changed:**
+- `src/utils/outcomeColors.ts` (NEW) - Color assignment utility
+- `components/PlaygroundGroupedMarketCard.tsx` (NEW) - Grouped market card
+- `pages/MarketDetailPage.tsx` - Sibling market fetching
+- `components/MarketDetail.tsx` - Multi-outcome chart, selectedSubmarketId state
+- `components/TradeForm.tsx` - Null pointer fix
+- `pages/Playground.tsx` - Grouping logic for market display
+- `src/services/coordinatorApi.ts` - Added linkedOutcomeIndex to StoredMarket
+
+---
 
 ### January 3, 2026: Mobile Navigation Menu
 
@@ -865,4 +932,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: January 3, 2026*
+*Report generated: January 4, 2026*
