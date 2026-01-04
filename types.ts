@@ -11,16 +11,24 @@ export interface Market {
   subCategory?: string;
   volume: number; // in MUSD
   endDate: string;
-  probYes: number; // 0.0 to 1.0
-  probNo: number; // 0.0 to 1.0
+  probYes: number | null; // 0.0 to 1.0, null if no trades yet
+  probNo: number | null; // 0.0 to 1.0, null if no trades yet
   liquidity: number; // in MUSD
   description: string;
+  // Resolution metadata
+  resolutionDate?: string;     // Expected resolution date (ISO string)
+  resolutionCriteria?: string; // Clear rules for how market resolves
   // Grouping fields for events with multiple outcomes (e.g. Soccer Match)
-  group?: string;       // ID to link markets together
-  groupTitle?: string;  // Title for the group card (e.g. "Wolves vs Man Utd")
+  group?: string;       // ID to link markets together (legacy)
+  groupTitle?: string;  // Title for the group card (e.g. "Wolves vs Man Utd") (legacy)
   outcomeLabel?: string; // Label for this specific market's YES outcome (e.g. "Wolves", "Draw")
   color?: string;        // Hex color for the outcome bar (e.g. team color)
   sortOrder?: number;    // Explicit order for display in tabs
+  // Linked market group fields (from backend)
+  isPartOfGroup?: boolean;   // Is this market part of a linked group?
+  groupId?: string;          // ID of the linked market group
+  groupName?: string;        // Human-readable group name
+  totalOutcomes?: number;    // How many markets in the group
   // On-chain fields (populated when market is deployed)
   tokenCategory?: string; // CashToken category ID (hex) for this market's YES/NO tokens
   contractAddress?: string; // Address of the prediction market contract

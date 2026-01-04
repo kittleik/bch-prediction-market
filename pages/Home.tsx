@@ -4,30 +4,42 @@ import MarketDetail from '../components/MarketDetail';
 import CategoryModal from '../components/CategoryModal';
 import { MOCK_MARKETS } from '../constants';
 import { Market } from '../types';
-import { Filter, Trophy, TrendingUp, Newspaper, HelpCircle } from 'lucide-react';
+import { Filter, Trophy, TrendingUp, Newspaper, HelpCircle, RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import { useMarkets } from '../src/hooks/useMarkets';
 
 export default function Home() {
   const [selectedMarketId, setSelectedMarketId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [useLiveData, setUseLiveData] = useState(true);
 
-  const selectedMarket = MOCK_MARKETS.find(m => m.id === selectedMarketId);
-  
+  // Fetch live markets from coordinator
+  const { markets: liveMarkets, isLoading, error, refresh } = useMarkets(useLiveData);
+
+  // Use live markets if available and enabled, otherwise fall back to mock data
+  const allMarkets = (useLiveData && liveMarkets.length > 0) ? liveMarkets : MOCK_MARKETS;
+  const isUsingLive = useLiveData && liveMarkets.length > 0;
+
+  const selectedMarket = allMarkets.find(m => m.id === selectedMarketId);
+
   // Find related markets (siblings in the same group)
-  const relatedMarkets = selectedMarket?.group 
-    ? MOCK_MARKETS.filter(m => m.group === selectedMarket.group && m.id !== selectedMarket.id)
+  // Support both groupId (backend) and group (legacy)
+  const selectedGroupKey = selectedMarket?.groupId || selectedMarket?.group;
+  const relatedMarkets = selectedGroupKey
+    ? allMarkets.filter(m => (m.groupId || m.group) === selectedGroupKey && m.id !== selectedMarket?.id)
     : [];
 
   // Sports focused categories
   const categories = ['All', 'NFL', 'NBA', 'Soccer', 'UFC', 'Tennis'];
 
-  const filteredMarkets = categoryFilter === 'All' 
-    ? MOCK_MARKETS 
-    : MOCK_MARKETS.filter(m => m.category === categoryFilter);
+  const filteredMarkets = categoryFilter === 'All'
+    ? allMarkets
+    : allMarkets.filter(m => m.category === categoryFilter);
 
   // Group markets for display
+  // Use groupId (from backend linked markets) or group (from legacy mock data)
   const groupedMarkets = filteredMarkets.reduce((acc, market) => {
-    const key = market.group || market.id;
+    const key = market.groupId || market.group || market.id;
     if (!acc[key]) {
       acc[key] = [];
     }
@@ -90,6 +102,31 @@ export default function Home() {
         </div>
 
         <div className="flex items-center gap-3 text-sm text-slate-400">
+          {/* Live/Mock Toggle */}
+          <button
+            onClick={() => setUseLiveData(!useLiveData)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border transition-all ${
+              isUsingLive
+                ? 'bg-green-500/10 border-green-500/30 text-green-400'
+                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+            title={isUsingLive ? 'Using live data from coordinator' : 'Using mock data'}
+          >
+            {isUsingLive ? <Wifi size={14} /> : <WifiOff size={14} />}
+            {isUsingLive ? 'Live' : 'Mock'}
+          </button>
+
+          {/* Refresh button (when using live) */}
+          {useLiveData && (
+            <button
+              onClick={refresh}
+              disabled={isLoading}
+              className="flex items-center gap-1 hover:text-white transition-colors disabled:opacity-50"
+            >
+              <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
+            </button>
+          )}
+
           <button className="flex items-center gap-1 hover:text-white transition-colors">
             <Trophy size={16} /> Top Volume
           </button>
@@ -102,13 +139,23 @@ export default function Home() {
         </div>
       </div>
 
+      {/* Error Banner (when live data fails) */}
+      {useLiveData && error && (
+        <div className="mb-6 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-400 text-sm flex items-center justify-between">
+          <span>Could not connect to coordinator. Showing mock data.</span>
+          <button onClick={refresh} className="underline hover:text-amber-300">
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Market Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {Object.values(groupedMarkets).map(group => (
-          <MarketCard 
-            key={group[0].group || group[0].id} 
-            markets={group} 
-            onClick={setSelectedMarketId} 
+          <MarketCard
+            key={group[0].groupId || group[0].group || group[0].id}
+            markets={group}
+            onClick={setSelectedMarketId}
           />
         ))}
       </div>
@@ -122,6 +169,8 @@ export default function Home() {
     </div>
   );
 }
+
+
 
 
 

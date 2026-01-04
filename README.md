@@ -20,6 +20,7 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **WalletConnect v2**: Connect any compatible BCH wallet
 - **Persistent Orders**: Orders survive server restarts (MongoDB storage)
 - **Multi-Outcome Events**: Support for events with multiple mutually exclusive outcomes via **linked binary markets**
+- **Multi-Outcome Market View**: Unified detail page for linked markets with outcome switching, multi-line price charts, and aggregated tabs
 - **Atomic Swaps**: Trustless covenant-to-covenant order matching for secondary trading
 
 ## Architecture
@@ -208,13 +209,16 @@ bch-prediction-market/
 │   │   └── OrderBook.ts             # Order book logic
 │   ├── db/
 │   │   └── index.ts                 # MongoDB (markets, orders, trades)
+│   ├── utils/
+│   │   └── outcomeColors.ts         # Color assignment for multi-outcome markets
 │   └── wallet/
 │       ├── walletconnect.ts         # WalletConnect v2 integration
 │       └── useOrderSigning.ts       # Order signing React hook
 ├── components/
-│   ├── TradeForm.tsx                # Order placement UI
+│   ├── TradeForm.tsx                # Order placement UI with outcome switching
 │   ├── OrderBook.tsx                # Order book display
-│   ├── MarketDetail.tsx             # Market detail view
+│   ├── MarketDetail.tsx             # Market detail view (multi-outcome aware)
+│   ├── PlaygroundGroupedMarketCard.tsx  # Grouped linked market card
 │   └── RedemptionPanel.tsx          # Token redemption UI
 ├── pages/
 │   ├── Playground.tsx               # Main testing UI
@@ -322,9 +326,11 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Secondary trading with covenant-locked orders
 - Atomic swaps between covenants
 - Multi-outcome events via linked binary markets
+- **Multi-outcome market detail view** with outcome switching, multi-line charts, aggregated tabs
 - Live price history charts (aggregated from trade data)
 - **Frontend redemption UI** with WalletConnect user signing
 - **Portfolio page** with holdings, open orders, and order history (mobile-responsive)
+- **Grouped market cards** displaying linked markets as single card with resolve-all functionality
 
 ### 📋 Planned
 - Production deployment with mainnet MUSD

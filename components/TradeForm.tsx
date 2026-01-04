@@ -189,11 +189,11 @@ const TradeForm: React.FC<TradeFormProps> = ({
   // For active markets, limit orders require BuyOrder/SellOrder covenant locking
   const requiresCovenant = orderType === 'limit';
 
-  // Use live order book price if available, fallback to last traded price, then market.prob
+  // Use live order book price if available, fallback to last traded price, then market.prob, then 0.5
   // Buy: use ask price (what you pay), Sell: use bid price (what you get)
-  const currentPrice = outcome === OutcomeType.YES 
-    ? (mode === 'buy' ? (yesBestAsk ?? lastYesPrice ?? market.probYes) : (yesBestBid ?? lastYesPrice ?? market.probYes))
-    : (mode === 'buy' ? (noBestAsk ?? lastNoPrice ?? market.probNo) : (noBestBid ?? lastNoPrice ?? market.probNo));
+  const currentPrice = outcome === OutcomeType.YES
+    ? (mode === 'buy' ? (yesBestAsk ?? lastYesPrice ?? market.probYes ?? 0.5) : (yesBestBid ?? lastYesPrice ?? market.probYes ?? 0.5))
+    : (mode === 'buy' ? (noBestAsk ?? lastNoPrice ?? market.probNo ?? 0.5) : (noBestBid ?? lastNoPrice ?? market.probNo ?? 0.5));
   
   // Determine the source of the current price for display
   const getPriceSource = (): 'ask' | 'bid' | 'last' | 'est' => {

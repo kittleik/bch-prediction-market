@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { OrderBookEntry, Market, OutcomeType } from '../types';
-import { getOrderBook as fetchOrderBook, getMarketVolume } from '../src/services/orderbookApi';
+import { getOrderBook as fetchOrderBook, getMarketVolume } from '../src/services/orderBookApi';
 
 interface OrderBookProps {
   bids?: OrderBookEntry[];

@@ -33,6 +33,17 @@ export interface Market {
   event_id: string | null;          // Reference to parent event (null for standalone markets)
   outcome_index: number | null;     // Index within event (0, 1, 2...)
   outcome_name: string | null;      // Human-readable outcome name ("Home Win", "Draw", etc.)
+  // Category/metadata fields
+  category: string | null;          // Top-level category (Sports, Politics, Crypto, etc.)
+  subcategory: string | null;       // Sub-category (Tennis, US Elections, Bitcoin, etc.)
+  description: string | null;       // Extended market description
+  resolution_date: number | null;   // Expected resolution date (Unix timestamp)
+  resolution_criteria: string | null; // Clear rules for how market resolves
+  // Linked market group fields (for multi-outcome markets)
+  is_part_of_group: boolean;        // Is this market part of a linked group?
+  group_id: string | null;          // ID of the linked market group
+  group_name: string | null;        // Human-readable group name
+  total_outcomes: number | null;    // How many markets in the group
 }
 
 /**
@@ -116,6 +127,17 @@ interface MarketDoc {
   eventId: string | null;
   outcomeIndex: number | null;
   outcomeName: string | null;
+  // Category/metadata fields
+  category: string | null;
+  subcategory: string | null;
+  description: string | null;
+  resolutionDate: number | null;
+  resolutionCriteria: string | null;
+  // Linked market group fields
+  isPartOfGroup: boolean;
+  groupId: string | null;
+  groupName: string | null;
+  totalOutcomes: number | null;
 }
 
 interface EventDoc {
@@ -216,6 +238,17 @@ function docToMarket(doc: MarketDoc): Market {
     event_id: doc.eventId ?? null,
     outcome_index: doc.outcomeIndex ?? null,
     outcome_name: doc.outcomeName ?? null,
+    // Category/metadata fields (with null-coalescing for backward compatibility)
+    category: doc.category ?? null,
+    subcategory: doc.subcategory ?? null,
+    description: doc.description ?? null,
+    resolution_date: doc.resolutionDate ?? null,
+    resolution_criteria: doc.resolutionCriteria ?? null,
+    // Linked market group fields
+    is_part_of_group: doc.isPartOfGroup ?? false,
+    group_id: doc.groupId ?? null,
+    group_name: doc.groupName ?? null,
+    total_outcomes: doc.totalOutcomes ?? null,
   };
 }
 
@@ -316,6 +349,11 @@ async function initDb(): Promise<void> {
     // Create indexes
     await marketsCollection.createIndex({ createdAt: -1 });
     await marketsCollection.createIndex({ eventId: 1 });
+    await marketsCollection.createIndex({ category: 1 });
+    await marketsCollection.createIndex({ category: 1, subcategory: 1 });
+    await marketsCollection.createIndex({ resolutionDate: 1 });
+    await marketsCollection.createIndex({ groupId: 1 });
+    await marketsCollection.createIndex({ isPartOfGroup: 1 });
     await tradesCollection.createIndex({ marketId: 1 });
     await tradesCollection.createIndex({ createdAt: -1 });
     await ordersCollection.createIndex({ marketId: 1 });
@@ -346,16 +384,27 @@ async function ensureDb(): Promise<void> {
 // CRUD Functions
 
 export async function createMarket(
-  id: string, 
+  id: string,
   question: string,
   options?: {
     eventId?: string;
     outcomeIndex?: number;
     outcomeName?: string;
+    // Category/metadata fields
+    category?: string;
+    subcategory?: string;
+    description?: string;
+    resolutionDate?: number;
+    resolutionCriteria?: string;
+    // Linked market group fields
+    isPartOfGroup?: boolean;
+    groupId?: string;
+    groupName?: string;
+    totalOutcomes?: number;
   }
 ): Promise<Market> {
   await ensureDb();
-  
+
   const now = Date.now();
   const doc: MarketDoc = {
     _id: id,
@@ -375,10 +424,21 @@ export async function createMarket(
     eventId: options?.eventId ?? null,
     outcomeIndex: options?.outcomeIndex ?? null,
     outcomeName: options?.outcomeName ?? null,
+    // Category/metadata fields
+    category: options?.category ?? null,
+    subcategory: options?.subcategory ?? null,
+    description: options?.description ?? null,
+    resolutionDate: options?.resolutionDate ?? null,
+    resolutionCriteria: options?.resolutionCriteria ?? null,
+    // Linked market group fields
+    isPartOfGroup: options?.isPartOfGroup ?? false,
+    groupId: options?.groupId ?? null,
+    groupName: options?.groupName ?? null,
+    totalOutcomes: options?.totalOutcomes ?? null,
   };
-  
+
   await marketsCollection.insertOne(doc);
-  console.log(`[DB] Created market: ${id}${options?.eventId ? ` (event: ${options.eventId}, outcome: ${options.outcomeIndex})` : ''}`);
+  console.log(`[DB] Created market: ${id}${options?.eventId ? ` (event: ${options.eventId}, outcome: ${options.outcomeIndex})` : ''}${options?.category ? ` [${options.category}]` : ''}`);
   return docToMarket(doc);
 }
 

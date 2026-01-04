@@ -26,6 +26,21 @@ export interface StoredMarket {
   linkedGroupId?: string;        // ID of the LinkedMarkets group
   linkedOutcomeIndex?: number;   // Which outcome this market represents (0-based)
 
+  // Category/metadata fields
+  category?: string;             // Top-level category (Sports, Politics, Crypto, etc.)
+  subcategory?: string;          // Sub-category (Tennis, US Elections, Bitcoin, etc.)
+  competition?: string;          // Competition/league key (e.g., 'soccer_epl' for The Odds API)
+  competitionName?: string;      // Human-readable competition name
+  description?: string;          // Extended market description
+  resolutionDate?: string;       // Expected resolution date (ISO string)
+  resolutionCriteria?: string;   // Clear rules for how market resolves
+
+  // Linked market group fields (for multi-outcome markets)
+  isPartOfGroup?: boolean;       // Is this market part of a linked group?
+  groupId?: string;              // ID of the linked market group
+  groupName?: string;            // Human-readable group name
+  totalOutcomes?: number;        // How many markets in the group
+
   // Market fields (set on creation for instant markets)
   contractAddress?: string;
   tokenAddress?: string;
@@ -115,6 +130,14 @@ export interface LinkedMarkets {
   minResolutionBlock: number;
   status: 'pending' | 'active' | 'resolved';
   createdAt: string;
+
+  // Category/metadata fields (shared by all linked markets)
+  category?: string;            // Top-level category
+  subcategory?: string;         // Sub-category
+  competition?: string;         // Competition/league key for The Odds API
+  competitionName?: string;     // Human-readable competition name
+  resolutionDate?: string;      // Expected resolution date (ISO string)
+  resolutionCriteria?: string;  // Clear rules for how market resolves
 
   // Resolution fields
   winningOutcomeIndex?: number; // Index of the winning outcome (0-based)

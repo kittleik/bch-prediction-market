@@ -1,8 +1,10 @@
 /**
  * Coordinator API Client
- * 
+ *
  * Frontend service to interact with the coordinator backend.
  */
+
+import type { Market } from '../../types';
 
 const COORDINATOR_URL = 'http://localhost:3002';
 
@@ -28,6 +30,20 @@ export interface StoredMarket {
   musdCollateral?: string;     // MUSD collected from distributions
   // Resolution
   outcome?: 'yes' | 'no';
+  // Category/metadata fields
+  category?: string;
+  subcategory?: string;
+  competition?: string;          // Sport league key (e.g., 'soccer_epl')
+  competitionName?: string;      // Human-readable competition name
+  description?: string;
+  resolutionDate?: string;
+  resolutionCriteria?: string;
+  // Linked market group fields
+  isPartOfGroup?: boolean;
+  groupId?: string;
+  groupName?: string;
+  totalOutcomes?: number;
+  linkedOutcomeIndex?: number;  // Which outcome this market represents (0-based)
 }
 
 export interface ResolveMarketRequest {
@@ -46,6 +62,12 @@ export interface ResolveMarketResponse {
 export interface CreateMarketRequest {
   question: string;
   minResolutionBlock?: number;
+  category?: string;
+  subcategory?: string;
+  competition?: string;         // Sport league key (e.g., 'soccer_epl')
+  description?: string;
+  resolutionDate?: string;      // ISO date string
+  resolutionCriteria?: string;
 }
 
 export interface CreateMarketResponse {
@@ -58,6 +80,64 @@ export interface CreateMarketResponse {
   };
   orderBookRegistered: boolean;
   explorerUrl: string;
+  message: string;
+}
+
+// =============================================================================
+// Linked Markets (Multi-Outcome)
+// =============================================================================
+
+/**
+ * Outcome input for linked markets
+ * Each outcome can have its own description and resolution criteria
+ */
+export interface OutcomeInput {
+  name: string;
+  description?: string;
+  resolutionCriteria?: string;
+}
+
+/**
+ * Request to create a linked markets group
+ */
+export interface CreateLinkedMarketRequest {
+  name: string;                    // Group name (e.g., "Man Utd vs Liverpool")
+  description?: string;            // Group-level description
+  outcomes: OutcomeInput[];        // Per-outcome name + optional description
+  minResolutionBlock?: number;
+  category?: string;
+  subcategory?: string;
+  competition?: string;            // Sport league key (e.g., 'soccer_epl')
+  resolutionDate?: string;         // ISO date string
+  resolutionCriteria?: string;
+  autoActivate?: boolean;          // If true, instantly activate all markets (default: false)
+}
+
+/**
+ * Response from creating a linked markets group
+ */
+export interface CreateLinkedMarketResponse {
+  success: boolean;
+  linkedMarkets: {
+    id: string;
+    name: string;
+    description: string;
+    outcomes: string[];
+    marketIds: string[];
+    status: 'pending' | 'active' | 'resolved';
+    createdAt: string;
+    category?: string;
+    subcategory?: string;
+    competition?: string;
+    competitionName?: string;
+    resolutionDate?: string;
+    resolutionCriteria?: string;
+  };
+  markets: Array<{
+    id: string;
+    outcome: string;
+    question: string;
+  }>;
   message: string;
 }
 
@@ -199,6 +279,30 @@ export async function createMarket(params: CreateMarketRequest): Promise<CreateM
     throw new Error(data.message || data.error || 'Failed to create market');
   }
   
+  return data;
+}
+
+/**
+ * Create a linked markets group (multi-outcome)
+ * Creates multiple binary markets that are linked together
+ */
+export async function createLinkedMarket(
+  params: CreateLinkedMarketRequest,
+): Promise<CreateLinkedMarketResponse> {
+  const response = await fetch(`${COORDINATOR_URL}/linked-markets`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(params),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(data.message || data.error || 'Failed to create linked market');
+  }
+
   return data;
 }
 
@@ -473,4 +577,70 @@ export async function getUserRedemptions(
     throw new Error(data.message || data.error || 'Failed to get redemptions');
   }
   return data.redemptions;
+}
+
+// =============================================================================
+// Market Transformation Utilities
+// =============================================================================
+
+/**
+ * Transform a StoredMarket (from backend) to a Market (frontend type)
+ *
+ * @param stored - The StoredMarket from the coordinator API
+ * @param options - Optional overrides for price data
+ */
+export function transformStoredMarketToMarket(
+  stored: StoredMarket,
+  options?: {
+    probYes?: number;
+    probNo?: number;
+    volume?: number;
+    liquidity?: number;
+  },
+): Market {
+  // Extract outcome label from question pattern "Does 'X' win?" for linked markets
+  const outcomeMatch = stored.question.match(/Does ["'](.+?)["'] win/i);
+  const outcomeLabel = outcomeMatch ? outcomeMatch[1] : undefined;
+
+  return {
+    id: stored.id,
+    question: stored.question,
+    category: stored.category || 'Other',
+    subCategory: stored.subcategory,
+    volume: options?.volume ?? 0,
+    endDate: stored.resolutionDate || stored.createdAt,
+    probYes: options?.probYes ?? null,
+    probNo: options?.probNo ?? null,
+    liquidity: options?.liquidity ?? 0,
+    description: stored.description || stored.question,
+    // Resolution metadata
+    resolutionDate: stored.resolutionDate,
+    resolutionCriteria: stored.resolutionCriteria,
+    // Linked market group fields
+    isPartOfGroup: stored.isPartOfGroup,
+    groupId: stored.groupId,
+    groupName: stored.groupName,
+    totalOutcomes: stored.totalOutcomes,
+    // Outcome label for grouped display
+    outcomeLabel,
+    // On-chain fields
+    tokenCategory: stored.yesCategory,
+    contractAddress: stored.contractAddress,
+    // Status
+    status: stored.status,
+    outcome: stored.outcome,
+  };
+}
+
+/**
+ * Transform an array of StoredMarkets to Markets
+ */
+export function transformStoredMarketsToMarkets(
+  storedMarkets: StoredMarket[],
+  priceData?: Map<string, { probYes: number; probNo: number; volume?: number; liquidity?: number }>,
+): Market[] {
+  return storedMarkets.map((stored) => {
+    const prices = priceData?.get(stored.id);
+    return transformStoredMarketToMarket(stored, prices);
+  });
 }

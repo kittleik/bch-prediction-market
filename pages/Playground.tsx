@@ -4,12 +4,14 @@ import {
   checkCoordinatorHealth,
   listMarkets,
   createMarket,
+  createLinkedMarket,
   getCoordinatorInfo,
   getMarketSupply,
   resolveMarket,
   type StoredMarket,
   type CoordinatorInfo,
   type MarketSupply,
+  type OutcomeInput,
 } from '../src/services/coordinatorApi';
 import {
   Beaker,
@@ -23,9 +25,17 @@ import {
   X,
   Loader2,
   TrendingUp,
+  ChevronDown,
+  ArrowRight,
+  ArrowLeft,
+  Trash2,
+  Layers,
+  ToggleLeft,
 } from 'lucide-react';
+import { MARKET_CATEGORIES, type CategoryName, hasCompetitions, getCompetitions } from '../src/constants/categories';
 import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
-import { getMarketPrice, getMarketVolume, type MarketPrice, type MarketVolume } from '../src/services/orderbookApi';
+import PlaygroundGroupedMarketCard from '../components/PlaygroundGroupedMarketCard';
+import { getMarketPrice, getMarketVolume, type MarketPrice, type MarketVolume } from '../src/services/orderBookApi';
 
 export default function Playground() {
   const { isConnected, address, balance, isLoadingBalance, refreshBalance } = useWallet();
@@ -39,11 +49,114 @@ export default function Playground() {
   const [marketVolumes, setMarketVolumes] = useState<Map<string, MarketVolume>>(new Map());
   const [isLoadingMarkets, setIsLoadingMarkets] = useState(false);
   
-  // Create market modal
+  // Create market modal - with prefilled defaults for testing
+  const getDefaultResolutionDate = () => {
+    const date = new Date();
+    date.setDate(date.getDate() + 7); // 1 week from now
+    return date.toISOString().slice(0, 16); // Format for datetime-local input
+  };
+
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newMarketQuestion, setNewMarketQuestion] = useState('');
+  const [newMarketQuestion, setNewMarketQuestion] = useState('Will BCH reach $1000 by end of 2025?');
+  const [newMarketCategory, setNewMarketCategory] = useState<string>('Crypto');
+  const [newMarketSubcategory, setNewMarketSubcategory] = useState<string>('Bitcoin');
+  const [newMarketDescription, setNewMarketDescription] = useState('This market resolves YES if Bitcoin Cash (BCH) trades at or above $1000 USD on any major exchange before December 31, 2025 23:59 UTC.');
+  const [newMarketResolutionDate, setNewMarketResolutionDate] = useState(getDefaultResolutionDate());
+  const [newMarketResolutionCriteria, setNewMarketResolutionCriteria] = useState('Resolves YES if BCH/USD price reaches $1000 on Coinbase, Binance, or Kraken. Price must be sustained for at least 1 minute. Resolves NO otherwise.');
+  const [newMarketCompetition, setNewMarketCompetition] = useState<string>('');
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  // Two-step modal state
+  const [createStep, setCreateStep] = useState<1 | 2>(1);
+  const [marketType, setMarketType] = useState<'binary' | 'multi'>('binary');
+
+  // Multi-outcome (linked market) state
+  const [linkedMarketName, setLinkedMarketName] = useState('');
+  const [linkedMarketDescription, setLinkedMarketDescription] = useState('');
+  const [outcomes, setOutcomes] = useState<OutcomeInput[]>([
+    { name: '', description: '', resolutionCriteria: '' },
+    { name: '', description: '', resolutionCriteria: '' },
+  ]);
+
+  // Get subcategories for selected category
+  const subcategories = newMarketCategory
+    ? MARKET_CATEGORIES[newMarketCategory as CategoryName] || []
+    : [];
+
+  // Get competitions for selected subcategory (only for Sports)
+  const showCompetitions = hasCompetitions(newMarketCategory, newMarketSubcategory);
+  const competitions = showCompetitions ? getCompetitions(newMarketSubcategory) : [];
+
+  // Outcome templates for multi-outcome markets
+  const OUTCOME_TEMPLATES: Record<string, OutcomeInput[]> = {
+    '3-Way Match': [
+      { name: 'Home Win', description: '', resolutionCriteria: 'Resolves YES if the home team wins the match.' },
+      { name: 'Draw', description: '', resolutionCriteria: 'Resolves YES if the match ends in a draw.' },
+      { name: 'Away Win', description: '', resolutionCriteria: 'Resolves YES if the away team wins the match.' },
+    ],
+    'Tournament Winner': [
+      { name: 'Team A', description: '', resolutionCriteria: '' },
+      { name: 'Team B', description: '', resolutionCriteria: '' },
+      { name: 'Other', description: '', resolutionCriteria: '' },
+    ],
+    'Over/Under': [
+      { name: 'Over', description: '', resolutionCriteria: '' },
+      { name: 'Under', description: '', resolutionCriteria: '' },
+    ],
+  };
+
+  // Outcome management functions
+  const handleAddOutcome = () => {
+    setOutcomes([...outcomes, { name: '', description: '', resolutionCriteria: '' }]);
+  };
+
+  const handleRemoveOutcome = (index: number) => {
+    if (outcomes.length <= 2) return; // Minimum 2 outcomes
+    setOutcomes(outcomes.filter((_, i) => i !== index));
+  };
+
+  const handleUpdateOutcome = (index: number, field: 'name' | 'description' | 'resolutionCriteria', value: string) => {
+    const updated = [...outcomes];
+    updated[index] = { ...updated[index], [field]: value };
+    setOutcomes(updated);
+  };
+
+  const applyTemplate = (templateName: string) => {
+    const template = OUTCOME_TEMPLATES[templateName];
+    if (template) {
+      setOutcomes(template.map(o => ({ ...o }))); // Deep copy
+    }
+  };
+
+  // Reset modal state
+  const resetModal = () => {
+    setCreateStep(1);
+    setMarketType('binary');
+    setCreateError(null);
+    // Binary market defaults
+    setNewMarketQuestion('Will BCH reach $1000 by end of 2025?');
+    setNewMarketCategory('Crypto');
+    setNewMarketSubcategory('Bitcoin');
+    setNewMarketCompetition('');
+    setNewMarketDescription('This market resolves YES if Bitcoin Cash (BCH) trades at or above $1000 USD on any major exchange before December 31, 2025 23:59 UTC.');
+    setNewMarketResolutionDate(getDefaultResolutionDate());
+    setNewMarketResolutionCriteria('Resolves YES if BCH/USD price reaches $1000 on Coinbase, Binance, or Kraken. Price must be sustained for at least 1 minute. Resolves NO otherwise.');
+    // Multi-outcome defaults
+    setLinkedMarketName('');
+    setLinkedMarketDescription('');
+    setOutcomes([{ name: '', description: '', resolutionCriteria: '' }, { name: '', description: '', resolutionCriteria: '' }]);
+  };
+
+  // Open modal with specific type (for quick-create buttons)
+  const openCreateModal = (type: 'binary' | 'multi', skipStep1 = false) => {
+    resetModal();
+    setMarketType(type);
+    if (skipStep1) {
+      setCreateStep(2);
+    }
+    setShowCreateModal(true);
+  };
 
   // Resolve state (per-market)
   const [resolvingMarket, setResolvingMarket] = useState<string | null>(null);
@@ -125,24 +238,76 @@ export default function Playground() {
 
   const handleCreateMarket = async () => {
     if (!newMarketQuestion.trim()) return;
-    
+
     setIsCreating(true);
     setCreateError(null);
-    
+
     try {
-      const result = await createMarket({ question: newMarketQuestion });
+      const result = await createMarket({
+        question: newMarketQuestion,
+        category: newMarketCategory || undefined,
+        subcategory: newMarketSubcategory || undefined,
+        competition: newMarketCompetition || undefined,
+        description: newMarketDescription || undefined,
+        resolutionDate: newMarketResolutionDate || undefined,
+        resolutionCriteria: newMarketResolutionCriteria || undefined,
+      });
       console.log('Market created:', result);
-      
+
       // Refresh markets list
       await loadMarkets();
-      
+
       // Close modal and reset
       setShowCreateModal(false);
-      setNewMarketQuestion('');
-      
+      resetModal();
+
     } catch (err: any) {
       console.error('Create market failed:', err);
       setCreateError(err.message || 'Failed to create market');
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const handleCreateLinkedMarket = async () => {
+    // Validate
+    if (!linkedMarketName.trim()) {
+      setCreateError('Market name is required');
+      return;
+    }
+    const validOutcomes = outcomes.filter(o => o.name.trim());
+    if (validOutcomes.length < 2) {
+      setCreateError('At least 2 outcomes are required');
+      return;
+    }
+
+    setIsCreating(true);
+    setCreateError(null);
+
+    try {
+      const result = await createLinkedMarket({
+        name: linkedMarketName,
+        description: linkedMarketDescription || undefined,
+        outcomes: validOutcomes,
+        category: newMarketCategory || undefined,
+        subcategory: newMarketSubcategory || undefined,
+        competition: newMarketCompetition || undefined,
+        resolutionDate: newMarketResolutionDate || undefined,
+        resolutionCriteria: newMarketResolutionCriteria || undefined,
+        autoActivate: true,  // Instantly activate all markets
+      });
+      console.log('Linked market created:', result);
+
+      // Refresh markets list
+      await loadMarkets();
+
+      // Close modal and reset
+      setShowCreateModal(false);
+      resetModal();
+
+    } catch (err: any) {
+      console.error('Create linked market failed:', err);
+      setCreateError(err.message || 'Failed to create linked market');
     } finally {
       setIsCreating(false);
     }
@@ -291,28 +456,37 @@ export default function Playground() {
       </div>
 
       {/* Quick Actions */}
-      <div className="grid grid-cols-3 gap-3 mb-6">
-        <button 
-          onClick={() => setShowCreateModal(true)}
+      <div className="grid grid-cols-4 gap-3 mb-6">
+        <button
+          onClick={() => openCreateModal('binary', true)}
           disabled={!coordinatorOnline}
           className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-purple-500/50 transition-all disabled:opacity-50"
         >
-          <Plus className="text-purple-400" size={22} />
-          <span className="text-xs text-slate-300">Create Market</span>
+          <ToggleLeft className="text-purple-400" size={22} />
+          <span className="text-xs text-slate-300">+ Binary</span>
         </button>
 
-        <button 
-          onClick={loadMarkets}
-          disabled={!coordinatorOnline || isLoadingMarkets}
+        <button
+          onClick={() => openCreateModal('multi', true)}
+          disabled={!coordinatorOnline}
           className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-blue-500/50 transition-all disabled:opacity-50"
         >
-          <RefreshCw className={`text-blue-400 ${isLoadingMarkets ? 'animate-spin' : ''}`} size={22} />
-          <span className="text-xs text-slate-300">Refresh Markets</span>
+          <Layers className="text-blue-400" size={22} />
+          <span className="text-xs text-slate-300">+ Multi</span>
         </button>
 
-        <a 
-          href="https://tbch.googol.cash/" 
-          target="_blank" 
+        <button
+          onClick={loadMarkets}
+          disabled={!coordinatorOnline || isLoadingMarkets}
+          className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-green-500/50 transition-all disabled:opacity-50"
+        >
+          <RefreshCw className={`text-green-400 ${isLoadingMarkets ? 'animate-spin' : ''}`} size={22} />
+          <span className="text-xs text-slate-300">Refresh</span>
+        </button>
+
+        <a
+          href="https://tbch.googol.cash/"
+          target="_blank"
           rel="noopener noreferrer"
           className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-amber-500/50 transition-all"
         >
@@ -362,22 +536,51 @@ export default function Playground() {
           const filteredMarkets = markets
             .filter((m) => m.status === marketFilter)
             .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-          return filteredMarkets.length > 0 ? (
+
+          // Group markets by groupId (linked markets share the same groupId)
+          const groupedMarkets = filteredMarkets.reduce((acc, market) => {
+            const key = market.groupId || market.id; // Use groupId or fallback to individual id
+            if (!acc[key]) {
+              acc[key] = [];
+            }
+            acc[key].push(market);
+            return acc;
+          }, {} as Record<string, StoredMarket[]>);
+
+          const groupEntries = Object.entries(groupedMarkets);
+
+          return groupEntries.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredMarkets.map((market) => {
-              const priceData = marketPrices.get(market.id);
-              const volumeData = marketVolumes.get(market.id);
-              return (
-                <PlaygroundMarketCard
-                  key={market.id}
-                  market={market}
-                  yesPrice={priceData?.yesPrice ?? null}
-                  noPrice={priceData?.noPrice ?? null}
-                  volume={volumeData?.totalVolume ?? 0}
-                  onResolve={handleResolveMarket}
-                  isResolving={resolvingMarket === market.id}
-                />
-              );
+              {groupEntries.map(([groupKey, groupMarkets]) => {
+                if (groupMarkets.length === 1) {
+                  // Single market - use existing PlaygroundMarketCard
+                  const market = groupMarkets[0];
+                  const priceData = marketPrices.get(market.id);
+                  const volumeData = marketVolumes.get(market.id);
+                  return (
+                    <PlaygroundMarketCard
+                      key={market.id}
+                      market={market}
+                      yesPrice={priceData?.yesPrice ?? null}
+                      noPrice={priceData?.noPrice ?? null}
+                      volume={volumeData?.totalVolume ?? 0}
+                      onResolve={handleResolveMarket}
+                      isResolving={resolvingMarket === market.id}
+                    />
+                  );
+                } else {
+                  // Grouped markets - use PlaygroundGroupedMarketCard
+                  return (
+                    <PlaygroundGroupedMarketCard
+                      key={groupKey}
+                      markets={groupMarkets}
+                      priceData={marketPrices}
+                      volumeData={marketVolumes}
+                      onResolve={handleResolveMarket}
+                      isResolving={resolvingMarket !== null}
+                    />
+                  );
+                }
               })}
             </div>
           ) : (
@@ -399,74 +602,449 @@ export default function Playground() {
         })()}
       </div>
 
-      {/* Create Market Modal */}
+      {/* Create Market Modal - Two Step Wizard */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowCreateModal(false)} />
-          
-          <div className="relative bg-slate-800 border border-slate-700 rounded-2xl p-6 w-full max-w-md animate-in fade-in zoom-in-95 duration-200">
-            <button 
-              onClick={() => setShowCreateModal(false)}
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => { setShowCreateModal(false); resetModal(); }} />
+
+          <div className="relative bg-slate-800 border border-slate-700 rounded-2xl p-6 w-full max-w-lg animate-in fade-in zoom-in-95 duration-200">
+            <button
+              onClick={() => { setShowCreateModal(false); resetModal(); }}
               className="absolute top-4 right-4 text-slate-400 hover:text-white"
             >
               <X size={20} />
             </button>
 
-            <div className="flex items-center gap-3 mb-6">
-              <div className="p-2 bg-purple-500/20 rounded-lg">
-                <Plus className="text-purple-400" size={20} />
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold text-white">Create Market</h2>
-                <p className="text-sm text-slate-400">Coordinator will deploy the contract</p>
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm text-slate-400 mb-2">Question</label>
-                <textarea
-                  value={newMarketQuestion}
-                  onChange={(e) => setNewMarketQuestion(e.target.value)}
-                  placeholder="Will BCH reach $1000 by end of 2025?"
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500/50 resize-none"
-                  rows={3}
-                />
-              </div>
-
-              {createError && (
-                <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">
-                  {createError}
+            {/* Step 1: Choose Market Type */}
+            {createStep === 1 && (
+              <>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="p-2 bg-purple-500/20 rounded-lg">
+                    <Plus className="text-purple-400" size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-semibold text-white">Create Market</h2>
+                    <p className="text-sm text-slate-400">Step 1: Choose market type</p>
+                  </div>
                 </div>
-              )}
 
-              <div className="bg-slate-900/50 rounded-lg p-3 text-xs text-slate-400">
-                <p className="mb-1">This will:</p>
-                <ul className="list-disc list-inside space-y-0.5">
-                  <li>Create YES/NO token categories</li>
-                  <li>Deploy ConditionalTokens contract</li>
-                  <li>Pre-mint 1B tokens of each type</li>
-                </ul>
-              </div>
+                <div className="grid grid-cols-2 gap-4 mb-6">
+                  {/* Binary Market Card */}
+                  <button
+                    onClick={() => setMarketType('binary')}
+                    className={`p-4 rounded-xl border-2 transition-all text-left ${
+                      marketType === 'binary'
+                        ? 'border-purple-500 bg-purple-500/10'
+                        : 'border-slate-700 bg-slate-800/50 hover:border-slate-600'
+                    }`}
+                  >
+                    <ToggleLeft className={`mb-2 ${marketType === 'binary' ? 'text-purple-400' : 'text-slate-400'}`} size={28} />
+                    <h3 className="font-semibold text-white mb-1">Binary Market</h3>
+                    <p className="text-xs text-slate-400">Simple YES/NO question</p>
+                    <p className="text-xs text-slate-500 mt-2">e.g., "Will BCH reach $1000?"</p>
+                  </button>
 
-              <button
-                onClick={handleCreateMarket}
-                disabled={isCreating || !newMarketQuestion.trim()}
-                className="w-full py-3 bg-purple-600 hover:bg-purple-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-lg text-white font-medium transition-colors flex items-center justify-center gap-2"
-              >
-                {isCreating ? (
-                  <>
-                    <Loader2 className="animate-spin" size={18} />
-                    Creating Market...
-                  </>
-                ) : (
-                  <>
-                    <Plus size={18} />
-                    Create Market
-                  </>
-                )}
-              </button>
-            </div>
+                  {/* Multi-Outcome Card */}
+                  <button
+                    onClick={() => setMarketType('multi')}
+                    className={`p-4 rounded-xl border-2 transition-all text-left ${
+                      marketType === 'multi'
+                        ? 'border-blue-500 bg-blue-500/10'
+                        : 'border-slate-700 bg-slate-800/50 hover:border-slate-600'
+                    }`}
+                  >
+                    <Layers className={`mb-2 ${marketType === 'multi' ? 'text-blue-400' : 'text-slate-400'}`} size={28} />
+                    <h3 className="font-semibold text-white mb-1">Multi-Outcome</h3>
+                    <p className="text-xs text-slate-400">Multiple possible outcomes</p>
+                    <p className="text-xs text-slate-500 mt-2">e.g., Match winner (Home/Draw/Away)</p>
+                  </button>
+                </div>
+
+                <div className="pt-4 border-t border-slate-700">
+                  <button
+                    onClick={() => setCreateStep(2)}
+                    className="w-full py-3 bg-purple-600 hover:bg-purple-500 rounded-lg text-white font-medium transition-colors flex items-center justify-center gap-2"
+                  >
+                    Next <ArrowRight size={18} />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Step 2A: Binary Market Form */}
+            {createStep === 2 && marketType === 'binary' && (
+              <>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="p-2 bg-purple-500/20 rounded-lg">
+                    <ToggleLeft className="text-purple-400" size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-semibold text-white">Binary Market</h2>
+                    <p className="text-sm text-slate-400">Step 2: Enter details</p>
+                  </div>
+                </div>
+
+                <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
+                  {/* Question */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Question *</label>
+                    <textarea
+                      value={newMarketQuestion}
+                      onChange={(e) => setNewMarketQuestion(e.target.value)}
+                      placeholder="Will BCH reach $1000 by end of 2025?"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500/50 resize-none"
+                      rows={2}
+                    />
+                  </div>
+
+                  {/* Category & Subcategory Row */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-sm text-slate-400 mb-2">Category</label>
+                      <div className="relative">
+                        <select
+                          value={newMarketCategory}
+                          onChange={(e) => {
+                            setNewMarketCategory(e.target.value);
+                            setNewMarketSubcategory('');
+                            setNewMarketCompetition('');
+                          }}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50 appearance-none cursor-pointer"
+                        >
+                          <option value="">Select...</option>
+                          {Object.keys(MARKET_CATEGORIES).map((cat) => (
+                            <option key={cat} value={cat}>{cat}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-sm text-slate-400 mb-2">Subcategory</label>
+                      <div className="relative">
+                        <select
+                          value={newMarketSubcategory}
+                          onChange={(e) => {
+                            setNewMarketSubcategory(e.target.value);
+                            setNewMarketCompetition('');
+                          }}
+                          disabled={!newMarketCategory}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50 appearance-none cursor-pointer disabled:opacity-50"
+                        >
+                          <option value="">Select...</option>
+                          {subcategories.map((sub) => (
+                            <option key={sub} value={sub}>{sub}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Competition (Sports only) */}
+                  {showCompetitions && (
+                    <div>
+                      <label className="block text-sm text-slate-400 mb-2">Competition</label>
+                      <div className="relative">
+                        <select
+                          value={newMarketCompetition}
+                          onChange={(e) => setNewMarketCompetition(e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50 appearance-none cursor-pointer"
+                        >
+                          <option value="">Select competition...</option>
+                          {competitions.map((comp) => (
+                            <option key={comp.key} value={comp.key}>{comp.name}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Resolution Date */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Resolution Date</label>
+                    <input
+                      type="datetime-local"
+                      value={newMarketResolutionDate}
+                      onChange={(e) => setNewMarketResolutionDate(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                    />
+                  </div>
+
+                  {/* Description */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Description</label>
+                    <textarea
+                      value={newMarketDescription}
+                      onChange={(e) => setNewMarketDescription(e.target.value)}
+                      placeholder="Additional context..."
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500/50 resize-none"
+                      rows={2}
+                    />
+                  </div>
+
+                  {/* Resolution Criteria */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Resolution Criteria</label>
+                    <textarea
+                      value={newMarketResolutionCriteria}
+                      onChange={(e) => setNewMarketResolutionCriteria(e.target.value)}
+                      placeholder="Clear rules for resolution..."
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500/50 resize-none"
+                      rows={2}
+                    />
+                  </div>
+
+                  {createError && (
+                    <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">
+                      {createError}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-4 border-t border-slate-700 mt-4 flex gap-3">
+                  <button
+                    onClick={() => setCreateStep(1)}
+                    className="px-4 py-3 bg-slate-700 hover:bg-slate-600 rounded-lg text-white font-medium transition-colors flex items-center gap-2"
+                  >
+                    <ArrowLeft size={18} /> Back
+                  </button>
+                  <button
+                    onClick={handleCreateMarket}
+                    disabled={isCreating || !newMarketQuestion.trim()}
+                    className="flex-1 py-3 bg-purple-600 hover:bg-purple-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-lg text-white font-medium transition-colors flex items-center justify-center gap-2"
+                  >
+                    {isCreating ? (
+                      <><Loader2 className="animate-spin" size={18} /> Creating...</>
+                    ) : (
+                      <><Plus size={18} /> Create Market</>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Step 2B: Multi-Outcome Form */}
+            {createStep === 2 && marketType === 'multi' && (
+              <>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="p-2 bg-blue-500/20 rounded-lg">
+                    <Layers className="text-blue-400" size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-semibold text-white">Multi-Outcome Market</h2>
+                    <p className="text-sm text-slate-400">Step 2: Define outcomes</p>
+                  </div>
+                </div>
+
+                <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
+                  {/* Market Name */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Market Name *</label>
+                    <input
+                      type="text"
+                      value={linkedMarketName}
+                      onChange={(e) => setLinkedMarketName(e.target.value)}
+                      placeholder="e.g., Man Utd vs Liverpool"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                    />
+                  </div>
+
+                  {/* Group Description */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Description</label>
+                    <textarea
+                      value={linkedMarketDescription}
+                      onChange={(e) => setLinkedMarketDescription(e.target.value)}
+                      placeholder="Match context..."
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 resize-none"
+                      rows={2}
+                    />
+                  </div>
+
+                  {/* Templates */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Templates</label>
+                    <div className="flex flex-wrap gap-2">
+                      {Object.keys(OUTCOME_TEMPLATES).map((name) => (
+                        <button
+                          key={name}
+                          onClick={() => applyTemplate(name)}
+                          className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs text-white transition-colors"
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Outcomes */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="text-sm text-slate-400">Outcomes ({outcomes.length})</label>
+                      <button
+                        onClick={handleAddOutcome}
+                        className="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1"
+                      >
+                        <Plus size={14} /> Add Outcome
+                      </button>
+                    </div>
+                    <div className="space-y-3">
+                      {outcomes.map((outcome, i) => (
+                        <div key={i} className="bg-slate-900/50 border border-slate-700 rounded-lg p-3">
+                          <div className="flex items-center gap-2 mb-2">
+                            <span className="text-xs text-slate-500 w-5">{i + 1}.</span>
+                            <input
+                              type="text"
+                              value={outcome.name}
+                              onChange={(e) => handleUpdateOutcome(i, 'name', e.target.value)}
+                              placeholder="Outcome name"
+                              className="flex-1 bg-slate-800 border border-slate-600 rounded px-3 py-1.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500/50"
+                            />
+                            {outcomes.length > 2 && (
+                              <button
+                                onClick={() => handleRemoveOutcome(i)}
+                                className="text-red-400 hover:text-red-300 p-1"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            value={outcome.description || ''}
+                            onChange={(e) => handleUpdateOutcome(i, 'description', e.target.value)}
+                            placeholder="Optional description..."
+                            className="w-full bg-slate-800/50 border border-slate-700 rounded px-3 py-1.5 text-xs text-slate-300 placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-blue-500/50 mb-2"
+                          />
+                          <textarea
+                            value={outcome.resolutionCriteria || ''}
+                            onChange={(e) => handleUpdateOutcome(i, 'resolutionCriteria', e.target.value)}
+                            placeholder="Resolution criteria (e.g., Resolves YES if...)"
+                            className="w-full bg-slate-800/50 border border-slate-700 rounded px-3 py-1.5 text-xs text-slate-300 placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-blue-500/50 resize-none"
+                            rows={2}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Category & Subcategory */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-sm text-slate-400 mb-2">Category</label>
+                      <div className="relative">
+                        <select
+                          value={newMarketCategory}
+                          onChange={(e) => {
+                            setNewMarketCategory(e.target.value);
+                            setNewMarketSubcategory('');
+                            setNewMarketCompetition('');
+                          }}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 appearance-none cursor-pointer"
+                        >
+                          <option value="">Select...</option>
+                          {Object.keys(MARKET_CATEGORIES).map((cat) => (
+                            <option key={cat} value={cat}>{cat}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-sm text-slate-400 mb-2">Subcategory</label>
+                      <div className="relative">
+                        <select
+                          value={newMarketSubcategory}
+                          onChange={(e) => {
+                            setNewMarketSubcategory(e.target.value);
+                            setNewMarketCompetition('');
+                          }}
+                          disabled={!newMarketCategory}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 appearance-none cursor-pointer disabled:opacity-50"
+                        >
+                          <option value="">Select...</option>
+                          {subcategories.map((sub) => (
+                            <option key={sub} value={sub}>{sub}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Competition (Sports only) */}
+                  {showCompetitions && (
+                    <div>
+                      <label className="block text-sm text-slate-400 mb-2">Competition</label>
+                      <div className="relative">
+                        <select
+                          value={newMarketCompetition}
+                          onChange={(e) => setNewMarketCompetition(e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 appearance-none cursor-pointer"
+                        >
+                          <option value="">Select competition...</option>
+                          {competitions.map((comp) => (
+                            <option key={comp.key} value={comp.key}>{comp.name}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Resolution Date */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Resolution Date</label>
+                    <input
+                      type="datetime-local"
+                      value={newMarketResolutionDate}
+                      onChange={(e) => setNewMarketResolutionDate(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                    />
+                  </div>
+
+                  {/* Resolution Criteria */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Resolution Criteria</label>
+                    <textarea
+                      value={newMarketResolutionCriteria}
+                      onChange={(e) => setNewMarketResolutionCriteria(e.target.value)}
+                      placeholder="How will the winner be determined?"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 resize-none"
+                      rows={2}
+                    />
+                  </div>
+
+                  {createError && (
+                    <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">
+                      {createError}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-4 border-t border-slate-700 mt-4 flex gap-3">
+                  <button
+                    onClick={() => setCreateStep(1)}
+                    className="px-4 py-3 bg-slate-700 hover:bg-slate-600 rounded-lg text-white font-medium transition-colors flex items-center gap-2"
+                  >
+                    <ArrowLeft size={18} /> Back
+                  </button>
+                  <button
+                    onClick={handleCreateLinkedMarket}
+                    disabled={isCreating || !linkedMarketName.trim() || outcomes.filter(o => o.name.trim()).length < 2}
+                    className="flex-1 py-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-lg text-white font-medium transition-colors flex items-center justify-center gap-2"
+                  >
+                    {isCreating ? (
+                      <><Loader2 className="animate-spin" size={18} /> Creating...</>
+                    ) : (
+                      <><Layers size={18} /> Create {outcomes.filter(o => o.name.trim()).length} Markets</>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

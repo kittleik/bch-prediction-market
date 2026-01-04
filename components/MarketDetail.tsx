@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Market, OutcomeType, MultiOutcomeChartPoint, OutcomeSeries } from '../types';
 import PriceChart from './PriceChart';
 import OrderBook from './OrderBook';
@@ -10,8 +10,9 @@ import RedemptionPanel from './RedemptionPanel';
 import StrandedOrdersPanel from './StrandedOrdersPanel';
 import { getOrderBook, getMultiOutcomeHistory } from '../constants';
 import { getMarketPriceHistory, PriceHistoryPoint } from '../src/services/orderBookApi';
-import { ArrowLeft, Share2, Star, Info, BarChart3 } from 'lucide-react';
+import { ArrowLeft, Share2, Star, Info, BarChart3, Tag, Layers, Calendar } from 'lucide-react';
 import Button from './Button';
+import { getOutcomeColor } from '../src/utils/outcomeColors';
 
 interface MarketDetailProps {
   market: Market;
@@ -75,6 +76,25 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
   // Lifted state for YES/NO selection to synchronize TradeForm and OrderBook
   const [selectedSide, setSelectedSide] = useState<OutcomeType>(OutcomeType.YES);
 
+  // State for currently selected submarket (for trading in multi-outcome markets)
+  const [selectedSubmarketId, setSelectedSubmarketId] = useState<string>(market.id);
+
+  // All markets with colors assigned (current + siblings, sorted by sortOrder)
+  const allMarketsWithColors = useMemo(() => {
+    const all = [market, ...relatedMarkets].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+    );
+    return all.map((m, idx) => ({
+      ...m,
+      color: m.color || getOutcomeColor(idx, m.outcomeLabel),
+    }));
+  }, [market, relatedMarkets]);
+
+  // Get the currently selected submarket for trading
+  const selectedSubmarket = useMemo(() => {
+    return allMarketsWithColors.find((m) => m.id === selectedSubmarketId) || allMarketsWithColors[0];
+  }, [allMarketsWithColors, selectedSubmarketId]);
+
   // Live chart data state
   const [liveChartData, setLiveChartData] = useState<{
     data: MultiOutcomeChartPoint[];
@@ -86,20 +106,81 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
   // Get mock multi-outcome history data for demo mode only (no marketId)
   const chartHistory = getMultiOutcomeHistory(market.group || `group_${market.id}`);
 
-  // Fetch live price history
+  // Fetch live price history (multi-outcome aware)
   const fetchPriceHistory = useCallback(async () => {
     if (!marketId) return;
 
     setIsLoadingChart(true);
     try {
-      const history = await getMarketPriceHistory(marketId, 60, 168);
+      const isMultiOutcome = allMarketsWithColors.length > 1 && market.isPartOfGroup;
 
-      if (history.length > 0) {
-        const transformed = transformPriceHistory(history, market);
-        setLiveChartData(transformed);
+      if (isMultiOutcome) {
+        // Fetch price history for all markets in the group
+        const histories = await Promise.all(
+          allMarketsWithColors.map((m) =>
+            getMarketPriceHistory(m.id, 60, 168).catch(() => [] as PriceHistoryPoint[])
+          )
+        );
+
+        // Check if we have any data at all
+        const hasAnyData = histories.some((h) => h.length > 0);
+
+        if (hasAnyData) {
+          // Create series from all markets
+          const series: OutcomeSeries[] = allMarketsWithColors.map((m) => ({
+            id: m.id,
+            label: m.outcomeLabel || m.question,
+            color: m.color!,
+          }));
+
+          // Merge all histories by timestamp
+          // First, collect all unique timestamps
+          const timestampSet = new Set<string>();
+          histories.forEach((history) => {
+            history.forEach((point) => timestampSet.add(point.timestamp));
+          });
+
+          // Sort timestamps chronologically
+          const timestamps = Array.from(timestampSet).sort();
+
+          // Create data points for each timestamp
+          const data: MultiOutcomeChartPoint[] = timestamps.map((timestamp) => {
+            const date = new Date(timestamp);
+            const dateStr = date.toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+
+            const point: MultiOutcomeChartPoint = { date: dateStr };
+
+            // Add each market's YES price at this timestamp (or interpolate)
+            allMarketsWithColors.forEach((m, idx) => {
+              const history = histories[idx];
+              const matchingPoint = history.find((p) => p.timestamp === timestamp);
+              if (matchingPoint) {
+                point[m.id] = matchingPoint.yesPrice;
+              }
+            });
+
+            return point;
+          });
+
+          setLiveChartData({ data, series });
+        } else {
+          setLiveChartData(null);
+        }
       } else {
-        // Explicitly set to null when no data (vs undefined for not fetched)
-        setLiveChartData(null);
+        // Single market - use existing logic
+        const history = await getMarketPriceHistory(marketId, 60, 168);
+
+        if (history.length > 0) {
+          const transformed = transformPriceHistory(history, market);
+          setLiveChartData(transformed);
+        } else {
+          setLiveChartData(null);
+        }
       }
     } catch (err) {
       console.error('[MarketDetail] Failed to fetch price history:', err);
@@ -107,7 +188,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
       setIsLoadingChart(false);
       setHasFetchedChart(true);
     }
-  }, [marketId, market]);
+  }, [marketId, market, allMarketsWithColors]);
 
   // Fetch price history on mount and when marketId changes
   useEffect(() => {
@@ -120,6 +201,11 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
     const interval = setInterval(fetchPriceHistory, 60000);
     return () => clearInterval(interval);
   }, [fetchPriceHistory]);
+
+  // Reset selected submarket when navigating to a different market
+  useEffect(() => {
+    setSelectedSubmarketId(market.id);
+  }, [market.id]);
 
   // Determine what to show:
   // - If no marketId (demo mode): use mock data
@@ -152,13 +238,36 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             <div>
               {/* Show group title if part of a group, otherwise show the question */}
               <h1 className="text-2xl font-bold text-white mb-2 leading-tight">
-                {market.groupTitle || market.question}
+                {market.groupTitle || market.groupName || market.question}
               </h1>
-              
-              <div className="flex items-center gap-4 text-sm text-slate-400">
-                <span className="px-2 py-0.5 bg-slate-800 rounded border border-slate-700">
-                  {market.category}
-                </span>
+
+              <div className="flex items-center flex-wrap gap-x-4 gap-y-2 text-sm text-slate-400">
+                {/* Category Badge */}
+                {market.category && (
+                  <span className="flex items-center gap-1.5 px-2 py-0.5 bg-purple-900/30 text-purple-400 rounded border border-purple-800/50">
+                    <Tag size={12} />
+                    {market.category}
+                    {market.subCategory && ` › ${market.subCategory}`}
+                  </span>
+                )}
+
+                {/* Group Indicator */}
+                {market.isPartOfGroup && market.totalOutcomes && (
+                  <span className="flex items-center gap-1.5 px-2 py-0.5 bg-blue-900/30 text-blue-400 rounded border border-blue-800/50">
+                    <Layers size={12} />
+                    {market.totalOutcomes} outcomes
+                  </span>
+                )}
+
+                {/* Resolution Date */}
+                {market.resolutionDate && (
+                  <span className="flex items-center gap-1.5">
+                    <Calendar size={12} />
+                    Resolves {new Date(market.resolutionDate).toLocaleDateString()}
+                  </span>
+                )}
+
+                {/* End Date */}
                 <span>Ends {new Date(market.endDate).toLocaleDateString()}</span>
               </div>
             </div>
@@ -245,24 +354,24 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             <>
               <div className="h-auto">
                 <TradeForm
-                  market={market}
-                  relatedMarkets={relatedMarkets}
-                  onNavigate={onNavigate}
+                  market={selectedSubmarket}
+                  relatedMarkets={allMarketsWithColors.filter((m) => m.id !== selectedSubmarket.id)}
+                  onNavigate={(id) => setSelectedSubmarketId(id)}
                   onOpenInfo={() => setIsInfoModalOpen(true)}
                   selectedSide={selectedSide}
                   onSideChange={setSelectedSide}
-                  marketId={marketId}
+                  marketId={selectedSubmarket.id}
                   yesTokenCategory={yesTokenCategory}
                   noTokenCategory={noTokenCategory}
                 />
               </div>
               <div className="h-[450px]">
                 <OrderBook
-                  bids={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).bids}
-                  asks={useLiveOrderBook ? undefined : getOrderBook(market.id, selectedSide).asks}
-                  market={market}
+                  bids={useLiveOrderBook ? undefined : getOrderBook(selectedSubmarket.id, selectedSide).bids}
+                  asks={useLiveOrderBook ? undefined : getOrderBook(selectedSubmarket.id, selectedSide).asks}
+                  market={selectedSubmarket}
                   selectedSide={selectedSide}
-                  marketId={marketId}
+                  marketId={selectedSubmarket.id}
                   useLiveData={useLiveOrderBook}
                 />
               </div>

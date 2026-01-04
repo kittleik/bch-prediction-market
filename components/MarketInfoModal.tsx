@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
-import { X, Info, CheckCircle, XCircle } from 'lucide-react';
+import { X, Info, CheckCircle, XCircle, Scale, Tag, Layers } from 'lucide-react';
 import { Market } from '../types';
 import Button from './Button';
 
@@ -116,15 +116,57 @@ const MarketInfoModal: React.FC<MarketInfoModalProps> = ({ isOpen, onClose, mark
               </p>
             </div>
 
+            {/* Resolution Criteria (if available) */}
+            {activeMarket.resolutionCriteria && (
+              <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-4">
+                <div className="flex items-center gap-2 mb-2 text-slate-300 font-semibold text-sm uppercase tracking-wide">
+                  <Scale size={16} />
+                  Resolution Criteria
+                </div>
+                <p className="text-slate-200 text-sm leading-relaxed whitespace-pre-wrap">
+                  {activeMarket.resolutionCriteria}
+                </p>
+              </div>
+            )}
+
             {/* Metadata */}
-            <div className="pt-4 border-t border-slate-700 text-xs text-slate-500 space-y-1">
+            <div className="pt-4 border-t border-slate-700 text-xs text-slate-500 space-y-2">
+              {/* Category */}
+              {activeMarket.category && (
+                <p className="flex justify-between items-center">
+                  <span className="flex items-center gap-1.5">
+                    <Tag size={12} />
+                    Category:
+                  </span>
+                  <span className="text-purple-400">
+                    {activeMarket.category}
+                    {activeMarket.subCategory && ` › ${activeMarket.subCategory}`}
+                  </span>
+                </p>
+              )}
+
+              {/* Group Info */}
+              {activeMarket.isPartOfGroup && activeMarket.totalOutcomes && (
+                <p className="flex justify-between items-center">
+                  <span className="flex items-center gap-1.5">
+                    <Layers size={12} />
+                    Market Group:
+                  </span>
+                  <span className="text-blue-400">
+                    {activeMarket.totalOutcomes} possible outcomes
+                  </span>
+                </p>
+              )}
+
               <p className="flex justify-between">
                 <span>Oracle Source:</span>
                 <span className="text-slate-300">Oracle.cash (SportsDataIO)</span>
               </p>
               <p className="flex justify-between">
                 <span>Resolution Date:</span>
-                <span className="text-slate-300">{new Date(activeMarket.endDate).toLocaleString()}</span>
+                <span className="text-slate-300">
+                  {new Date(activeMarket.resolutionDate || activeMarket.endDate).toLocaleString()}
+                </span>
               </p>
               <p className="flex justify-between">
                 <span>Contract ID:</span>

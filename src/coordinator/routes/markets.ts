@@ -19,6 +19,7 @@ import { TOTAL_TOKEN_SUPPLY } from '../../sdk/types.js';
 import type { StoredMarket } from '../types.js';
 import { getMarketRegistry, getProvider } from '../state.js';
 import { registerWithOrderBook } from '../utils.js';
+import { isValidCategory, isValidSubcategory, isValidCompetition, getCompetitionName, MARKET_CATEGORIES } from '../../constants/categories.js';
 import ConditionalTokensArtifact from '../../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
 
 export const marketRoutes = new Hono();
@@ -55,19 +56,80 @@ marketRoutes.get('/:id', (c) => {
  * This creates the market instantly with 1 billion YES and 1 billion NO tokens.
  * All tokens are held by the coordinator and distributed when orders match.
  *
- * Body: { question: string, minResolutionBlock?: number }
+ * Body: {
+ *   question: string,
+ *   minResolutionBlock?: number,
+ *   category?: string,
+ *   subcategory?: string,
+ *   competition?: string,      // Sport league key (e.g., 'soccer_epl')
+ *   description?: string,
+ *   resolutionDate?: string,   // ISO date string
+ *   resolutionCriteria?: string
+ * }
  */
 marketRoutes.post('/', async (c) => {
   try {
     const body = await c.req.json();
-    const { question, minResolutionBlock = 0 } = body;
+    const {
+      question,
+      minResolutionBlock = 0,
+      category,
+      subcategory,
+      competition,
+      description,
+      resolutionDate,
+      resolutionCriteria,
+    } = body;
 
     if (!question) {
       return c.json({ error: 'Question is required' }, 400);
     }
 
+    // Validate category if provided
+    if (category && !isValidCategory(category)) {
+      return c.json({
+        error: 'Invalid category',
+        validCategories: Object.keys(MARKET_CATEGORIES),
+      }, 400);
+    }
+
+    // Validate subcategory if provided (must match category)
+    if (subcategory && category && !isValidSubcategory(category, subcategory)) {
+      return c.json({
+        error: 'Invalid subcategory for category',
+        category,
+        validSubcategories: MARKET_CATEGORIES[category as keyof typeof MARKET_CATEGORIES],
+      }, 400);
+    }
+
+    // Validate competition if provided (must match subcategory)
+    let competitionName: string | undefined;
+    if (competition && subcategory) {
+      if (!isValidCompetition(subcategory, competition)) {
+        return c.json({
+          error: 'Invalid competition for subcategory',
+          subcategory,
+        }, 400);
+      }
+      competitionName = getCompetitionName(competition) || undefined;
+    }
+
+    // Validate resolutionDate if provided (must be in the future)
+    let parsedResolutionDate: string | undefined;
+    if (resolutionDate) {
+      const date = new Date(resolutionDate);
+      if (isNaN(date.getTime())) {
+        return c.json({ error: 'Invalid resolutionDate format' }, 400);
+      }
+      if (date.getTime() <= Date.now()) {
+        return c.json({ error: 'resolutionDate must be in the future' }, 400);
+      }
+      parsedResolutionDate = date.toISOString();
+    }
+
     console.log('\n[Coordinator] Creating instant market with pre-minted tokens...');
     console.log(`Question: ${question}`);
+    if (category) console.log(`Category: ${category}${subcategory ? ` > ${subcategory}` : ''}${competitionName ? ` (${competitionName})` : ''}`);
     console.log(`Total supply: ${TOTAL_TOKEN_SUPPLY} per token type (YES/NO)`);
 
     // Generate unique market ID
@@ -244,6 +306,20 @@ marketRoutes.post('/', async (c) => {
       minResolutionBlock,
       createdAt: new Date().toISOString(),
       status: 'active', // Instantly active!
+      // Category/metadata fields
+      category: category || undefined,
+      subcategory: subcategory || undefined,
+      competition: competition || undefined,
+      competitionName: competitionName,
+      description: description || undefined,
+      resolutionDate: parsedResolutionDate,
+      resolutionCriteria: resolutionCriteria || undefined,
+      // Group fields (not part of a group when created directly)
+      isPartOfGroup: false,
+      groupId: undefined,
+      groupName: undefined,
+      totalOutcomes: undefined,
+      // Contract/token fields
       contractAddress: contract.address,
       tokenAddress: contract.tokenAddress,
       yesCategory: yesCategoryHex,

@@ -9,10 +9,11 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { getMarket, type StoredMarket } from '../src/services/coordinatorApi';
+import { getMarket, listMarkets, type StoredMarket } from '../src/services/coordinatorApi';
 import { Market, OutcomeType } from '../types';
 import MarketDetail from '../components/MarketDetail';
 import { Loader2, AlertTriangle, ArrowLeft, Hourglass, Info } from 'lucide-react';
+import { extractOutcomeLabel } from '../src/utils/outcomeColors';
 
 /**
  * Convert StoredMarket (coordinator API) to Market (UI components)
@@ -26,18 +27,31 @@ function storedMarketToMarket(stored: StoredMarket): Market {
   const endDate = new Date();
   endDate.setDate(endDate.getDate() + daysUntil);
 
+  // Extract outcome label from question pattern "Does 'X' win?" → "X"
+  const outcomeLabel = extractOutcomeLabel(stored.question);
+
   return {
     id: stored.id,
     question: stored.question,
-    category: 'Prediction', // Could be enhanced with actual category
+    category: stored.category || 'Prediction',
+    subCategory: stored.subcategory,
     volume: 0, // Would need to track this
     endDate: endDate.toISOString(),
-    probYes: 0.50, // Default 50/50 - would calculate from order book
-    probNo: 0.50,
+    probYes: null, // Will be populated from order book
+    probNo: null,
     liquidity: 0,
-    description: `Prediction market: ${stored.question}`,
+    description: stored.description || `Prediction market: ${stored.question}`,
+    resolutionDate: stored.resolutionDate,
+    resolutionCriteria: stored.resolutionCriteria,
     tokenCategory: stored.yesCategoryTxid, // Use txid format (big-endian) to match wallet balance
     contractAddress: stored.contractAddress,
+    // Linked market group fields
+    isPartOfGroup: stored.isPartOfGroup,
+    groupId: stored.groupId,
+    groupName: stored.groupName,
+    totalOutcomes: stored.totalOutcomes,
+    outcomeLabel,
+    sortOrder: stored.linkedOutcomeIndex,
     // Resolution fields
     status: stored.status,
     outcome: stored.outcome,
@@ -47,9 +61,10 @@ function storedMarketToMarket(stored: StoredMarket): Market {
 export default function MarketDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  
+
   const [market, setMarket] = useState<Market | null>(null);
   const [storedMarket, setStoredMarket] = useState<StoredMarket | null>(null);
+  const [relatedMarkets, setRelatedMarkets] = useState<Market[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,6 +83,23 @@ export default function MarketDetailPage() {
       const stored = await getMarket(id);
       setStoredMarket(stored);
       setMarket(storedMarketToMarket(stored));
+
+      // If this market is part of a linked group, fetch sibling markets
+      if (stored.groupId && stored.isPartOfGroup) {
+        try {
+          const allMarkets = await listMarkets();
+          const siblings = allMarkets
+            .filter(m => m.groupId === stored.groupId && m.id !== stored.id)
+            .map(m => storedMarketToMarket(m))
+            .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+          setRelatedMarkets(siblings);
+        } catch (err) {
+          console.error('[MarketDetailPage] Failed to load sibling markets:', err);
+          // Non-fatal: continue without siblings
+        }
+      } else {
+        setRelatedMarkets([]);
+      }
     } catch (err: any) {
       console.error('[MarketDetailPage] Failed to load market:', err);
       setError(err.message || 'Failed to load market');
@@ -121,7 +153,7 @@ export default function MarketDetailPage() {
   return (
     <MarketDetail
       market={market}
-      relatedMarkets={[]}
+      relatedMarkets={relatedMarkets}
       onNavigate={handleNavigate}
       onBack={handleBack}
       marketId={id}
