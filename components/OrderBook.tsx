@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { OrderBookEntry, Market, OutcomeType } from '../types';
 import { getOrderBook as fetchOrderBook, getMarketVolume } from '../src/services/orderBookApi';
+import { BarChart3, ClipboardList } from 'lucide-react';
 
 interface OrderBookProps {
   bids?: OrderBookEntry[];
@@ -196,7 +197,13 @@ const OrderBook: React.FC<OrderBookProps> = ({
           /* Empty State - different message based on trade history */
           <div className="flex-1 flex flex-col items-center justify-center py-8 px-4">
             <div className="text-slate-500 text-center">
-              <div className="text-2xl mb-2">{tradeCount > 0 ? '📋' : '📊'}</div>
+              <div className="mb-3">
+                {tradeCount > 0 ? (
+                  <ClipboardList size={32} className="text-slate-600 mx-auto" />
+                ) : (
+                  <BarChart3 size={32} className="text-slate-600 mx-auto" />
+                )}
+              </div>
               <p className="font-medium text-slate-400">
                 {tradeCount > 0 ? 'No active orders' : 'No orders yet'}
               </p>
