@@ -80,6 +80,9 @@ const TradeForm: React.FC<TradeFormProps> = ({
   // Last traded prices from database (fallback when order book is empty)
   const [lastYesPrice, setLastYesPrice] = useState<number | null>(null);
   const [lastNoPrice, setLastNoPrice] = useState<number | null>(null);
+
+  // Prices for all related markets (for multi-outcome tab display)
+  const [allMarketPrices, setAllMarketPrices] = useState<Map<string, number>>(new Map());
   
   // Check order book health on mount
   useEffect(() => {
@@ -157,6 +160,36 @@ const TradeForm: React.FC<TradeFormProps> = ({
     const interval = setInterval(fetchPrices, 5000);
     return () => clearInterval(interval);
   }, [effectiveMarketId]);
+
+  // Fetch prices for all related markets (for multi-outcome tab display)
+  useEffect(() => {
+    const fetchAllMarketPrices = async () => {
+      const allMarketsToFetch = [market, ...relatedMarkets];
+      if (allMarketsToFetch.length <= 1) return; // No need for single market
+
+      const priceMap = new Map<string, number>();
+
+      await Promise.all(
+        allMarketsToFetch.map(async (m) => {
+          try {
+            const marketPrice = await getMarketPrice(m.id);
+            if (marketPrice.yesPrice !== null) {
+              priceMap.set(m.id, marketPrice.yesPrice);
+            }
+          } catch {
+            // Price not available for this market
+          }
+        })
+      );
+
+      setAllMarketPrices(priceMap);
+    };
+
+    fetchAllMarketPrices();
+    // Refresh every 10 seconds
+    const interval = setInterval(fetchAllMarketPrices, 10000);
+    return () => clearInterval(interval);
+  }, [market.id, relatedMarkets]);
 
   // Use props if available, otherwise internal state (fallback)
   const [internalSide, setInternalSide] = useState<OutcomeType>(OutcomeType.YES);
@@ -320,6 +353,24 @@ const TradeForm: React.FC<TradeFormProps> = ({
 
   const isManyOptions = allMarkets.length > 3;
   const isSingleMarket = allMarkets.length === 1;
+
+  // Helper to get display price for a market (from fetched prices or fallback to probYes)
+  const getDisplayPrice = (m: Market): string => {
+    // For current market, use lastYesPrice if available
+    if (m.id === market.id && lastYesPrice !== null) {
+      return `${Math.round(lastYesPrice * 100)}%`;
+    }
+    // For any market, check allMarketPrices map
+    const price = allMarketPrices.get(m.id);
+    if (price !== undefined) {
+      return `${Math.round(price * 100)}%`;
+    }
+    // Fallback to probYes if available
+    if (m.probYes !== null) {
+      return `${Math.round(m.probYes * 100)}%`;
+    }
+    return '-';
+  };
 
   // Click outside listener for dropdown
   useEffect(() => {
@@ -758,7 +809,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
                      />
                      {market.outcomeLabel || market.question}
                      <span className="text-slate-400 text-sm font-normal">
-                       ({market.probYes !== null ? `${Math.round(market.probYes * 100)}%` : '-'})
+                       ({getDisplayPrice(market)})
                      </span>
                    </span>
                    <ChevronDown size={16} className={`text-slate-400 transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
@@ -800,7 +851,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
                              {m.outcomeLabel || m.groupTitle || m.question}
                            </span>
                            <div className="flex items-center gap-3">
-                             <span className="font-mono text-slate-400">{m.probYes !== null ? `${Math.round(m.probYes * 100)}%` : '-'}</span>
+                             <span className="font-mono text-slate-400">{getDisplayPrice(m)}</span>
                              {m.id === market.id && <Check size={14} />}
                            </div>
                          </button>
@@ -862,7 +913,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
                       style={{ color: isActive ? activeColor : undefined }}
                     >
                        <span className={isActive ? '' : 'text-slate-500'}>
-                          {m.probYes !== null ? `${Math.round(m.probYes * 100)}%` : '-'}
+                          {getDisplayPrice(m)}
                        </span>
                     </span>
                     

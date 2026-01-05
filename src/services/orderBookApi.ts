@@ -97,6 +97,7 @@ export interface SubmitOrderRequest {
   // For BuyOrder covenant reconstruction during MUSD collection
   makerPkh?: string;
   covenantPrice?: string;
+  covenantTokenCategory?: string;  // Token category (LE hex) used in covenant
 }
 
 export interface SubmitOrderResponse {

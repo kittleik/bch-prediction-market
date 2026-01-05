@@ -190,6 +190,8 @@ export interface SubmitOrderRequest {
   makerPkh?: string;
   /** Price per token used in covenant (for reconstruction) */
   covenantPrice?: string;
+  /** Token category (LE hex) used in covenant (for reconstruction) */
+  covenantTokenCategory?: string;
 }
 
 /**
