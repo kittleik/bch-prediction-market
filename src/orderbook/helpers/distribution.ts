@@ -24,6 +24,7 @@ export async function executeDistribution(
 
   // Build covenant info if orders have covenants locked
   // Include orderId so coordinator can notify orderbook after partial fills
+  // Include tokenCategory for accurate covenant reconstruction
   const yesCovenant = match.yesOrder.covenantAddress ? {
     lockTxid: match.yesOrder.lockTxid,
     lockVout: match.yesOrder.lockVout,
@@ -31,6 +32,7 @@ export async function executeDistribution(
     makerPkh: match.yesOrder.makerPkh,
     price: match.yesOrder.covenantPrice,
     orderId: match.yesOrder.id,
+    tokenCategory: match.yesOrder.covenantTokenCategory,
   } : undefined;
 
   const noCovenant = match.noOrder.covenantAddress ? {
@@ -40,6 +42,7 @@ export async function executeDistribution(
     makerPkh: match.noOrder.makerPkh,
     price: match.noOrder.covenantPrice,
     orderId: match.noOrder.id,
+    tokenCategory: match.noOrder.covenantTokenCategory,
   } : undefined;
 
   if (yesCovenant) {

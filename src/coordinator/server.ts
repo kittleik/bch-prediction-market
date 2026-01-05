@@ -127,6 +127,18 @@ console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
         activatedAt: market.activated_at ? new Date(market.activated_at).toISOString() : undefined,
         genesisTxid: yesTxid, // txid format (big-endian)
         outcome,
+        // Linked market group fields
+        isPartOfGroup: market.is_part_of_group || false,
+        groupId: market.group_id || undefined,
+        groupName: market.group_name || undefined,
+        totalOutcomes: market.total_outcomes || undefined,
+        linkedOutcomeIndex: market.outcome_index ?? undefined,
+        // Category/metadata fields
+        category: market.category || undefined,
+        subcategory: market.subcategory || undefined,
+        description: market.description || undefined,
+        resolutionDate: market.resolution_date ? new Date(market.resolution_date).toISOString() : undefined,
+        resolutionCriteria: market.resolution_criteria || undefined,
       };
       marketRegistry.set(market.id, storedMarket);
     }

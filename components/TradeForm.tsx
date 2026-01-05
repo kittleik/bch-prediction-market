@@ -489,6 +489,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
         // Add covenant parameters needed for MUSD collection during distribution
         orderPayload.makerPkh = activeLockResult.covenantParams.makerPkh;
         orderPayload.covenantPrice = activeLockResult.covenantParams.pricePerToken;
+        orderPayload.covenantTokenCategory = activeLockResult.covenantParams.tokenCategory;
         console.log(`[TradeForm] Adding ${activeLockResult.covenantType} covenant proof to order:`, {
           lockTxid: activeLockResult.lockTxid,
           lockVout: activeLockResult.lockVout,
@@ -496,6 +497,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
           covenantType: activeLockResult.covenantType,
           makerPkh: activeLockResult.covenantParams.makerPkh,
           covenantPrice: activeLockResult.covenantParams.pricePerToken,
+          covenantTokenCategory: activeLockResult.covenantParams.tokenCategory,
         });
       }
       

@@ -41,6 +41,8 @@ export interface BookOrder extends Order {
   makerPkh?: string;
   /** Price per token used in covenant (for reconstruction) */
   covenantPrice?: string;
+  /** Token category (LE hex) used when creating the covenant (for reconstruction) */
+  covenantTokenCategory?: string;
 }
 
 /**

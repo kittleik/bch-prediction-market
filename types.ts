@@ -31,6 +31,8 @@ export interface Market {
   totalOutcomes?: number;    // How many markets in the group
   // On-chain fields (populated when market is deployed)
   tokenCategory?: string; // CashToken category ID (hex) for this market's YES/NO tokens
+  yesCategoryTxid?: string; // YES token category in txid format (big-endian)
+  noCategoryTxid?: string; // NO token category in txid format (big-endian)
   contractAddress?: string; // Address of the prediction market contract
   // Resolution fields
   status?: 'pending' | 'active' | 'resolved';

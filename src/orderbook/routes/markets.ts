@@ -131,6 +131,18 @@ marketRoutes.post('/', async (c) => {
       yesCategoryTxid?: string;
       noCategoryTxid?: string;
       status?: 'pending' | 'active';
+      // Linked market fields
+      isPartOfGroup?: boolean;
+      groupId?: string;
+      groupName?: string;
+      totalOutcomes?: number;
+      linkedOutcomeIndex?: number;
+      // Category/metadata fields
+      category?: string;
+      subcategory?: string;
+      description?: string;
+      resolutionDate?: string;
+      resolutionCriteria?: string;
     }>();
 
     const status = body.status || (body.yesCategory ? 'active' : 'pending');
@@ -145,7 +157,20 @@ marketRoutes.post('/', async (c) => {
 
       const existingMarket = await db.getMarket(body.marketId);
       if (!existingMarket) {
-        await db.createMarket(body.marketId, body.question || 'Unknown question');
+        await db.createMarket(body.marketId, body.question || 'Unknown question', {
+          // Linked market fields
+          isPartOfGroup: body.isPartOfGroup,
+          groupId: body.groupId,
+          groupName: body.groupName,
+          totalOutcomes: body.totalOutcomes,
+          outcomeIndex: body.linkedOutcomeIndex, // Store linkedOutcomeIndex as outcomeIndex
+          // Category/metadata fields
+          category: body.category,
+          subcategory: body.subcategory,
+          description: body.description,
+          resolutionDate: body.resolutionDate ? new Date(body.resolutionDate).getTime() : undefined,
+          resolutionCriteria: body.resolutionCriteria,
+        });
       }
 
       return c.json({
@@ -175,7 +200,20 @@ marketRoutes.post('/', async (c) => {
 
     const existingMarket = await db.getMarket(body.marketId);
     if (!existingMarket) {
-      await db.createMarket(body.marketId, body.question || 'Unknown question');
+      await db.createMarket(body.marketId, body.question || 'Unknown question', {
+        // Linked market fields
+        isPartOfGroup: body.isPartOfGroup,
+        groupId: body.groupId,
+        groupName: body.groupName,
+        totalOutcomes: body.totalOutcomes,
+        outcomeIndex: body.linkedOutcomeIndex, // Store linkedOutcomeIndex as outcomeIndex
+        // Category/metadata fields
+        category: body.category,
+        subcategory: body.subcategory,
+        description: body.description,
+        resolutionDate: body.resolutionDate ? new Date(body.resolutionDate).getTime() : undefined,
+        resolutionCriteria: body.resolutionCriteria,
+      });
       await db.activateMarket(
         body.marketId,
         body.yesCategoryTxid || body.yesCategory,

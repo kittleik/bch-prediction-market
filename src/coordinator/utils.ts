@@ -108,6 +108,24 @@ export async function registerWithOrderBook(market: StoredMarket): Promise<boole
       payload.noCategoryTxid = market.noCategoryTxid;
     }
 
+    // Add linked market fields if available
+    if (market.isPartOfGroup) {
+      payload.isPartOfGroup = market.isPartOfGroup;
+      payload.groupId = market.groupId;
+      payload.groupName = market.groupName;
+      payload.totalOutcomes = market.totalOutcomes;
+      payload.linkedOutcomeIndex = market.linkedOutcomeIndex;
+    }
+
+    // Add category/metadata fields if available
+    if (market.category) {
+      payload.category = market.category;
+      payload.subcategory = market.subcategory;
+      payload.description = market.description;
+      payload.resolutionDate = market.resolutionDate;
+      payload.resolutionCriteria = market.resolutionCriteria;
+    }
+
     const response = await fetch(`${ORDERBOOK_URL}/markets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

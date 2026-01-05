@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** January 4, 2026  
+**Last Updated:** January 5, 2026  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -281,6 +281,7 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
   lockTxid: string | null,     // Covenant lock TX
   lockVout: number | null,
   covenantAddress: string | null,
+  covenantTokenCategory: string | null,  // Token category (LE hex) used in covenant
   createdAt: number
 }
 ```
@@ -409,6 +410,7 @@ npm run mint:tmusd
 - [x] MUSD stablecoin integration (all contracts)
 - [x] **Instant market creation** (pre-minted tokens)
 - [x] **Cross-book matching** (YES BUY + NO BUY → distribution)
+- [x] **Cross-book matching for linked markets** (multi-outcome submarkets with correct token categories)
 - [x] **Covenant MUSD collection** (coordinator fills BuyOrder covenants, collects MUSD)
 - [x] Token distribution from coordinator
 - [x] Price tracking and last trade display
@@ -599,6 +601,68 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 ---
 
 ## Recent Changes
+
+### January 5, 2026: Cross-Book Matching Fix for Linked Markets
+
+**Major: Fixed Covenant UTXO Not Found Error on Multi-Outcome Markets**
+
+Cross-book matching (YES BUY + NO BUY) now works correctly for linked (multi-outcome) markets.
+
+**Root Cause:**
+When a user selected a submarket in a linked group (e.g., "Leicester" from "Tottenham vs Leicester vs Draw"), the frontend was still passing the **parent market's** token categories to the TradeForm instead of the selected submarket's categories. This caused the BuyOrder covenant to be created with the wrong token category, resulting in a different covenant address. When the coordinator tried to fill the covenant, it couldn't find the UTXO.
+
+**The Fix:**
+
+1. **Market Type Enhancement** (`types.ts`)
+   - Added `yesCategoryTxid` and `noCategoryTxid` fields to Market type
+   - These store the big-endian txid format token categories per submarket
+
+2. **MarketDetailPage Transform** (`pages/MarketDetailPage.tsx`)
+   - `storedMarketToMarket()` now populates `yesCategoryTxid` and `noCategoryTxid`
+
+3. **Submarket Category Passing** (`components/MarketDetail.tsx`)
+   - TradeForm now receives `selectedSubmarket.yesCategoryTxid || yesTokenCategory`
+   - Ensures the correct submarket's categories are used when creating covenants
+
+4. **Covenant Token Category Storage** (Full stack update)
+   - Added `covenantTokenCategory` field to:
+     - `BookOrder` type (`src/orderbook/types.ts`)
+     - `OrderDoc` interface (`src/db/index.ts`)
+     - Order submission route (`src/orderbook/routes/orders.ts`)
+     - Distribution helper (`src/orderbook/helpers/distribution.ts`)
+   - TradeForm passes `covenantTokenCategory` when submitting orders
+
+5. **Coordinator Covenant Reconstruction** (`src/coordinator/routes/marketActions.ts`)
+   - Uses passed `tokenCategory` for covenant reconstruction (instead of parent market's category)
+   - Uses stored `covenantAddress` for UTXO lookup (instead of reconstructing)
+
+**Data Flow:**
+```
+User selects "Leicester" in TradeForm dropdown
+    │
+    └── TradeForm receives Leicester's yesCategoryTxid
+            │
+            └── BuyOrder covenant created with correct category
+                    │
+                    └── Order submitted with covenantTokenCategory
+                            │
+                            └── Coordinator uses stored category for fill
+                                    │
+                                    └── UTXO found → Tokens distributed ✓
+```
+
+**Files Changed:**
+- `types.ts` - Added yesCategoryTxid, noCategoryTxid to Market
+- `pages/MarketDetailPage.tsx` - Populate category fields in transform
+- `components/MarketDetail.tsx` - Use selected submarket's categories
+- `components/TradeForm.tsx` - Pass covenantTokenCategory on submit
+- `src/orderbook/types.ts` - Added covenantTokenCategory to BookOrder
+- `src/db/index.ts` - Store covenantTokenCategory in OrderDoc
+- `src/orderbook/routes/orders.ts` - Pass covenantTokenCategory to DB
+- `src/orderbook/helpers/distribution.ts` - Include tokenCategory in covenant data
+- `src/coordinator/routes/marketActions.ts` - Use passed tokenCategory for reconstruction
+
+---
 
 ### January 4, 2026: Multi-Outcome Market Detail View & Grouped Cards
 
@@ -932,4 +996,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: January 4, 2026*
+*Report generated: January 5, 2026*

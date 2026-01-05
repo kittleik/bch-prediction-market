@@ -34,8 +34,9 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
   const [ordersFilter, setOrdersFilter] = useState<'active' | 'history'>('active');
 
-  // Activity/trades state
-  const [liveTrades, setLiveTrades] = useState<MarketTrade[]>([]);
+  // Activity/trades state - extended with marketId for multi-outcome filtering
+  type ExtendedMarketTrade = MarketTrade & { marketId: string; recipient?: string };
+  const [liveTrades, setLiveTrades] = useState<ExtendedMarketTrade[]>([]);
   const [isLoadingTrades, setIsLoadingTrades] = useState(false);
 
   // Volume state
@@ -51,6 +52,26 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [orderToCancel, setOrderToCancel] = useState<FillableOrder | null>(null);
 
+  // Combine markets to get all possible outcomes in the group
+  // IMPORTANT: These must be defined before callbacks that use them
+  const allMarkets = useMemo(() => {
+    return [market, ...relatedMarkets].sort((a, b) => {
+      if (a.sortOrder !== undefined && b.sortOrder !== undefined) {
+        return a.sortOrder - b.sortOrder;
+      }
+      return b.probYes - a.probYes;
+    });
+  }, [market, relatedMarkets]);
+
+  // Get list of valid IDs for this group to filter out irrelevant global mock data
+  const groupMarketIds = useMemo(() => allMarkets.map(m => m.id), [allMarkets]);
+
+  // Check if this is a single market (no need for filter in that case)
+  const isSingleMarket = allMarkets.length === 1;
+
+  // For multi-outcome markets, we need all market IDs for aggregation
+  const isMultiOutcome = !isSingleMarket && market.isPartOfGroup;
+
   // History entry type for expanded order history
   // When an order is partially filled then cancelled, we show two separate entries
   type HistoryEntryType = 'fill' | 'cancel';
@@ -62,66 +83,6 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     eventDate: Date;      // When this specific event happened
     displayAmount: string; // Amount relevant to this entry (filled or remaining)
   }
-
-  // Transform historicalOrders into expanded history entries
-  // Orders that were partially filled then cancelled become TWO entries
-  const historyEntries = useMemo((): HistoryEntry[] => {
-    const entries: HistoryEntry[] = [];
-
-    for (const order of historicalOrders) {
-      const filledAmount = BigInt(order.filledAmount);
-      const totalAmount = BigInt(order.amount);
-      const wasCancelledWithFill = order.status === 'cancelled' && filledAmount > 0n;
-
-      if (wasCancelledWithFill) {
-        // Entry 1: The partial fill event
-        if (order.lastFilledAt) {
-          entries.push({
-            id: `${order.id}-fill`,
-            orderId: order.id,
-            order,
-            entryType: 'fill',
-            eventDate: new Date(order.lastFilledAt),
-            displayAmount: order.filledAmount,
-          });
-        }
-
-        // Entry 2: The cancellation event
-        const cancelDate = order.cancelledAt
-          ? new Date(order.cancelledAt)
-          : new Date(order.createdAt); // Fallback for old orders without timestamp
-        entries.push({
-          id: `${order.id}-cancel`,
-          orderId: order.id,
-          order,
-          entryType: 'cancel',
-          eventDate: cancelDate,
-          displayAmount: (totalAmount - filledAmount).toString(),
-        });
-      } else {
-        // Single entry for fully filled or simply cancelled orders
-        const eventDate = order.status === 'cancelled' && order.cancelledAt
-          ? new Date(order.cancelledAt)
-          : order.status === 'filled' && order.lastFilledAt
-            ? new Date(order.lastFilledAt)
-            : new Date(order.createdAt);
-
-        entries.push({
-          id: order.id,
-          orderId: order.id,
-          order,
-          entryType: order.status === 'cancelled' ? 'cancel' : 'fill',
-          eventDate,
-          displayAmount: order.status === 'cancelled' ? order.remainingAmount : order.filledAmount,
-        });
-      }
-    }
-
-    // Sort by event date, most recent first
-    entries.sort((a, b) => b.eventDate.getTime() - a.eventDate.getTime());
-
-    return entries;
-  }, [historicalOrders]);
 
   // Show confirmation dialog
   const showCancelConfirmation = useCallback((order: FillableOrder) => {
@@ -159,9 +120,9 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     }
   }, [cancelOrderFromApi, yesTokenCategory, noTokenCategory]);
 
-  // Fetch user's active orders for this market
+  // Fetch user's active orders for this market (aggregates across all submarkets for multi-outcome)
   const fetchMyOrders = useCallback(async () => {
-    console.log('[MarketTabs] fetchMyOrders called:', { liveMarketId, address, tokenAddress });
+    console.log('[MarketTabs] fetchMyOrders called:', { liveMarketId, address, tokenAddress, isMultiOutcome, groupMarketIds });
 
     if (!liveMarketId || !address) {
       console.log('[MarketTabs] Missing liveMarketId or address, skipping');
@@ -171,26 +132,47 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
 
     setIsLoadingOrders(true);
     try {
-      console.log('[MarketTabs] Fetching fillable orders for market:', liveMarketId);
-      const response = await getFillableOrders(liveMarketId);
-      console.log('[MarketTabs] Total fillable orders:', response.fillableOrders.length);
+      let allUserOrders: FillableOrder[] = [];
 
-      // Filter to only user's orders
-      const userOrders = response.fillableOrders.filter(
-        o => o.maker === address || o.maker === tokenAddress
-      );
-      console.log('[MarketTabs] User active orders:', userOrders.length);
+      if (isMultiOutcome && groupMarketIds.length > 1) {
+        // Multi-outcome: fetch orders for all submarkets
+        console.log('[MarketTabs] Fetching fillable orders for markets:', groupMarketIds);
+        const ordersPromises = groupMarketIds.map(id =>
+          getFillableOrders(id).catch(() => ({ fillableOrders: [] as FillableOrder[] }))
+        );
+        const allResponses = await Promise.all(ordersPromises);
 
-      setMyOrders(userOrders);
+        // Flatten and filter to user's orders
+        for (const response of allResponses) {
+          const userOrders = response.fillableOrders.filter(
+            o => o.maker === address || o.maker === tokenAddress
+          );
+          allUserOrders.push(...userOrders);
+        }
+
+        console.log('[MarketTabs] User active orders (aggregated):', allUserOrders.length);
+      } else {
+        // Single market: use original logic
+        console.log('[MarketTabs] Fetching fillable orders for market:', liveMarketId);
+        const response = await getFillableOrders(liveMarketId);
+        console.log('[MarketTabs] Total fillable orders:', response.fillableOrders.length);
+
+        allUserOrders = response.fillableOrders.filter(
+          o => o.maker === address || o.maker === tokenAddress
+        );
+        console.log('[MarketTabs] User active orders:', allUserOrders.length);
+      }
+
+      setMyOrders(allUserOrders);
     } catch (err) {
       console.error('[MarketTabs] Failed to fetch orders:', err);
       setMyOrders([]);
     } finally {
       setIsLoadingOrders(false);
     }
-  }, [liveMarketId, address, tokenAddress]);
+  }, [liveMarketId, address, tokenAddress, isMultiOutcome, groupMarketIds]);
 
-  // Fetch user's historical orders for this market
+  // Fetch user's historical orders for this market (aggregates across all submarkets for multi-outcome)
   const fetchHistoricalOrders = useCallback(async () => {
     if (!liveMarketId || !address) {
       setHistoricalOrders([]);
@@ -199,19 +181,39 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
 
     setIsLoadingOrders(true);
     try {
-      console.log('[MarketTabs] Fetching historical orders for market:', liveMarketId);
-      const orders = await getOrderHistory(address, { marketId: liveMarketId });
-      console.log('[MarketTabs] Historical orders:', orders.length);
-      setHistoricalOrders(orders);
+      let allHistoricalOrders: HistoricalOrder[] = [];
+
+      if (isMultiOutcome && groupMarketIds.length > 1) {
+        // Multi-outcome: fetch history for all submarkets
+        console.log('[MarketTabs] Fetching historical orders for markets:', groupMarketIds);
+        const historyPromises = groupMarketIds.map(id =>
+          getOrderHistory(address, { marketId: id }).catch(() => [] as HistoricalOrder[])
+        );
+        const allHistories = await Promise.all(historyPromises);
+
+        // Flatten and sort by createdAt
+        allHistoricalOrders = allHistories
+          .flat()
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+        console.log('[MarketTabs] Historical orders (aggregated):', allHistoricalOrders.length);
+      } else {
+        // Single market: use original logic
+        console.log('[MarketTabs] Fetching historical orders for market:', liveMarketId);
+        allHistoricalOrders = await getOrderHistory(address, { marketId: liveMarketId });
+        console.log('[MarketTabs] Historical orders:', allHistoricalOrders.length);
+      }
+
+      setHistoricalOrders(allHistoricalOrders);
     } catch (err) {
       console.error('[MarketTabs] Failed to fetch historical orders:', err);
       setHistoricalOrders([]);
     } finally {
       setIsLoadingOrders(false);
     }
-  }, [liveMarketId, address]);
+  }, [liveMarketId, address, isMultiOutcome, groupMarketIds]);
 
-  // Fetch market trades for Activity tab
+  // Fetch market trades for Activity tab (aggregates across all submarkets for multi-outcome)
   const fetchTrades = useCallback(async () => {
     if (!liveMarketId) {
       setLiveTrades([]);
@@ -220,19 +222,41 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
 
     setIsLoadingTrades(true);
     try {
-      console.log('[MarketTabs] Fetching trades for market:', liveMarketId);
-      const trades = await getMarketTrades(liveMarketId, 50);
-      console.log('[MarketTabs] Trades fetched:', trades.length);
-      setLiveTrades(trades);
+      if (isMultiOutcome && groupMarketIds.length > 1) {
+        // Multi-outcome: fetch trades for all submarkets and tag with marketId
+        console.log('[MarketTabs] Fetching aggregated trades for markets:', groupMarketIds);
+        const tradePromises = groupMarketIds.map(async (id) => {
+          const trades = await getMarketTrades(id, 50).catch(() => [] as MarketTrade[]);
+          // Tag each trade with its market ID
+          return trades.map(t => ({ ...t, marketId: id }));
+        });
+        const allTradesArrays = await Promise.all(tradePromises);
+
+        // Flatten and sort by createdAt (most recent first)
+        const allTrades = allTradesArrays
+          .flat()
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .slice(0, 100); // Limit to 100 total
+
+        console.log('[MarketTabs] Aggregated trades fetched:', allTrades.length);
+        setLiveTrades(allTrades as ExtendedMarketTrade[]);
+      } else {
+        // Single market: tag with liveMarketId
+        console.log('[MarketTabs] Fetching trades for market:', liveMarketId);
+        const trades = await getMarketTrades(liveMarketId, 50);
+        const taggedTrades = trades.map(t => ({ ...t, marketId: liveMarketId }));
+        console.log('[MarketTabs] Trades fetched:', taggedTrades.length);
+        setLiveTrades(taggedTrades as ExtendedMarketTrade[]);
+      }
     } catch (err) {
       console.error('[MarketTabs] Failed to fetch trades:', err);
       setLiveTrades([]);
     } finally {
       setIsLoadingTrades(false);
     }
-  }, [liveMarketId]);
+  }, [liveMarketId, isMultiOutcome, groupMarketIds]);
 
-  // Fetch volume data for Volume tab
+  // Fetch volume data for Volume tab (aggregates across all submarkets for multi-outcome)
   const fetchVolumeData = useCallback(async () => {
     if (!liveMarketId) {
       setVolumeData(null);
@@ -241,19 +265,45 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
 
     setIsLoadingVolume(true);
     try {
-      console.log('[MarketTabs] Fetching volume for market:', liveMarketId);
-      const volume = await getMarketVolume(liveMarketId);
-      console.log('[MarketTabs] Volume fetched:', volume);
-      setVolumeData(volume);
+      if (isMultiOutcome && groupMarketIds.length > 1) {
+        // Multi-outcome: fetch volume for all submarkets and aggregate
+        console.log('[MarketTabs] Fetching aggregated volume for markets:', groupMarketIds);
+        const volumePromises = groupMarketIds.map(id =>
+          getMarketVolume(id).catch(() => ({
+            totalVolume: 0,
+            yesVolume: 0,
+            noVolume: 0,
+            tradeCount: 0,
+          } as MarketVolume))
+        );
+        const allVolumes = await Promise.all(volumePromises);
+
+        // Aggregate all volumes
+        const aggregatedVolume: MarketVolume = {
+          totalVolume: allVolumes.reduce((sum, v) => sum + v.totalVolume, 0),
+          yesVolume: allVolumes.reduce((sum, v) => sum + v.yesVolume, 0),
+          noVolume: allVolumes.reduce((sum, v) => sum + v.noVolume, 0),
+          tradeCount: allVolumes.reduce((sum, v) => sum + v.tradeCount, 0),
+        };
+
+        console.log('[MarketTabs] Aggregated volume:', aggregatedVolume);
+        setVolumeData(aggregatedVolume);
+      } else {
+        // Single market: use original logic
+        console.log('[MarketTabs] Fetching volume for market:', liveMarketId);
+        const volume = await getMarketVolume(liveMarketId);
+        console.log('[MarketTabs] Volume fetched:', volume);
+        setVolumeData(volume);
+      }
     } catch (err) {
       console.error('[MarketTabs] Failed to fetch volume:', err);
       setVolumeData(null);
     } finally {
       setIsLoadingVolume(false);
     }
-  }, [liveMarketId]);
+  }, [liveMarketId, isMultiOutcome, groupMarketIds]);
 
-  // Fetch holders data for Top Holders tab
+  // Fetch holders data for Top Holders tab (aggregates across all submarkets for multi-outcome)
   const fetchHoldersData = useCallback(async () => {
     if (!liveMarketId) {
       setHoldersData(null);
@@ -262,17 +312,65 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
 
     setIsLoadingHolders(true);
     try {
-      console.log('[MarketTabs] Fetching holders for market:', liveMarketId);
-      const holders = await getMarketHolders(liveMarketId, 10);
-      console.log('[MarketTabs] Holders fetched:', holders);
-      setHoldersData(holders);
+      if (isMultiOutcome && groupMarketIds.length > 1) {
+        // Multi-outcome: fetch holders for all submarkets and merge
+        console.log('[MarketTabs] Fetching aggregated holders for markets:', groupMarketIds);
+        const holdersPromises = groupMarketIds.map(id =>
+          getMarketHolders(id, 10).catch(() => ({
+            yesHolders: [],
+            noHolders: [],
+          } as MarketHolders))
+        );
+        const allHolders = await Promise.all(holdersPromises);
+
+        // Merge holders - combine by address, sort by shares
+        const yesHoldersMap = new Map<string, { address: string; shares: number }>();
+        const noHoldersMap = new Map<string, { address: string; shares: number }>();
+
+        for (const holders of allHolders) {
+          for (const h of holders.yesHolders) {
+            const existing = yesHoldersMap.get(h.address);
+            if (existing) {
+              existing.shares += h.shares;
+            } else {
+              yesHoldersMap.set(h.address, { ...h });
+            }
+          }
+          for (const h of holders.noHolders) {
+            const existing = noHoldersMap.get(h.address);
+            if (existing) {
+              existing.shares += h.shares;
+            } else {
+              noHoldersMap.set(h.address, { ...h });
+            }
+          }
+        }
+
+        const aggregatedHolders: MarketHolders = {
+          yesHolders: Array.from(yesHoldersMap.values())
+            .sort((a, b) => b.shares - a.shares)
+            .slice(0, 10),
+          noHolders: Array.from(noHoldersMap.values())
+            .sort((a, b) => b.shares - a.shares)
+            .slice(0, 10),
+        };
+
+        console.log('[MarketTabs] Aggregated holders:', aggregatedHolders);
+        setHoldersData(aggregatedHolders);
+      } else {
+        // Single market: use original logic
+        console.log('[MarketTabs] Fetching holders for market:', liveMarketId);
+        const holders = await getMarketHolders(liveMarketId, 10);
+        console.log('[MarketTabs] Holders fetched:', holders);
+        setHoldersData(holders);
+      }
     } catch (err) {
       console.error('[MarketTabs] Failed to fetch holders:', err);
       setHoldersData(null);
     } finally {
       setIsLoadingHolders(false);
     }
-  }, [liveMarketId]);
+  }, [liveMarketId, isMultiOutcome, groupMarketIds]);
 
   // Fetch orders when tab is active or market/filter changes
   useEffect(() => {
@@ -359,20 +457,6 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
   };
 
-  // Combine markets to get all possible outcomes in the group
-  const allMarkets = [market, ...relatedMarkets].sort((a, b) => {
-    if (a.sortOrder !== undefined && b.sortOrder !== undefined) {
-      return a.sortOrder - b.sortOrder;
-    }
-    return b.probYes - a.probYes;
-  });
-
-  // Get list of valid IDs for this group to filter out irrelevant global mock data
-  const groupMarketIds = allMarkets.map(m => m.id);
-  
-  // Check if this is a single market (no need for filter in that case)
-  const isSingleMarket = allMarkets.length === 1;
-
   // Filter Logic: 
   // 1. Must belong to the current market group (prevent "Unknown" labels from other markets)
   // 2. Must match the specific filter if selected
@@ -387,6 +471,78 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     if (!belongsToGroup) return false;
     return filterOutcomeId === 'all' || t.marketId === filterOutcomeId;
   });
+
+  // Filter live trades by outcome for multi-outcome markets
+  const filteredLiveTrades = useMemo(() => {
+    if (filterOutcomeId === 'all') return liveTrades;
+    return liveTrades.filter(t => t.marketId === filterOutcomeId);
+  }, [liveTrades, filterOutcomeId]);
+
+  // Filter my orders by outcome for multi-outcome markets
+  const filteredMyOrders = useMemo(() => {
+    if (filterOutcomeId === 'all') return myOrders;
+    return myOrders.filter(o => o.marketId === filterOutcomeId);
+  }, [myOrders, filterOutcomeId]);
+
+  // Filter historical orders by outcome for multi-outcome markets
+  const filteredHistoricalOrders = useMemo(() => {
+    if (filterOutcomeId === 'all') return historicalOrders;
+    return historicalOrders.filter(o => o.marketId === filterOutcomeId);
+  }, [historicalOrders, filterOutcomeId]);
+
+  // Filter history entries by outcome (derived from filteredHistoricalOrders)
+  const filteredHistoryEntries = useMemo((): HistoryEntry[] => {
+    const orders = filterOutcomeId === 'all' ? historicalOrders : historicalOrders.filter(o => o.marketId === filterOutcomeId);
+    const entries: HistoryEntry[] = [];
+
+    for (const order of orders) {
+      const filledAmount = BigInt(order.filledAmount);
+      const totalAmount = BigInt(order.amount);
+      const wasCancelledWithFill = order.status === 'cancelled' && filledAmount > 0n;
+
+      if (wasCancelledWithFill) {
+        if (order.lastFilledAt) {
+          entries.push({
+            id: `${order.id}-fill`,
+            orderId: order.id,
+            order,
+            entryType: 'fill',
+            eventDate: new Date(order.lastFilledAt),
+            displayAmount: order.filledAmount,
+          });
+        }
+        const cancelDate = order.cancelledAt
+          ? new Date(order.cancelledAt)
+          : new Date(order.createdAt);
+        entries.push({
+          id: `${order.id}-cancel`,
+          orderId: order.id,
+          order,
+          entryType: 'cancel',
+          eventDate: cancelDate,
+          displayAmount: (totalAmount - filledAmount).toString(),
+        });
+      } else {
+        const eventDate = order.status === 'cancelled' && order.cancelledAt
+          ? new Date(order.cancelledAt)
+          : order.status === 'filled' && order.lastFilledAt
+            ? new Date(order.lastFilledAt)
+            : new Date(order.createdAt);
+
+        entries.push({
+          id: order.id,
+          orderId: order.id,
+          order,
+          entryType: order.status === 'cancelled' ? 'cancel' : 'fill',
+          eventDate,
+          displayAmount: order.status === 'cancelled' ? order.remainingAmount : order.filledAmount,
+        });
+      }
+    }
+
+    entries.sort((a, b) => b.eventDate.getTime() - a.eventDate.getTime());
+    return entries;
+  }, [historicalOrders, filterOutcomeId]);
 
   // Helper to get outcome label from ID
   const getOutcomeLabel = (marketId: string) => {
@@ -818,12 +974,14 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         {/* ACTIVITY / RECENT TRADES */}
         {activeTab === 'activity' && (
           <div>
-            {!isSingleMarket && !liveMarketId && <FilterBar />}
+            {/* Show filter bar for multi-outcome markets (both live and mock) */}
+            {isMultiOutcome && <FilterBar />}
+            {!isSingleMarket && !isMultiOutcome && !liveMarketId && <FilterBar />}
             <div className="divide-y divide-slate-700/50">
-               {/* Grid columns: 7 for multi-market, 6 for single-market (no Bet column) */}
-               <div className={`grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 ${isSingleMarket || liveMarketId ? 'grid-cols-6' : 'grid-cols-7'}`}>
+               {/* Grid columns: 7 for multi-market (with Bet column), 6 for single-market */}
+               <div className={`grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 ${isSingleMarket ? 'grid-cols-6' : 'grid-cols-7'}`}>
                  <span className="col-span-1">User</span>
-                 {!isSingleMarket && !liveMarketId && <span className="col-span-1">Bet</span>}
+                 {!isSingleMarket && <span className="col-span-1">Bet</span>}
                  <span className="col-span-1">Side</span>
                  <span className="col-span-1 text-right">Shares</span>
                  <span className="col-span-1 text-right">Price</span>
@@ -832,7 +990,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                </div>
 
                {/* Loading state */}
-               {isLoadingTrades && liveTrades.length === 0 && (
+               {isLoadingTrades && filteredLiveTrades.length === 0 && (
                  <div className="p-8 text-center">
                    <Loader2 size={24} className="mx-auto text-slate-500 animate-spin mb-2" />
                    <p className="text-sm text-slate-500">Loading activity...</p>
@@ -840,7 +998,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                )}
 
                {/* Live trades from database */}
-               {liveMarketId && liveTrades.map((trade) => {
+               {liveMarketId && filteredLiveTrades.map((trade) => {
                  const tokenType = trade.side.toUpperCase();
                  const isYes = tokenType === 'YES';
                  // API returns human-readable values (price: 0.55, amount: 10)
@@ -849,7 +1007,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                  const totalValue = priceInDollars * tokenAmount;
 
                  return (
-                   <div key={trade.id} className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-6">
+                   <div key={`${trade.marketId}-${trade.id}`} className={`grid px-4 py-3 items-center hover:bg-slate-800/30 ${isSingleMarket ? 'grid-cols-6' : 'grid-cols-7'}`}>
                      {/* User (recipient who received tokens) */}
                      <div className="flex items-center gap-2 col-span-1">
                        <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-slate-500 to-slate-600"></div>
@@ -857,6 +1015,15 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                          {formatAddress(trade.recipient || trade.maker)}
                        </span>
                      </div>
+
+                     {/* Bet (Market/Outcome Label) - only for multi-outcome */}
+                     {!isSingleMarket && (
+                       <div className="col-span-1">
+                         <span className="text-sm text-slate-300 font-medium truncate" title={getOutcomeLabel(trade.marketId)}>
+                           {getOutcomeLabel(trade.marketId)}
+                         </span>
+                       </div>
+                     )}
 
                      {/* Side (Token Type) */}
                      <div className="col-span-1">
@@ -953,12 +1120,17 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                ))}
 
                {/* Empty state for live markets */}
-               {liveMarketId && !isLoadingTrades && liveTrades.length === 0 && (
+               {liveMarketId && !isLoadingTrades && filteredLiveTrades.length === 0 && (
                  <div className="p-8 text-center text-slate-500">
                    <Activity size={32} className="mx-auto text-slate-600 mb-3" />
-                   <p className="text-sm text-slate-400 mb-1">No trades yet</p>
+                   <p className="text-sm text-slate-400 mb-1">
+                     {filterOutcomeId !== 'all' ? 'No trades for this outcome' : 'No trades yet'}
+                   </p>
                    <p className="text-xs text-slate-500">
-                     Be the first to trade on this market!
+                     {filterOutcomeId !== 'all'
+                       ? 'Try selecting "All" to see all trades'
+                       : 'Be the first to trade on this market!'
+                     }
                    </p>
                  </div>
                )}
@@ -1010,10 +1182,14 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
               </button>
             </div>
 
+            {/* Outcome filter for multi-outcome markets */}
+            {isMultiOutcome && <FilterBar />}
+
             <div className="divide-y divide-slate-700/50">
-              {/* Header - different columns for active vs history */}
+              {/* Header - different columns for active vs history, extra column for multi-outcome */}
               {ordersFilter === 'active' ? (
-                <div className="grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 grid-cols-6">
+                <div className={`grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 ${isMultiOutcome ? 'grid-cols-7' : 'grid-cols-6'}`}>
+                  {isMultiOutcome && <span className="col-span-1">Bet</span>}
                   <span className="col-span-1">Type</span>
                   <span className="col-span-1">Side</span>
                   <span className="col-span-1 text-right">Amount</span>
@@ -1022,8 +1198,9 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                   <span className="col-span-1 text-right">Action</span>
                 </div>
               ) : (
-                <div className="grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 grid-cols-7">
+                <div className={`grid px-4 py-2 text-xs text-slate-500 uppercase font-semibold bg-slate-800/30 ${isMultiOutcome ? 'grid-cols-8' : 'grid-cols-7'}`}>
                   <span className="col-span-1">Status</span>
+                  {isMultiOutcome && <span className="col-span-1">Bet</span>}
                   <span className="col-span-1">Type</span>
                   <span className="col-span-1">Side</span>
                   <span className="col-span-1 text-right">Filled</span>
@@ -1060,7 +1237,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
               )}
 
               {/* Active Orders list */}
-              {!isLoadingOrders && ordersFilter === 'active' && myOrders.length > 0 && myOrders.map((order) => {
+              {!isLoadingOrders && ordersFilter === 'active' && filteredMyOrders.length > 0 && filteredMyOrders.map((order) => {
                 const isBuyOrder = order.covenantType === 'buy';
                 const lockedAmount = order.remainingAmount;
                 const musdLocked = isBuyOrder
@@ -1070,8 +1247,16 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                 return (
                   <div
                     key={order.orderId}
-                    className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-6"
+                    className={`grid px-4 py-3 items-center hover:bg-slate-800/30 ${isMultiOutcome ? 'grid-cols-7' : 'grid-cols-6'}`}
                   >
+                    {/* Bet (Outcome) - only for multi-outcome */}
+                    {isMultiOutcome && (
+                      <div className="col-span-1">
+                        <span className="text-sm text-slate-300 font-medium truncate" title={getOutcomeLabel(order.marketId)}>
+                          {getOutcomeLabel(order.marketId)}
+                        </span>
+                      </div>
+                    )}
                     <div className="col-span-1">
                       <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
                         isBuyOrder
@@ -1145,7 +1330,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
               })}
 
               {/* Historical Orders list - now uses expanded historyEntries */}
-              {!isLoadingOrders && ordersFilter === 'history' && historyEntries.length > 0 && historyEntries.map((entry) => {
+              {!isLoadingOrders && ordersFilter === 'history' && filteredHistoryEntries.length > 0 && filteredHistoryEntries.map((entry) => {
                 const { order, entryType, eventDate, displayAmount } = entry;
                 const isBuyOrder = order.side === 'buy';
 
@@ -1165,7 +1350,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                 return (
                   <div
                     key={entry.id}
-                    className="grid px-4 py-3 items-center hover:bg-slate-800/30 grid-cols-7"
+                    className={`grid px-4 py-3 items-center hover:bg-slate-800/30 ${isMultiOutcome ? 'grid-cols-8' : 'grid-cols-7'}`}
                   >
                     {/* Status */}
                     <div className="col-span-1">
@@ -1174,6 +1359,14 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                         {statusConfig.label}
                       </span>
                     </div>
+                    {/* Bet (Outcome) - only for multi-outcome */}
+                    {isMultiOutcome && (
+                      <div className="col-span-1">
+                        <span className="text-sm text-slate-300 font-medium truncate" title={getOutcomeLabel(order.marketId)}>
+                          {getOutcomeLabel(order.marketId)}
+                        </span>
+                      </div>
+                    )}
                     {/* Type */}
                     <div className="col-span-1">
                       <span className={`text-xs px-2 py-1 rounded font-bold shadow-sm ${
@@ -1226,26 +1419,35 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
               })}
 
               {/* Empty state for active orders */}
-              {!isLoadingOrders && ordersFilter === 'active' && myOrders.length === 0 && (
+              {!isLoadingOrders && ordersFilter === 'active' && filteredMyOrders.length === 0 && (
                 <div className="p-8 text-center">
                   <ClipboardList size={32} className="mx-auto text-slate-600 mb-3" />
-                  <p className="text-sm text-slate-400 mb-1">No active orders</p>
+                  <p className="text-sm text-slate-400 mb-1">
+                    {filterOutcomeId !== 'all' ? 'No active orders for this outcome' : 'No active orders'}
+                  </p>
                   <p className="text-xs text-slate-500">
-                    {liveMarketId
-                      ? 'Place a limit order to see it here'
-                      : 'This market is not yet active on the orderbook'
+                    {filterOutcomeId !== 'all'
+                      ? 'Try selecting "All" to see all orders'
+                      : liveMarketId
+                        ? 'Place a limit order to see it here'
+                        : 'This market is not yet active on the orderbook'
                     }
                   </p>
                 </div>
               )}
 
               {/* Empty state for historical orders */}
-              {!isLoadingOrders && ordersFilter === 'history' && historyEntries.length === 0 && (
+              {!isLoadingOrders && ordersFilter === 'history' && filteredHistoryEntries.length === 0 && (
                 <div className="p-8 text-center">
                   <History size={32} className="mx-auto text-slate-600 mb-3" />
-                  <p className="text-sm text-slate-400 mb-1">No order history</p>
+                  <p className="text-sm text-slate-400 mb-1">
+                    {filterOutcomeId !== 'all' ? 'No order history for this outcome' : 'No order history'}
+                  </p>
                   <p className="text-xs text-slate-500">
-                    Filled and cancelled orders will appear here
+                    {filterOutcomeId !== 'all'
+                      ? 'Try selecting "All" to see all history'
+                      : 'Filled and cancelled orders will appear here'
+                    }
                   </p>
                 </div>
               )}

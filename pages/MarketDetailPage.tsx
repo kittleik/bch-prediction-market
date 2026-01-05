@@ -44,6 +44,8 @@ function storedMarketToMarket(stored: StoredMarket): Market {
     resolutionDate: stored.resolutionDate,
     resolutionCriteria: stored.resolutionCriteria,
     tokenCategory: stored.yesCategoryTxid, // Use txid format (big-endian) to match wallet balance
+    yesCategoryTxid: stored.yesCategoryTxid,
+    noCategoryTxid: stored.noCategoryTxid,
     contractAddress: stored.contractAddress,
     // Linked market group fields
     isPartOfGroup: stored.isPartOfGroup,

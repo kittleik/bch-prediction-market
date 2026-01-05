@@ -182,6 +182,7 @@ export async function loadLockedOrdersIntoOrderBook(): Promise<void> {
             lockVout: order.lock_vout ?? undefined,
             covenantAddress: order.covenant_address || undefined,
             covenantPrice: order.price, // Store price for covenant operations
+            makerPkh: order.maker_pkh || undefined, // For covenant reconstruction
           } as Order;
 
           // Submit to order book manager (marketId is passed as first argument)

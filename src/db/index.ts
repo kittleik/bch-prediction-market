@@ -105,6 +105,7 @@ export interface Order {
   lock_vout: number | null;      // Output index of the covenant UTXO
   covenant_address: string | null; // Covenant contract address
   covenant_type: 'buy' | 'sell' | null; // Type of covenant contract
+  maker_pkh: string | null;      // Maker's public key hash (for covenant reconstruction)
 }
 
 // Internal MongoDB document types
@@ -193,6 +194,8 @@ interface OrderDoc {
   lockVout: number | null;
   covenantAddress: string | null;
   covenantType: 'buy' | 'sell' | null;
+  makerPkh: string | null;        // Maker's PKH for covenant reconstruction
+  covenantTokenCategory: string | null;  // Token category (LE hex) used in covenant
 }
 
 interface RedemptionDoc {
@@ -315,6 +318,7 @@ function docToOrder(doc: OrderDoc): Order {
     lock_vout: doc.lockVout ?? null,
     covenant_address: doc.covenantAddress ?? null,
     covenant_type: doc.covenantType ?? null,
+    maker_pkh: doc.makerPkh ?? null,
   };
 }
 
@@ -835,6 +839,8 @@ export async function createOrder(order: {
   lockVout?: number;
   covenantAddress?: string;
   covenantType?: 'buy' | 'sell';
+  makerPkh?: string;  // Maker's PKH for covenant reconstruction
+  covenantTokenCategory?: string;  // Token category (LE hex) used in covenant
 }): Promise<Order> {
   await ensureDb();
   
@@ -864,8 +870,10 @@ export async function createOrder(order: {
     lockVout: order.lockVout ?? null,
     covenantAddress: order.covenantAddress ?? null,
     covenantType: order.covenantType ?? null,
+    makerPkh: order.makerPkh ?? null,
+    covenantTokenCategory: order.covenantTokenCategory ?? null,
   };
-  
+
   await ordersCollection.insertOne(doc);
   const covenantInfo = hasCovenant ? ` [covenant: ${order.lockTxid}:${order.lockVout}]` : ' [pending lock]';
   console.log(`[DB] Created order: ${order.id} (${order.tokenType.toUpperCase()} ${order.side.toUpperCase()})${covenantInfo}`);

@@ -801,10 +801,12 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       console.log(`[Coordinator] Filling YES BuyOrder covenant...`);
 
       // Reconstruct the BuyOrder contract
-      // NOTE: storedMarket.yesCategory is already in little-endian (contract format)
-      // Do NOT reverse it - it was stored as categoryHex which is LE bytes
+      // Use the passed tokenCategory if available (most accurate), otherwise fallback to market's category
+      // The passed tokenCategory is in LE hex format (same as storedMarket.yesCategory)
       const makerPkhBytes = hexToBin(yesCovenant.makerPkh);
-      const tokenCategoryBytes = hexToBin(storedMarket.yesCategory!);
+      const actualTokenCategory = yesCovenant.tokenCategory || storedMarket.yesCategory!;
+      console.log(`[Coordinator]   Using tokenCategory: ${actualTokenCategory} (passed: ${!!yesCovenant.tokenCategory})`);
+      const tokenCategoryBytes = hexToBin(actualTokenCategory);
       const pricePerToken = BigInt(yesCovenant.price);
       const makerTokenPkhBytes = makerPkhBytes; // Same as maker (tokens go to same address)
       const musdCategoryBytes = getMusdCategoryBytes();
@@ -841,15 +843,29 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       console.log(`[Coordinator]   Buyer token address (from PKH): ${yesBuyerTokenAddr}`);
 
       // Get the covenant UTXO
-      // First try exact txid:vout match, then fall back to finding any MUSD UTXO at the address
-      // (needed for partial fills where the covenant recreates at a new txid:vout)
-      const covenantUtxos = await provider.getUtxos(buyOrderContract.address);
+      // First try exact txid:vout match at the PASSED covenant address (most reliable)
+      // The passed address is the actual address where the covenant was created
+      const storedCovenantAddress = yesCovenant.address || buyOrderContract.address;
+      console.log(`[Coordinator]   Looking for UTXO at stored covenant address: ${storedCovenantAddress}`);
+      console.log(`[Coordinator]   Reconstructed contract address: ${buyOrderContract.address}`);
+
+      let covenantUtxos = await provider.getUtxos(storedCovenantAddress);
       let covenantUtxo = covenantUtxos.find(u =>
         u.txid === yesCovenant.lockTxid &&
         u.vout === yesCovenant.lockVout
       );
 
-      // If not found by exact match, look for any MUSD UTXO with sufficient amount
+      // If not found at stored address, try reconstructed address (fallback)
+      if (!covenantUtxo && storedCovenantAddress !== buyOrderContract.address) {
+        console.log(`[Coordinator]   UTXO not found at stored address, trying reconstructed address...`);
+        covenantUtxos = await provider.getUtxos(buyOrderContract.address);
+        covenantUtxo = covenantUtxos.find(u =>
+          u.txid === yesCovenant.lockTxid &&
+          u.vout === yesCovenant.lockVout
+        );
+      }
+
+      // If still not found by exact match, look for any MUSD UTXO with sufficient amount
       if (!covenantUtxo) {
         const requiredMusd = BigInt(yesMusdAmount || '0');
         covenantUtxo = covenantUtxos.find(u =>
@@ -862,7 +878,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       }
 
       if (!covenantUtxo) {
-        console.log(`[Coordinator] ⚠️ YES covenant UTXO not found at ${buyOrderContract.address}, falling back to direct send`);
+        console.log(`[Coordinator] ⚠️ YES covenant UTXO not found at ${storedCovenantAddress}, falling back to direct send`);
         // Fall back to direct send
         const bchUtxos = await provider.getUtxos(coordinator.address);
         const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
@@ -1118,10 +1134,12 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       console.log(`[Coordinator] Filling NO BuyOrder covenant...`);
 
       // Reconstruct the BuyOrder contract
-      // NOTE: storedMarket.noCategory is already in little-endian (contract format)
-      // Do NOT reverse it - it was stored as categoryHex which is LE bytes
+      // Use the passed tokenCategory if available (most accurate), otherwise fallback to market's category
+      // The passed tokenCategory is in LE hex format (same as storedMarket.noCategory)
       const noMakerPkhBytes = hexToBin(noCovenant.makerPkh);
-      const noTokenCategoryBytes = hexToBin(storedMarket.noCategory!);
+      const noActualTokenCategory = noCovenant.tokenCategory || storedMarket.noCategory!;
+      console.log(`[Coordinator]   Using tokenCategory: ${noActualTokenCategory} (passed: ${!!noCovenant.tokenCategory})`);
+      const noTokenCategoryBytes = hexToBin(noActualTokenCategory);
       const noPricePerToken = BigInt(noCovenant.price);
       const noMakerTokenPkhBytes = noMakerPkhBytes;
       const noMusdCategoryBytes = getMusdCategoryBytes();
@@ -1156,15 +1174,29 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       console.log(`[Coordinator]   Buyer token address (from PKH): ${noBuyerTokenAddr}`);
 
       // Get the covenant UTXO
-      // First try exact txid:vout match, then fall back to finding any MUSD UTXO at the address
-      // (needed for partial fills where the covenant recreates at a new txid:vout)
-      const covenantUtxos = await provider.getUtxos(buyOrderContract.address);
+      // First try exact txid:vout match at the PASSED covenant address (most reliable)
+      // The passed address is the actual address where the covenant was created
+      const noStoredCovenantAddress = noCovenant.address || buyOrderContract.address;
+      console.log(`[Coordinator]   Looking for UTXO at stored covenant address: ${noStoredCovenantAddress}`);
+      console.log(`[Coordinator]   Reconstructed contract address: ${buyOrderContract.address}`);
+
+      let covenantUtxos = await provider.getUtxos(noStoredCovenantAddress);
       let covenantUtxo = covenantUtxos.find(u =>
         u.txid === noCovenant.lockTxid &&
         u.vout === noCovenant.lockVout
       );
 
-      // If not found by exact match, look for any MUSD UTXO with sufficient amount
+      // If not found at stored address, try reconstructed address (fallback)
+      if (!covenantUtxo && noStoredCovenantAddress !== buyOrderContract.address) {
+        console.log(`[Coordinator]   UTXO not found at stored address, trying reconstructed address...`);
+        covenantUtxos = await provider.getUtxos(buyOrderContract.address);
+        covenantUtxo = covenantUtxos.find(u =>
+          u.txid === noCovenant.lockTxid &&
+          u.vout === noCovenant.lockVout
+        );
+      }
+
+      // If still not found by exact match, look for any MUSD UTXO with sufficient amount
       if (!covenantUtxo) {
         const requiredMusd = BigInt(noMusdAmount || '0');
         covenantUtxo = covenantUtxos.find(u =>
@@ -1177,7 +1209,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       }
 
       if (!covenantUtxo) {
-        console.log(`[Coordinator] ⚠️ NO covenant UTXO not found at ${buyOrderContract.address}, falling back to direct send`);
+        console.log(`[Coordinator] ⚠️ NO covenant UTXO not found at ${noStoredCovenantAddress}, falling back to direct send`);
         // Fall back to direct send
         const bchUtxos2 = await provider.getUtxos(coordinator.address);
         const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);

@@ -6,15 +6,16 @@
  */
 
 // Color palette for outcomes
+// Note: Avoid green (#10B981) and red (#EF4444) as they conflict with YES/NO colors
 const OUTCOME_COLORS = [
   '#3B82F6', // Blue (primary outcome)
-  '#F59E0B', // Orange (secondary outcome)
-  '#10B981', // Emerald
-  '#EF4444', // Red
+  '#F59E0B', // Amber/Orange (secondary outcome - "Sinner" style)
+  '#EAB308', // Yellow (third outcome)
   '#8B5CF6', // Purple
   '#EC4899', // Pink
   '#06B6D4', // Cyan
   '#F97316', // Deep Orange
+  '#14B8A6', // Teal
 ];
 
 // Special color for Draw outcomes

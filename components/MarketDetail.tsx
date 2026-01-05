@@ -323,7 +323,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             </div>
           )}
           
-          {/* Tabs Section */}
+          {/* Tabs Section - shows aggregated data across all submarkets */}
           <MarketTabs
             market={market}
             relatedMarkets={relatedMarkets}
@@ -361,8 +361,8 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
                   selectedSide={selectedSide}
                   onSideChange={setSelectedSide}
                   marketId={selectedSubmarket.id}
-                  yesTokenCategory={yesTokenCategory}
-                  noTokenCategory={noTokenCategory}
+                  yesTokenCategory={selectedSubmarket.yesCategoryTxid || yesTokenCategory}
+                  noTokenCategory={selectedSubmarket.noCategoryTxid || noTokenCategory}
                 />
               </div>
               <div className="h-[450px]">

@@ -211,6 +211,7 @@ orderRoutes.post('/', async (c) => {
       covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
       makerPkh: body.makerPkh,
       covenantPrice: body.covenantPrice,
+      covenantTokenCategory: body.covenantTokenCategory,
     };
 
     const result = orderBookManager.submitOrder(body.marketId, bookOrder);
@@ -232,6 +233,8 @@ orderRoutes.post('/', async (c) => {
       lockVout: body.lockVout,
       covenantAddress: body.covenantAddress,
       covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
+      makerPkh: body.makerPkh,  // For covenant reconstruction
+      covenantTokenCategory: body.covenantTokenCategory,  // Token category used in covenant
     });
 
     // Store pending matches
@@ -431,6 +434,7 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     lockVout: body.lockVout,
     covenantAddress: body.covenantAddress,
     covenantType: body.side === OrderSide.Buy ? 'buy' : 'sell',
+    makerPkh: body.makerPkh,  // For covenant reconstruction
   });
 
   console.log(`[OrderBook] Added ${body.tokenType} order for pending market. YES: ${pending.yesOrders.length}, NO: ${pending.noOrders.length}`);
