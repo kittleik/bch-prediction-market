@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { StoredMarket } from '../src/services/coordinatorApi';
-import { TrendingUp, Clock, ExternalLink, Gavel, Trophy, Loader2, Layers, Tag } from 'lucide-react';
+import { TrendingUp, Clock, ExternalLink, Gavel, Trophy, Loader2, Tag } from 'lucide-react';
 import type { MarketPrice, MarketVolume } from '../src/services/orderBookApi';
 
 interface PlaygroundGroupedMarketCardProps {
@@ -97,16 +97,11 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
       className="group bg-market-card border border-slate-700 rounded-xl overflow-hidden cursor-pointer hover:border-slate-500 transition-all hover:shadow-lg hover:shadow-slate-900/50 flex flex-col"
     >
       <div className="p-4 pb-2">
-        {/* Header with Group Icon */}
-        <div className="flex items-start gap-2 mb-2">
-          <div className="p-1.5 bg-blue-500/20 rounded-lg mt-0.5">
-            <Layers className="text-blue-400" size={14} />
-          </div>
-          <div className="flex-1">
-            <h3 className="text-base font-semibold text-slate-100 group-hover:text-bch-green transition-colors line-clamp-2">
-              {groupName}
-            </h3>
-          </div>
+        {/* Header */}
+        <div className="mb-2">
+          <h3 className="text-base font-semibold text-slate-100 group-hover:text-bch-green transition-colors line-clamp-2">
+            {groupName}
+          </h3>
         </div>
 
         {/* Status Badge + Info Row */}
