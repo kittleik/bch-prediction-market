@@ -731,7 +731,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
                      />
                      {market.outcomeLabel || market.question}
                      <span className="text-slate-400 text-sm font-normal">
-                       ({Math.round(market.probYes * 100)}%)
+                       ({market.probYes !== null ? `${Math.round(market.probYes * 100)}%` : '-'})
                      </span>
                    </span>
                    <ChevronDown size={16} className={`text-slate-400 transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
@@ -769,7 +769,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
                              {m.outcomeLabel || m.groupTitle || m.question}
                            </span>
                            <div className="flex items-center gap-3">
-                             <span className="font-mono text-slate-400">{Math.round(m.probYes * 100)}%</span>
+                             <span className="font-mono text-slate-400">{m.probYes !== null ? `${Math.round(m.probYes * 100)}%` : '-'}</span>
                              {m.id === market.id && <Check size={14} />}
                            </div>
                          </button>
@@ -820,12 +820,12 @@ const TradeForm: React.FC<TradeFormProps> = ({
                     <span className={`text-sm font-bold mb-0.5 ${isActive ? 'text-white' : 'text-slate-300'}`}>
                       {m.outcomeLabel || m.question}
                     </span>
-                    <span 
+                    <span
                       className={`text-xs font-mono`}
                       style={{ color: isActive ? activeColor : undefined }}
                     >
                        <span className={isActive ? '' : 'text-slate-500'}>
-                          {Math.round(m.probYes * 100)}%
+                          {m.probYes !== null ? `${Math.round(m.probYes * 100)}%` : '-'}
                        </span>
                     </span>
                     
