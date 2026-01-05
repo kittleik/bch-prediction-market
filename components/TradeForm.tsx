@@ -88,6 +88,18 @@ const TradeForm: React.FC<TradeFormProps> = ({
 
   // Fetch order book prices and last traded prices
   const effectiveMarketId = marketId || market.id;
+
+  // Log when market changes (for debugging multi-outcome markets)
+  useEffect(() => {
+    console.log('[TradeForm] Active market changed:', {
+      marketId: effectiveMarketId,
+      outcomeLabel: market.outcomeLabel,
+      question: market.question,
+      groupId: market.groupId,
+      groupName: market.groupName,
+    });
+  }, [effectiveMarketId, market.outcomeLabel, market.question, market.groupId, market.groupName]);
+
   useEffect(() => {
     const fetchPrices = async () => {
       try {
@@ -487,11 +499,24 @@ const TradeForm: React.FC<TradeFormProps> = ({
         });
       }
       
+      console.log('[TradeForm] ========== SUBMITTING ORDER ==========');
+      console.log('[TradeForm] Market:', {
+        id: effectiveMarketId,
+        outcomeLabel: market.outcomeLabel,
+        groupName: market.groupName,
+      });
+      console.log('[TradeForm] Order:', {
+        side: mode,
+        tokenType: outcome,
+        amount: signedOrder.amount,
+        price: signedOrder.price,
+      });
       console.log('[TradeForm] Signed order:', signedOrder);
       console.log('[TradeForm] activeLockResult:', activeLockResult);
       console.log('[TradeForm] requiresCovenant:', requiresCovenant);
       console.log('[TradeForm] Has covenant fields:', !!(orderPayload.lockTxid && orderPayload.lockVout !== undefined));
       console.log('[TradeForm] Submitting order payload:', JSON.stringify(orderPayload, null, 2));
+      console.log('[TradeForm] ======================================');
 
       // Submit to order book API
       const result = await submitToOrderBook(orderPayload);
@@ -754,6 +779,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
                          <button
                            key={m.id}
                            onClick={() => {
+                             console.log('[TradeForm] Switching submarket (dropdown):', {
+                               from: { id: market.id, outcomeLabel: market.outcomeLabel },
+                               to: { id: m.id, outcomeLabel: m.outcomeLabel },
+                             });
                              onNavigate?.(m.id);
                              setIsDropdownOpen(false);
                            }}
@@ -810,9 +839,15 @@ const TradeForm: React.FC<TradeFormProps> = ({
                 return (
                   <button
                     key={m.id}
-                    onClick={() => onNavigate?.(m.id)}
+                    onClick={() => {
+                      console.log('[TradeForm] Switching submarket:', {
+                        from: { id: market.id, outcomeLabel: market.outcomeLabel },
+                        to: { id: m.id, outcomeLabel: m.outcomeLabel },
+                      });
+                      onNavigate?.(m.id);
+                    }}
                     className={`
-                      relative flex flex-col items-center justify-center py-4 px-2 transition-all 
+                      relative flex flex-col items-center justify-center py-4 px-2 transition-all
                       ${borderClass}
                       ${isActive ? 'bg-slate-700/30' : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'}
                     `}
