@@ -107,17 +107,18 @@ const TradeForm: React.FC<TradeFormProps> = ({
   }, [effectiveMarketId, market.outcomeLabel, market.question, market.groupId, market.groupName]);
 
   useEffect(() => {
+    // Reset prices immediately when market changes to avoid stale data
+    setLastYesPrice(null);
+    setLastNoPrice(null);
+
     const fetchPrices = async () => {
       try {
         // Fetch last traded prices from database
         try {
           const marketPrice = await getMarketPrice(effectiveMarketId);
-          if (marketPrice.yesPrice !== null) {
-            setLastYesPrice(marketPrice.yesPrice);
-          }
-          if (marketPrice.noPrice !== null) {
-            setLastNoPrice(marketPrice.noPrice);
-          }
+          // Always set prices (including null for markets with no trades)
+          setLastYesPrice(marketPrice.yesPrice);
+          setLastNoPrice(marketPrice.noPrice);
         } catch (err) {
           // Market price endpoint may not be available for all markets
         }

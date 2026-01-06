@@ -6,6 +6,7 @@ import { Users, Activity, BarChart3, ClipboardList, ExternalLink, Loader2, Histo
 import { useWallet } from '../src/wallet';
 import { useCovenantLocking } from '../src/wallet/useCovenantLocking';
 import { getFillableOrders, FillableOrder, getOrderHistory, HistoricalOrder, getMarketTrades, MarketTrade, getMarketVolume, MarketVolume, getMarketHolders, MarketHolders } from '../src/services/orderBookApi';
+import { getOutcomeColor } from '../src/utils/outcomeColors';
 
 interface MarketTabsProps {
   market: Market;
@@ -43,9 +44,28 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   const [volumeData, setVolumeData] = useState<MarketVolume | null>(null);
   const [isLoadingVolume, setIsLoadingVolume] = useState(false);
 
+  // Per-market volume data for multi-outcome markets
+  interface PerMarketVolume {
+    marketId: string;
+    totalVolume: number;
+    yesVolume: number;
+    noVolume: number;
+    tradeCount: number;
+  }
+  const [perMarketVolumes, setPerMarketVolumes] = useState<PerMarketVolume[]>([]);
+
   // Holders state
   const [holdersData, setHoldersData] = useState<MarketHolders | null>(null);
   const [isLoadingHolders, setIsLoadingHolders] = useState(false);
+
+  // Live holders with market ID for multi-outcome filtering
+  interface LiveHolderEntry {
+    address: string;
+    shares: number;
+    side: 'yes' | 'no';
+    marketId: string;
+  }
+  const [liveHoldersWithMarket, setLiveHoldersWithMarket] = useState<LiveHolderEntry[]>([]);
 
   // Order cancellation state
   const { cancelOrderFromApi, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
@@ -256,18 +276,20 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     }
   }, [liveMarketId, isMultiOutcome, groupMarketIds]);
 
-  // Fetch volume data for Volume tab (aggregates across all submarkets for multi-outcome)
+  // Fetch volume data for Volume tab
+  // For multi-outcome markets, keeps per-market breakdown in addition to aggregate
   const fetchVolumeData = useCallback(async () => {
     if (!liveMarketId) {
       setVolumeData(null);
+      setPerMarketVolumes([]);
       return;
     }
 
     setIsLoadingVolume(true);
     try {
       if (isMultiOutcome && groupMarketIds.length > 1) {
-        // Multi-outcome: fetch volume for all submarkets and aggregate
-        console.log('[MarketTabs] Fetching aggregated volume for markets:', groupMarketIds);
+        // Multi-outcome: fetch volume for all submarkets
+        console.log('[MarketTabs] Fetching volume for markets (with per-market breakdown):', groupMarketIds);
         const volumePromises = groupMarketIds.map(id =>
           getMarketVolume(id).catch(() => ({
             totalVolume: 0,
@@ -278,7 +300,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         );
         const allVolumes = await Promise.all(volumePromises);
 
-        // Aggregate all volumes
+        // Aggregate all volumes for total display
         const aggregatedVolume: MarketVolume = {
           totalVolume: allVolumes.reduce((sum, v) => sum + v.totalVolume, 0),
           yesVolume: allVolumes.reduce((sum, v) => sum + v.yesVolume, 0),
@@ -286,35 +308,47 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
           tradeCount: allVolumes.reduce((sum, v) => sum + v.tradeCount, 0),
         };
 
+        // Keep per-market breakdown for "Volume by Outcome" section
+        const perMarketData: PerMarketVolume[] = allVolumes.map((v, i) => ({
+          marketId: groupMarketIds[i],
+          ...v
+        }));
+
         console.log('[MarketTabs] Aggregated volume:', aggregatedVolume);
+        console.log('[MarketTabs] Per-market volumes:', perMarketData);
         setVolumeData(aggregatedVolume);
+        setPerMarketVolumes(perMarketData);
       } else {
         // Single market: use original logic
         console.log('[MarketTabs] Fetching volume for market:', liveMarketId);
         const volume = await getMarketVolume(liveMarketId);
         console.log('[MarketTabs] Volume fetched:', volume);
         setVolumeData(volume);
+        setPerMarketVolumes([]);
       }
     } catch (err) {
       console.error('[MarketTabs] Failed to fetch volume:', err);
       setVolumeData(null);
+      setPerMarketVolumes([]);
     } finally {
       setIsLoadingVolume(false);
     }
   }, [liveMarketId, isMultiOutcome, groupMarketIds]);
 
-  // Fetch holders data for Top Holders tab (aggregates across all submarkets for multi-outcome)
+  // Fetch holders data for Top Holders tab
+  // For multi-outcome markets, keeps per-market breakdown (doesn't aggregate)
   const fetchHoldersData = useCallback(async () => {
     if (!liveMarketId) {
       setHoldersData(null);
+      setLiveHoldersWithMarket([]);
       return;
     }
 
     setIsLoadingHolders(true);
     try {
       if (isMultiOutcome && groupMarketIds.length > 1) {
-        // Multi-outcome: fetch holders for all submarkets and merge
-        console.log('[MarketTabs] Fetching aggregated holders for markets:', groupMarketIds);
+        // Multi-outcome: fetch holders for all submarkets and keep per-market breakdown
+        console.log('[MarketTabs] Fetching holders for markets (with per-market breakdown):', groupMarketIds);
         const holdersPromises = groupMarketIds.map(id =>
           getMarketHolders(id, 10).catch(() => ({
             yesHolders: [],
@@ -323,50 +357,34 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         );
         const allHolders = await Promise.all(holdersPromises);
 
-        // Merge holders - combine by address, sort by shares
-        const yesHoldersMap = new Map<string, { address: string; shares: number }>();
-        const noHoldersMap = new Map<string, { address: string; shares: number }>();
-
-        for (const holders of allHolders) {
-          for (const h of holders.yesHolders) {
-            const existing = yesHoldersMap.get(h.address);
-            if (existing) {
-              existing.shares += h.shares;
-            } else {
-              yesHoldersMap.set(h.address, { ...h });
-            }
+        // Build per-market holder entries (not aggregated)
+        const entries: LiveHolderEntry[] = [];
+        for (let i = 0; i < allHolders.length; i++) {
+          const marketId = groupMarketIds[i];
+          for (const h of allHolders[i].yesHolders) {
+            entries.push({ address: h.address, shares: h.shares, side: 'yes', marketId });
           }
-          for (const h of holders.noHolders) {
-            const existing = noHoldersMap.get(h.address);
-            if (existing) {
-              existing.shares += h.shares;
-            } else {
-              noHoldersMap.set(h.address, { ...h });
-            }
+          for (const h of allHolders[i].noHolders) {
+            entries.push({ address: h.address, shares: h.shares, side: 'no', marketId });
           }
         }
 
-        const aggregatedHolders: MarketHolders = {
-          yesHolders: Array.from(yesHoldersMap.values())
-            .sort((a, b) => b.shares - a.shares)
-            .slice(0, 10),
-          noHolders: Array.from(noHoldersMap.values())
-            .sort((a, b) => b.shares - a.shares)
-            .slice(0, 10),
-        };
-
-        console.log('[MarketTabs] Aggregated holders:', aggregatedHolders);
-        setHoldersData(aggregatedHolders);
+        console.log('[MarketTabs] Holders with market breakdown:', entries.length, 'entries');
+        setLiveHoldersWithMarket(entries);
+        // Clear holdersData since we're using liveHoldersWithMarket for multi-outcome
+        setHoldersData(null);
       } else {
         // Single market: use original logic
         console.log('[MarketTabs] Fetching holders for market:', liveMarketId);
         const holders = await getMarketHolders(liveMarketId, 10);
         console.log('[MarketTabs] Holders fetched:', holders);
         setHoldersData(holders);
+        setLiveHoldersWithMarket([]);
       }
     } catch (err) {
       console.error('[MarketTabs] Failed to fetch holders:', err);
       setHoldersData(null);
+      setLiveHoldersWithMarket([]);
     } finally {
       setIsLoadingHolders(false);
     }
@@ -489,6 +507,15 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     if (filterOutcomeId === 'all') return historicalOrders;
     return historicalOrders.filter(o => o.marketId === filterOutcomeId);
   }, [historicalOrders, filterOutcomeId]);
+
+  // Filter live holders by outcome for multi-outcome markets
+  const filteredLiveHolders = useMemo(() => {
+    const filtered = filterOutcomeId === 'all'
+      ? liveHoldersWithMarket
+      : liveHoldersWithMarket.filter(h => h.marketId === filterOutcomeId);
+    // Sort by shares descending
+    return [...filtered].sort((a, b) => b.shares - a.shares);
+  }, [liveHoldersWithMarket, filterOutcomeId]);
 
   // Filter history entries by outcome (derived from filteredHistoricalOrders)
   const filteredHistoryEntries = useMemo((): HistoryEntry[] => {
@@ -705,6 +732,80 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                   </div>
                 </div>
 
+                {/* Volume by Market (for multi-outcome markets) */}
+                {isMultiOutcome && perMarketVolumes.length > 0 && (
+                  <div className="mt-6">
+                    <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
+                      Volume by Outcome
+                    </div>
+                    <div className="space-y-4">
+                      {perMarketVolumes.map((vol) => {
+                        const m = allMarkets.find(mk => mk.id === vol.marketId);
+                        const outcomeIndex = allMarkets.findIndex(mk => mk.id === vol.marketId);
+                        const outcomeColor = getOutcomeColor(outcomeIndex, m?.outcomeLabel);
+                        const pct = volumeData && volumeData.totalVolume > 0
+                          ? (vol.totalVolume / volumeData.totalVolume) * 100
+                          : 0;
+                        return (
+                          <div key={vol.marketId} className="bg-slate-800/30 rounded-lg p-4">
+                            {/* Header with outcome name and total */}
+                            <div className="flex justify-between items-center mb-3">
+                              <div className="flex items-center gap-2">
+                                <div
+                                  className="w-3 h-3 rounded-full"
+                                  style={{ backgroundColor: outcomeColor }}
+                                ></div>
+                                <span className="text-sm font-semibold text-slate-200">
+                                  {m?.outcomeLabel || m?.question || 'Unknown'}
+                                </span>
+                              </div>
+                              <span className="text-sm font-mono text-white">
+                                ${vol.totalVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MUSD
+                              </span>
+                            </div>
+
+                            {/* YES/NO Volume breakdown */}
+                            <div className="grid grid-cols-2 gap-3 mb-3">
+                              <div className="bg-emerald-900/20 rounded-lg px-3 py-2">
+                                <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">YES</div>
+                                <div className="text-sm font-bold text-market-yes">
+                                  ${vol.yesVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {vol.totalVolume > 0 ? ((vol.yesVolume / vol.totalVolume) * 100).toFixed(0) : '0'}%
+                                </div>
+                              </div>
+                              <div className="bg-rose-900/20 rounded-lg px-3 py-2">
+                                <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-1">NO</div>
+                                <div className="text-sm font-bold text-market-no">
+                                  ${vol.noVolume.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {vol.totalVolume > 0 ? ((vol.noVolume / vol.totalVolume) * 100).toFixed(0) : '0'}%
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Progress bar */}
+                            <div className="w-full bg-slate-700 rounded-full h-1.5">
+                              <div
+                                className="h-1.5 rounded-full transition-all"
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: outcomeColor
+                                }}
+                              ></div>
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-1">
+                              {pct.toFixed(1)}% of total volume
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Empty state when no volume yet */}
                 {volumeData.tradeCount === 0 && (
                   <div className="mt-6 p-6 bg-slate-800/30 rounded-xl text-center">
@@ -834,15 +935,85 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
         {activeTab === 'holders' && (
           <div>
             {/* Loading state */}
-            {liveMarketId && isLoadingHolders && !holdersData && (
+            {liveMarketId && isLoadingHolders && !holdersData && liveHoldersWithMarket.length === 0 && (
               <div className="p-8 text-center">
                 <Loader2 size={24} className="mx-auto text-slate-500 animate-spin mb-2" />
                 <p className="text-sm text-slate-500">Loading holders data...</p>
               </div>
             )}
 
-            {/* Live holders data */}
-            {liveMarketId && holdersData && (
+            {/* Live holders data - Multi-outcome markets (with per-market breakdown) */}
+            {liveMarketId && isMultiOutcome && liveHoldersWithMarket.length > 0 && (
+              <>
+                <FilterBar />
+                <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-700">
+                  {/* YES Holders */}
+                  <div>
+                    <div className="px-4 py-3 border-b border-slate-700 bg-emerald-900/10 text-xs font-bold text-market-yes uppercase tracking-wider">
+                      Yes Holders
+                    </div>
+                    <div className="divide-y divide-slate-700/50">
+                      {filteredLiveHolders.filter(h => h.side === 'yes').length > 0 ? (
+                        filteredLiveHolders.filter(h => h.side === 'yes').map((holder, idx) => (
+                          <div key={`${holder.marketId}-${holder.address}-${idx}`} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
+                            <div className="flex items-center gap-3">
+                              <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-emerald-400 to-teal-500"></div>
+                              <div className="flex flex-col">
+                                <span className="text-sm text-slate-200 font-medium" title={holder.address}>
+                                  {formatAddress(holder.address)}
+                                </span>
+                                <span className="text-[10px] font-medium text-slate-400 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded w-fit mt-1">
+                                  {getOutcomeLabel(holder.marketId)}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="text-sm text-market-yes font-mono">{holder.shares.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="p-4 text-center text-xs text-slate-500">
+                          {filterOutcomeId !== 'all' ? 'No YES holders for this outcome' : 'No YES holders yet'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* NO Holders */}
+                  <div>
+                    <div className="px-4 py-3 border-b border-slate-700 bg-rose-900/10 text-xs font-bold text-market-no uppercase tracking-wider">
+                      No Holders
+                    </div>
+                    <div className="divide-y divide-slate-700/50">
+                      {filteredLiveHolders.filter(h => h.side === 'no').length > 0 ? (
+                        filteredLiveHolders.filter(h => h.side === 'no').map((holder, idx) => (
+                          <div key={`${holder.marketId}-${holder.address}-${idx}`} className="flex items-center justify-between p-3 hover:bg-slate-800/30">
+                            <div className="flex items-center gap-3">
+                              <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-orange-400 to-rose-500"></div>
+                              <div className="flex flex-col">
+                                <span className="text-sm text-slate-200 font-medium" title={holder.address}>
+                                  {formatAddress(holder.address)}
+                                </span>
+                                <span className="text-[10px] font-medium text-slate-400 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded w-fit mt-1">
+                                  {getOutcomeLabel(holder.marketId)}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="text-sm text-market-no font-mono">{holder.shares.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="p-4 text-center text-xs text-slate-500">
+                          {filterOutcomeId !== 'all' ? 'No NO holders for this outcome' : 'No NO holders yet'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Live holders data - Single market */}
+            {liveMarketId && !isMultiOutcome && holdersData && (
               <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-700">
                 {/* YES Holders */}
                 <div>
@@ -895,7 +1066,10 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
             )}
 
             {/* Empty state for live market with no holders */}
-            {liveMarketId && holdersData && holdersData.yesHolders.length === 0 && holdersData.noHolders.length === 0 && (
+            {liveMarketId && !isLoadingHolders && (
+              (isMultiOutcome && liveHoldersWithMarket.length === 0) ||
+              (!isMultiOutcome && holdersData && holdersData.yesHolders.length === 0 && holdersData.noHolders.length === 0)
+            ) && (
               <div className="p-8 text-center">
                 <Users size={32} className="mx-auto text-slate-600 mb-3" />
                 <p className="text-sm text-slate-400 mb-1">No token holders yet</p>
