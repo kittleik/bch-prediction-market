@@ -34,6 +34,7 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
   const navigate = useNavigate();
   const [selectedWinner, setSelectedWinner] = useState<string>('');
   const [isResolvingGroup, setIsResolvingGroup] = useState(false);
+  const [hoveredButton, setHoveredButton] = useState<string | null>(null); // e.g., "marketId-yes" or "marketId-no"
 
   // Sort markets by linkedOutcomeIndex if available, otherwise by probability
   // This ensures the first outcome (home team, first option) is always first
@@ -187,18 +188,44 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
 
                   {/* Right: Percent & Buttons */}
                   <div className="flex items-center gap-2">
-                    <span className={`text-sm font-bold w-10 text-right ${
-                      isWinner ? 'text-green-400' : isLoser ? 'text-slate-500' : 'text-white'
-                    }`}>
-                      {formatProb(probYes)}
-                    </span>
+                    {(() => {
+                      // Determine which probability to show based on hover state
+                      const isHoveringYes = hoveredButton === `${m.id}-yes`;
+                      const isHoveringNo = hoveredButton === `${m.id}-no`;
+                      const probNo = probYes !== null ? 1 - probYes : null;
+
+                      let displayProb = probYes;
+                      let probColor = isWinner ? 'text-green-400' : isLoser ? 'text-slate-500' : 'text-white';
+
+                      if (isHoveringYes) {
+                        displayProb = probYes;
+                        probColor = 'text-market-yes';
+                      } else if (isHoveringNo) {
+                        displayProb = probNo;
+                        probColor = 'text-market-no';
+                      }
+
+                      return (
+                        <span className={`text-sm font-bold w-10 text-right transition-colors ${probColor}`}>
+                          {formatProb(displayProb)}
+                        </span>
+                      );
+                    })()}
 
                     {!isResolved && (
                       <div className="flex gap-1">
-                        <button className="px-2.5 py-1 bg-market-yes/10 hover:bg-market-yes/20 border border-market-yes/30 rounded text-xs font-semibold text-market-yes transition-colors">
+                        <button
+                          className="px-2.5 py-1 bg-market-yes/10 hover:bg-market-yes/20 border border-market-yes/30 rounded text-xs font-semibold text-market-yes transition-colors"
+                          onMouseEnter={() => setHoveredButton(`${m.id}-yes`)}
+                          onMouseLeave={() => setHoveredButton(null)}
+                        >
                           Yes
                         </button>
-                        <button className="px-2.5 py-1 bg-market-no/10 hover:bg-market-no/20 border border-market-no/30 rounded text-xs font-semibold text-market-no transition-colors">
+                        <button
+                          className="px-2.5 py-1 bg-market-no/10 hover:bg-market-no/20 border border-market-no/30 rounded text-xs font-semibold text-market-no transition-colors"
+                          onMouseEnter={() => setHoveredButton(`${m.id}-no`)}
+                          onMouseLeave={() => setHoveredButton(null)}
+                        >
                           No
                         </button>
                       </div>
