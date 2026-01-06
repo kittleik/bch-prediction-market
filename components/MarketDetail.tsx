@@ -152,7 +152,19 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
           // Sort timestamps chronologically
           const timestamps = Array.from(timestampSet).sort();
 
-          // Create data points for each timestamp
+          // Find first trade timestamp for each market
+          // Lines will only start from their first trade (not arbitrary 50%)
+          const firstTradeTimestamps: Record<string, string> = {};
+          allMarketsWithColors.forEach((m, idx) => {
+            const history = histories[idx];
+            if (history.length > 0) {
+              firstTradeTimestamps[m.id] = history[0].timestamp;
+            }
+          });
+
+          // Track last known price for forward-filling (only after first trade)
+          const lastPrices: Record<string, number> = {};
+
           const data: MultiOutcomeChartPoint[] = timestamps.map((timestamp) => {
             const date = new Date(timestamp);
             const dateStr = date.toLocaleDateString('en-US', {
@@ -164,12 +176,25 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
 
             const point: MultiOutcomeChartPoint = { date: dateStr };
 
-            // Add each market's YES price at this timestamp (or interpolate)
+            // Add each market's YES price at this timestamp
+            // Only include data from first trade onwards (no line before market is active)
             allMarketsWithColors.forEach((m, idx) => {
               const history = histories[idx];
+              const firstTradeTs = firstTradeTimestamps[m.id];
+
+              // Skip if no trades yet OR if this timestamp is before first trade
+              if (!firstTradeTs || timestamp < firstTradeTs) {
+                // Don't add any value - line won't render for this point
+                return;
+              }
+
               const matchingPoint = history.find((p) => p.timestamp === timestamp);
               if (matchingPoint) {
                 point[m.id] = matchingPoint.yesPrice;
+                lastPrices[m.id] = matchingPoint.yesPrice;
+              } else {
+                // Forward-fill from last known price (after first trade)
+                point[m.id] = lastPrices[m.id];
               }
             });
 

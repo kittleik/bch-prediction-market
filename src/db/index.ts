@@ -779,27 +779,44 @@ export async function getMarketPriceHistory(
     }
   }
 
-  // Convert to array and fill in missing sides
-  const history: PriceHistoryPoint[] = [];
+  // Get sorted buckets that have actual trades
   const sortedBuckets = Array.from(bucketMap.keys()).sort((a, b) => a - b);
+
+  // If no trades, return empty history
+  if (sortedBuckets.length === 0) {
+    return [];
+  }
+
+  // Generate ALL buckets from first trade to now for continuous lines
+  const firstBucket = sortedBuckets[0];
+  const now = Date.now();
+  const nowBucket = now - (now % bucketMs);
+  const allBuckets: number[] = [];
+
+  for (let bucket = firstBucket; bucket <= nowBucket; bucket += bucketMs) {
+    allBuckets.push(bucket);
+  }
+
+  // Convert to array and fill in missing buckets
+  const history: PriceHistoryPoint[] = [];
 
   // Track last known prices for forward-filling
   let lastYes = 0.5;
   let lastNo = 0.5;
 
-  for (const bucket of sortedBuckets) {
-    const entry = bucketMap.get(bucket)!;
+  for (const bucket of allBuckets) {
+    const entry = bucketMap.get(bucket);
 
-    // Use known price or infer from the other side
-    let yesPrice = entry.yesPrice;
-    let noPrice = entry.noPrice;
+    // Use known price or forward-fill from last known
+    let yesPrice = entry?.yesPrice;
+    let noPrice = entry?.noPrice;
 
     if (yesPrice !== undefined && noPrice === undefined) {
       noPrice = 1 - yesPrice;
     } else if (noPrice !== undefined && yesPrice === undefined) {
       yesPrice = 1 - noPrice;
     } else if (yesPrice === undefined && noPrice === undefined) {
-      // Use last known values
+      // No trade in this bucket - forward-fill from last known
       yesPrice = lastYes;
       noPrice = lastNo;
     }
