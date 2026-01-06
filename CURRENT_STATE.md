@@ -440,6 +440,107 @@ npm run mint:tmusd
 - [ ] Production MUSD integration (mainnet)
 - [ ] Trade history UI
 - [ ] Production deployment
+- [ ] Progressive elimination for linked markets (see below)
+
+---
+
+## Planned Feature: Progressive Elimination for Linked Markets
+
+### Problem Statement
+
+For tournament-style events (World Cup, March Madness, elections with dropouts), outcomes get eliminated progressively over time. The current linked markets resolution only supports "declare the winner" - all markets must be resolved simultaneously.
+
+**Example - World Cup 2026:**
+```
+32 teams start
+│
+├─ Group Stage Complete → 16 teams eliminated (resolve to NO)
+│   └─ Remaining 16 markets stay active for trading
+│
+├─ Round of 16 → 8 more eliminated
+├─ Quarter Finals → 4 more eliminated
+├─ Semi Finals → 2 more eliminated
+└─ Final → 1 winner declared
+```
+
+### Current Limitation
+
+The `/linked-markets/:id/resolve` endpoint requires `winningOutcomeIndex` - you MUST declare a winner. The validation also blocks resolution if any markets are not `status: 'active'`:
+
+```typescript
+// src/coordinator/routes/linkedMarkets.ts:477-489
+const inactiveMarkets = linked.marketIds.filter(marketId => {
+  const market = marketRegistry.get(marketId);
+  return market?.status !== 'active';  // Blocks if ANY market is resolved
+});
+```
+
+This means:
+1. Cannot resolve individual outcomes to NO while leaving others active
+2. Cannot use `/linked-markets/:id/resolve` after individual resolutions
+
+### Proposed Solution: Add "Eliminate" Endpoint
+
+**New Endpoint:**
+```
+POST /linked-markets/:id/eliminate
+Body: { outcomeIndices: [3, 7, 12, 15] }  // Teams knocked out this round
+```
+
+**Behavior:**
+1. Resolve specified markets to `outcome = 0` (NO wins)
+2. Keep remaining markets active for continued trading
+3. Update group status to track eliminated count
+4. When only 1 market remains active → auto-resolve as winner (optional)
+
+**Implementation Notes:**
+
+1. **New route in `src/coordinator/routes/linkedMarkets.ts`:**
+   ```typescript
+   linkedMarketRoutes.post('/:id/eliminate', async (c) => {
+     const { outcomeIndices } = await c.req.json();
+     // Validate indices are within range
+     // Validate those markets are still active (not already eliminated)
+     // For each index: resolve market with outcome = 0
+     // Update linked group metadata (eliminatedCount, remainingActive)
+     // Optionally: if only 1 remains, auto-resolve as winner
+   });
+   ```
+
+2. **Update linked group schema:**
+   ```typescript
+   interface LinkedMarketsGroup {
+     // ... existing fields ...
+     eliminatedIndices: number[];      // Track which outcomes are eliminated
+     remainingActiveCount: number;     // Quick check for auto-resolution
+   }
+   ```
+
+3. **Modify validation in `/linked-markets/:id/resolve`:**
+   - Allow resolution even if some markets are already resolved (eliminated)
+   - Only require the winning market to be active
+   - Skip already-resolved markets in the resolution loop
+
+4. **Frontend changes:**
+   - Add "Eliminate" button for tournament-style markets
+   - Show eliminated outcomes with strikethrough/greyed styling
+   - Display elimination round/date in market history
+
+5. **Smart contract compatibility:**
+   - No changes needed - each market is independent
+   - Resolution to NO works the same as resolution to YES
+   - Redemption of NO tokens returns 0 MUSD (losers get nothing)
+
+**Alternative: "Eliminate One" vs "Eliminate Batch"**
+
+For simpler UX, could offer both:
+- `POST /linked-markets/:id/eliminate/:outcomeIndex` - Eliminate single outcome
+- `POST /linked-markets/:id/eliminate` with body - Batch eliminate
+
+**Edge Cases to Handle:**
+- What if user tries to eliminate the last remaining active outcome?
+- Should elimination trigger automatic price adjustments in remaining markets?
+- How to handle partially-filled orders on eliminated outcomes?
 
 ---
 
