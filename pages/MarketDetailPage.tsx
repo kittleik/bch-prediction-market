@@ -8,9 +8,15 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { getMarket, listMarkets, type StoredMarket } from '../src/services/coordinatorApi';
 import { Market, OutcomeType } from '../types';
+
+/** Route state passed from card buttons */
+interface TradeRouteState {
+  initialMode?: 'buy' | 'sell';
+  initialSide?: 'yes' | 'no';
+}
 import MarketDetail from '../components/MarketDetail';
 import { Loader2, AlertTriangle, ArrowLeft, Hourglass, Info } from 'lucide-react';
 import { extractOutcomeLabel } from '../src/utils/outcomeColors';
@@ -63,6 +69,10 @@ function storedMarketToMarket(stored: StoredMarket): Market {
 export default function MarketDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  // Read initial trade state from navigation (e.g., from card button clicks)
+  const tradeState = location.state as TradeRouteState | null;
 
   const [market, setMarket] = useState<Market | null>(null);
   const [storedMarket, setStoredMarket] = useState<StoredMarket | null>(null);
@@ -162,6 +172,8 @@ export default function MarketDetailPage() {
       useLiveOrderBook={true}
       yesTokenCategory={storedMarket?.yesCategoryTxid}
       noTokenCategory={storedMarket?.noCategoryTxid}
+      initialMode={tradeState?.initialMode}
+      initialSide={tradeState?.initialSide}
     />
   );
 }

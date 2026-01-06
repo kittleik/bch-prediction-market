@@ -110,9 +110,15 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
             </div>
           </div>
         ) : hasPriceData ? (
-          // Active with trades: Show probability bars
+          // Active with trades: Show probability bars (clickable)
           <div className="flex gap-2 items-center">
-            <div className="flex-1 relative h-10 bg-emerald-900/30 rounded-md overflow-hidden border border-emerald-900/50 group-hover:border-emerald-500/50 transition-colors">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/market/${market.id}`, { state: { initialMode: 'buy', initialSide: 'yes' } });
+              }}
+              className="flex-1 relative h-10 bg-emerald-900/30 rounded-md overflow-hidden border border-emerald-900/50 hover:border-emerald-500/50 transition-colors cursor-pointer"
+            >
               <div
                 className="absolute top-0 left-0 h-full bg-market-yes/20"
                 style={{ width: `${probYes * 100}%` }}
@@ -123,9 +129,15 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
                   {Math.round(probYes * 100)}%
                 </span>
               </div>
-            </div>
+            </button>
 
-            <div className="flex-1 relative h-10 bg-rose-900/30 rounded-md overflow-hidden border border-rose-900/50 group-hover:border-rose-500/50 transition-colors">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/market/${market.id}`, { state: { initialMode: 'buy', initialSide: 'no' } });
+              }}
+              className="flex-1 relative h-10 bg-rose-900/30 rounded-md overflow-hidden border border-rose-900/50 hover:border-rose-500/50 transition-colors cursor-pointer"
+            >
               <div
                 className="absolute top-0 left-0 h-full bg-market-no/20"
                 style={{ width: `${probNo * 100}%` }}
@@ -136,24 +148,36 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
                   {Math.round(probNo * 100)}%
                 </span>
               </div>
-            </div>
+            </button>
           </div>
         ) : (
-          // No trades yet: Show placeholder
+          // No trades yet: Show placeholder (clickable)
           <div className="flex gap-2 items-center">
-            <div className="flex-1 relative h-10 bg-emerald-900/20 rounded-md overflow-hidden border border-emerald-900/30 border-dashed">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/market/${market.id}`, { state: { initialMode: 'buy', initialSide: 'yes' } });
+              }}
+              className="flex-1 relative h-10 bg-emerald-900/20 rounded-md overflow-hidden border border-emerald-900/30 border-dashed hover:border-emerald-500/50 transition-colors cursor-pointer"
+            >
               <div className="absolute inset-0 flex items-center justify-between px-3">
                 <span className="text-sm font-bold text-market-yes/60">YES</span>
                 <span className="text-xs text-slate-500">—</span>
               </div>
-            </div>
+            </button>
 
-            <div className="flex-1 relative h-10 bg-rose-900/20 rounded-md overflow-hidden border border-rose-900/30 border-dashed">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/market/${market.id}`, { state: { initialMode: 'buy', initialSide: 'no' } });
+              }}
+              className="flex-1 relative h-10 bg-rose-900/20 rounded-md overflow-hidden border border-rose-900/30 border-dashed hover:border-rose-500/50 transition-colors cursor-pointer"
+            >
               <div className="absolute inset-0 flex items-center justify-between px-3">
                 <span className="text-sm font-bold text-market-no/60">NO</span>
                 <span className="text-xs text-slate-500">—</span>
               </div>
-            </div>
+            </button>
           </div>
         )}
         {!hasPriceData && market.status !== 'resolved' && (

@@ -197,16 +197,24 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
                     {!isResolved && (
                       <div className="flex gap-1">
                         <button
-                          className="px-2.5 py-1 min-w-[42px] bg-market-yes/10 hover:bg-market-yes/20 border border-market-yes/30 rounded text-xs font-semibold text-market-yes transition-colors"
+                          className="py-1 w-[44px] text-center bg-market-yes/10 hover:bg-market-yes/20 border border-market-yes/30 rounded text-xs font-semibold text-market-yes transition-colors"
                           onMouseEnter={() => setHoveredButton(`${m.id}-yes`)}
                           onMouseLeave={() => setHoveredButton(null)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/market/${m.id}`, { state: { initialMode: 'buy', initialSide: 'yes' } });
+                          }}
                         >
                           {hoveredButton === `${m.id}-yes` ? formatProb(probYes) : 'Yes'}
                         </button>
                         <button
-                          className="px-2.5 py-1 min-w-[42px] bg-market-no/10 hover:bg-market-no/20 border border-market-no/30 rounded text-xs font-semibold text-market-no transition-colors"
+                          className="py-1 w-[44px] text-center bg-market-no/10 hover:bg-market-no/20 border border-market-no/30 rounded text-xs font-semibold text-market-no transition-colors"
                           onMouseEnter={() => setHoveredButton(`${m.id}-no`)}
                           onMouseLeave={() => setHoveredButton(null)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/market/${m.id}`, { state: { initialMode: 'buy', initialSide: 'no' } });
+                          }}
                         >
                           {hoveredButton === `${m.id}-no` ? formatProb(probYes !== null ? 1 - probYes : null) : 'No'}
                         </button>

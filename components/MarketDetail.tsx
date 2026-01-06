@@ -27,6 +27,10 @@ interface MarketDetailProps {
   yesTokenCategory?: string;
   /** NO token category (txid format) for checking holdings */
   noTokenCategory?: string;
+  /** Initial trade mode from navigation (buy/sell) */
+  initialMode?: 'buy' | 'sell';
+  /** Initial trade side from navigation (yes/no) */
+  initialSide?: 'yes' | 'no';
 }
 
 /**
@@ -71,10 +75,15 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
   useLiveOrderBook = false,
   yesTokenCategory,
   noTokenCategory,
+  initialMode,
+  initialSide,
 }) => {
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
   // Lifted state for YES/NO selection to synchronize TradeForm and OrderBook
-  const [selectedSide, setSelectedSide] = useState<OutcomeType>(OutcomeType.YES);
+  // Initialize from navigation state if provided
+  const [selectedSide, setSelectedSide] = useState<OutcomeType>(
+    initialSide === 'no' ? OutcomeType.NO : OutcomeType.YES
+  );
 
   // State for currently selected submarket (for trading in multi-outcome markets)
   const [selectedSubmarketId, setSelectedSubmarketId] = useState<string>(market.id);
@@ -363,6 +372,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
                   marketId={selectedSubmarket.id}
                   yesTokenCategory={selectedSubmarket.yesCategoryTxid || yesTokenCategory}
                   noTokenCategory={selectedSubmarket.noCategoryTxid || noTokenCategory}
+                  initialMode={initialMode}
                 />
               </div>
               <div className="h-[450px]">

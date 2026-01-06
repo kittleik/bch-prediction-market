@@ -35,18 +35,21 @@ interface TradeFormProps {
   yesTokenCategory?: string;
   /** NO token category (txid format) for checking holdings */
   noTokenCategory?: string;
+  /** Initial mode from navigation (buy/sell) */
+  initialMode?: 'buy' | 'sell';
 }
 
-const TradeForm: React.FC<TradeFormProps> = ({ 
-  market, 
-  relatedMarkets = [], 
-  onNavigate, 
+const TradeForm: React.FC<TradeFormProps> = ({
+  market,
+  relatedMarkets = [],
+  onNavigate,
   onOpenInfo,
   selectedSide = OutcomeType.YES,
   onSideChange,
   marketId,
   yesTokenCategory,
   noTokenCategory,
+  initialMode,
 }) => {
   // Wallet state
   const { isConnected, connect, isConnecting, address, balance, musdBalance, isLoadingMusdBalance, refreshMusdBalance } = useWallet();
@@ -202,7 +205,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
     }
   };
 
-  const [mode, setMode] = useState<'buy' | 'sell'>('buy');
+  const [mode, setMode] = useState<'buy' | 'sell'>(initialMode ?? 'buy');
   const [orderType, setOrderType] = useState<'market' | 'limit'>('market');
   const [amount, setAmount] = useState<string>('');
   const [limitPrice, setLimitPrice] = useState<string>('');
