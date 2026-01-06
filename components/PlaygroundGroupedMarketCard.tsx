@@ -35,8 +35,19 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
   const [selectedWinner, setSelectedWinner] = useState<string>('');
   const [isResolvingGroup, setIsResolvingGroup] = useState(false);
 
-  // Primary market for metadata
-  const primaryMarket = markets[0];
+  // Sort markets by linkedOutcomeIndex if available, otherwise by probability
+  // This ensures the first outcome (home team, first option) is always first
+  const sortedMarkets = [...markets].sort((a, b) => {
+    if (a.linkedOutcomeIndex !== undefined && b.linkedOutcomeIndex !== undefined) {
+      return a.linkedOutcomeIndex - b.linkedOutcomeIndex;
+    }
+    const aPrice = priceData.get(a.id)?.yesPrice ?? -1;
+    const bPrice = priceData.get(b.id)?.yesPrice ?? -1;
+    return bPrice - aPrice;
+  });
+
+  // Primary market for metadata and navigation (first in sorted order)
+  const primaryMarket = sortedMarkets[0];
 
   // Get group name from market metadata or derive from questions
   const groupName = primaryMarket.groupName ||
@@ -47,16 +58,6 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
     const vol = volumeData.get(m.id)?.totalVolume ?? 0;
     return acc + vol;
   }, 0);
-
-  // Sort markets by linkedOutcomeIndex if available, otherwise by probability
-  const sortedMarkets = [...markets].sort((a, b) => {
-    if (a.linkedOutcomeIndex !== undefined && b.linkedOutcomeIndex !== undefined) {
-      return a.linkedOutcomeIndex - b.linkedOutcomeIndex;
-    }
-    const aPrice = priceData.get(a.id)?.yesPrice ?? -1;
-    const bPrice = priceData.get(b.id)?.yesPrice ?? -1;
-    return bPrice - aPrice;
-  });
 
   // Check overall group status
   const allResolved = markets.every(m => m.status === 'resolved');
