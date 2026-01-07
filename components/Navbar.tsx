@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
 import Button from './Button';
 import ConnectModal from './ConnectModal';
@@ -175,13 +176,16 @@ const Navbar: React.FC = () => {
                 {/* Dropdown Menu */}
                 {isDropdownOpen && (
                   <>
-                    {/* Backdrop to close dropdown */}
-                    <div 
-                      className="fixed inset-0 z-40" 
-                      onClick={() => setIsDropdownOpen(false)}
-                    />
-                    
-                    <div className="absolute right-0 top-full mt-2 w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+                    {/* Backdrop to close dropdown - rendered via portal to escape nav's stacking context */}
+                    {createPortal(
+                      <div
+                        className="fixed inset-0 z-[99]"
+                        onClick={() => setIsDropdownOpen(false)}
+                      />,
+                      document.body
+                    )}
+
+                    <div className="absolute right-0 top-full mt-2 w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-[101] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
                       {/* Full Address */}
                       <div className="p-3 border-b border-slate-700">
                         <p className="text-xs text-slate-500 mb-1">Connected Address</p>

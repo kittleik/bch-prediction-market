@@ -6,6 +6,7 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   Briefcase,
@@ -172,13 +173,16 @@ const PortfolioDropdown: React.FC = () => {
       {/* Dropdown Panel */}
       {isOpen && (
         <>
-          {/* Backdrop */}
-          <div
-            className="fixed inset-0 z-40"
-            onClick={() => setIsOpen(false)}
-          />
+          {/* Backdrop - rendered via portal to escape nav's stacking context */}
+          {createPortal(
+            <div
+              className="fixed inset-0 z-[99]"
+              onClick={() => setIsOpen(false)}
+            />,
+            document.body
+          )}
 
-          <div className="absolute right-0 top-full mt-2 w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="absolute right-0 top-full mt-2 w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-[101] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
             {/* Header */}
             <div className="p-3 border-b border-slate-700 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2">
