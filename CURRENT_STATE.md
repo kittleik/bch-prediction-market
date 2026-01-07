@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** January 5, 2026  
+**Last Updated:** January 6, 2026  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -426,7 +426,9 @@ npm run mint:tmusd
 - [x] WalletConnect address prefix handling
 - [x] Frontend limit order covenant locking (BuyOrder/SellOrder)
 - [x] **Live price history charts** (aggregated from trade data)
+- [x] **Continuous chart lines** with proper start times (lines start at first trade, not 50%)
 - [x] **Top Holders tab** with live data from MongoDB trades
+- [x] **Per-submarket breakdown** in Volume and Top Holders tabs for multi-outcome markets
 - [x] **Frontend redemption UI** with WalletConnect user signing
 - [x] **Portfolio page** with holdings, open orders, and order history
 - [x] **Mobile-responsive tables** in Portfolio (card layout on mobile)
@@ -702,6 +704,45 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 ---
 
 ## Recent Changes
+
+### January 6, 2026: Continuous Price Charts & Per-Submarket Tabs
+
+**Feature: Continuous Price Chart Lines**
+
+The price chart for live markets now displays **continuous lines** instead of disconnected dots. Previously, charts only showed data points for time buckets where trades actually occurred, leaving gaps between sparse trades.
+
+**Backend Changes (`src/db/index.ts`):**
+- `getMarketPriceHistory()` now generates ALL time buckets from first trade to current time
+- Forward-fills prices for buckets without trades (uses last known price)
+- Ensures continuous line rendering in the chart
+
+**Frontend Changes (`components/MarketDetail.tsx`):**
+- Each submarket line starts at its **actual first trade price** (not arbitrary 50%)
+- Lines only render from the first trade timestamp onwards
+- No line drawn before a market becomes active
+
+**Example:**
+```
+                    X                    X+1
+"Fulham"    o------------------------------------  (starts at first trade)
+"Draw"                                 o---------  (starts at its first trade)
+```
+
+**Feature: Per-Submarket Breakdown in Volume and Top Holders Tabs**
+
+For multi-outcome markets, the Volume and Top Holders tabs now show data broken down by submarket.
+
+**Changes:**
+- Volume tab shows total volume plus per-submarket breakdown
+- Top Holders tab shows holders grouped by which outcome they hold
+- Filtering enabled to view specific submarket data
+
+**Files Changed:**
+- `src/db/index.ts` - Continuous time bucket generation
+- `components/MarketDetail.tsx` - Chart data building with first-trade detection
+- `components/MarketTabs.tsx` - Per-submarket breakdown in tabs
+
+---
 
 ### January 5, 2026: Cross-Book Matching Fix for Linked Markets
 
@@ -1097,4 +1138,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: January 5, 2026*
+*Report generated: January 6, 2026*

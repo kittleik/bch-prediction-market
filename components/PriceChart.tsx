@@ -1,13 +1,18 @@
 import React from 'react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts';
-import { MultiOutcomeChartPoint, OutcomeSeries } from '../types';
+import { MultiOutcomeChartPoint, OutcomeSeries, ChartTimeRange, CHART_RANGE_CONFIG } from '../types';
 
 interface PriceChartProps {
   data: MultiOutcomeChartPoint[];
   series: OutcomeSeries[];
+  selectedRange: ChartTimeRange;
+  onRangeChange: (range: ChartTimeRange) => void;
+  isLoading?: boolean;
 }
 
-const PriceChart: React.FC<PriceChartProps> = ({ data, series }) => {
+const RANGES: ChartTimeRange[] = ['1H', '1D', '1W', 'ALL'];
+
+const PriceChart: React.FC<PriceChartProps> = ({ data, series, selectedRange, onRangeChange, isLoading }) => {
   // Custom tooltip component with colored dots
   const CustomTooltip = ({ active, payload, label }: any) => {
     if (active && payload && payload.length) {
@@ -40,12 +45,25 @@ const PriceChart: React.FC<PriceChartProps> = ({ data, series }) => {
   return (
     <div className="w-full h-[300px] bg-market-card rounded-xl border border-slate-700 p-4">
       <div className="flex justify-between items-center mb-4">
-        <h3 className="text-slate-400 text-sm font-medium">Probability History (24H)</h3>
+        <h3 className="text-slate-400 text-sm font-medium">
+          {CHART_RANGE_CONFIG[selectedRange].label}
+          {isLoading && <span className="ml-2 text-xs text-slate-500">Loading...</span>}
+        </h3>
         <div className="flex gap-2">
-          <span className="px-2 py-1 bg-slate-800 rounded text-xs text-slate-400 cursor-pointer hover:text-white">1H</span>
-          <span className="px-2 py-1 bg-slate-700 rounded text-xs text-white cursor-pointer">1D</span>
-          <span className="px-2 py-1 bg-slate-800 rounded text-xs text-slate-400 cursor-pointer hover:text-white">1W</span>
-          <span className="px-2 py-1 bg-slate-800 rounded text-xs text-slate-400 cursor-pointer hover:text-white">ALL</span>
+          {RANGES.map((range) => (
+            <button
+              key={range}
+              onClick={() => onRangeChange(range)}
+              disabled={isLoading}
+              className={`px-2 py-1 rounded text-xs cursor-pointer transition-colors ${
+                selectedRange === range
+                  ? 'bg-slate-700 text-white'
+                  : 'bg-slate-800 text-slate-400 hover:text-white'
+              } ${isLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
+            >
+              {range}
+            </button>
+          ))}
         </div>
       </div>
       

@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Market, OutcomeType, MultiOutcomeChartPoint, OutcomeSeries } from '../types';
+import { Market, OutcomeType, MultiOutcomeChartPoint, OutcomeSeries, ChartTimeRange, CHART_RANGE_CONFIG } from '../types';
 import PriceChart from './PriceChart';
 import OrderBook from './OrderBook';
 import TradeForm from './TradeForm';
@@ -112,12 +112,17 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
   const [isLoadingChart, setIsLoadingChart] = useState(false);
   const [hasFetchedChart, setHasFetchedChart] = useState(false);
 
+  // Chart time range selection (default to 1D for better resolution)
+  const [chartRange, setChartRange] = useState<ChartTimeRange>('1D');
+
   // Get mock multi-outcome history data for demo mode only (no marketId)
   const chartHistory = getMultiOutcomeHistory(market.group || `group_${market.id}`);
 
   // Fetch live price history (multi-outcome aware)
   const fetchPriceHistory = useCallback(async () => {
     if (!marketId) return;
+
+    const { bucketMinutes, limitBuckets } = CHART_RANGE_CONFIG[chartRange];
 
     setIsLoadingChart(true);
     try {
@@ -127,7 +132,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
         // Fetch price history for all markets in the group
         const histories = await Promise.all(
           allMarketsWithColors.map((m) =>
-            getMarketPriceHistory(m.id, 60, 168).catch(() => [] as PriceHistoryPoint[])
+            getMarketPriceHistory(m.id, bucketMinutes, limitBuckets).catch(() => [] as PriceHistoryPoint[])
           )
         );
 
@@ -142,15 +147,38 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             color: m.color!,
           }));
 
-          // Merge all histories by timestamp
-          // First, collect all unique timestamps
-          const timestampSet = new Set<string>();
+          // Find earliest timestamp across ALL histories (to start chart from first trade)
+          let earliestTs: number | null = null;
+
           histories.forEach((history) => {
-            history.forEach((point) => timestampSet.add(point.timestamp));
+            if (history.length > 0) {
+              const firstTime = new Date(history[0].timestamp).getTime();
+              if (earliestTs === null || firstTime < earliestTs) earliestTs = firstTime;
+            }
           });
 
-          // Sort timestamps chronologically
-          const timestamps = Array.from(timestampSet).sort();
+          // Generate ALL buckets at the selected interval (continuous for smooth hover)
+          const bucketMs = bucketMinutes * 60 * 1000;
+          const timestamps: string[] = [];
+
+          if (earliestTs !== null) {
+            // Align to bucket boundary
+            const startBucket = earliestTs - (earliestTs % bucketMs);
+            // Always extend chart to current time (not just last data point)
+            const now = Date.now();
+            const endBucket = now - (now % bucketMs);
+
+            for (let ts = startBucket; ts <= endBucket; ts += bucketMs) {
+              timestamps.push(new Date(ts).toISOString());
+            }
+          }
+
+          // Build history lookup maps for O(1) access instead of O(n) find()
+          const historyMaps = histories.map((history) => {
+            const map = new Map<string, PriceHistoryPoint>();
+            history.forEach((point) => map.set(point.timestamp, point));
+            return map;
+          });
 
           // Find first trade timestamp for each market
           // Lines will only start from their first trade (not arbitrary 50%)
@@ -179,7 +207,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             // Add each market's YES price at this timestamp
             // Only include data from first trade onwards (no line before market is active)
             allMarketsWithColors.forEach((m, idx) => {
-              const history = histories[idx];
+              const historyMap = historyMaps[idx];
               const firstTradeTs = firstTradeTimestamps[m.id];
 
               // Skip if no trades yet OR if this timestamp is before first trade
@@ -188,7 +216,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
                 return;
               }
 
-              const matchingPoint = history.find((p) => p.timestamp === timestamp);
+              const matchingPoint = historyMap.get(timestamp);
               if (matchingPoint) {
                 point[m.id] = matchingPoint.yesPrice;
                 lastPrices[m.id] = matchingPoint.yesPrice;
@@ -207,7 +235,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
         }
       } else {
         // Single market - use existing logic
-        const history = await getMarketPriceHistory(marketId, 60, 168);
+        const history = await getMarketPriceHistory(marketId, bucketMinutes, limitBuckets);
 
         if (history.length > 0) {
           const transformed = transformPriceHistory(history, market);
@@ -222,7 +250,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
       setIsLoadingChart(false);
       setHasFetchedChart(true);
     }
-  }, [marketId, market, allMarketsWithColors]);
+  }, [marketId, market, allMarketsWithColors, chartRange]);
 
   // Fetch price history on mount and when marketId changes
   useEffect(() => {
@@ -336,6 +364,9 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             <PriceChart
               data={chartData.data}
               series={chartData.series}
+              selectedRange={chartRange}
+              onRangeChange={setChartRange}
+              isLoading={isLoadingChart}
             />
           )}
 

@@ -97,3 +97,13 @@ export interface Trade {
   timeAgo: string;
   marketId: string; // To identify which bet this trade was for
 }
+
+// Chart time range configuration
+export type ChartTimeRange = '1H' | '1D' | '1W' | 'ALL';
+
+export const CHART_RANGE_CONFIG: Record<ChartTimeRange, { bucketMinutes: number; limitBuckets: number; label: string }> = {
+  '1H': { bucketMinutes: 5, limitBuckets: 12, label: 'Probability History (1H)' },
+  '1D': { bucketMinutes: 15, limitBuckets: 96, label: 'Probability History (24H)' },
+  '1W': { bucketMinutes: 60, limitBuckets: 168, label: 'Probability History (1W)' },
+  'ALL': { bucketMinutes: 240, limitBuckets: 180, label: 'Probability History (30D)' },
+};

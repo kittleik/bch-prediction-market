@@ -327,7 +327,8 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - Atomic swaps between covenants
 - Multi-outcome events via linked binary markets
 - **Multi-outcome market detail view** with outcome switching, multi-line charts, aggregated tabs
-- Live price history charts (aggregated from trade data)
+- Live price history charts with **continuous lines** (each line starts at first trade, not 50%)
+- **Per-submarket breakdown** in Volume and Top Holders tabs for multi-outcome markets
 - **Frontend redemption UI** with WalletConnect user signing
 - **Portfolio page** with holdings, open orders, and order history (mobile-responsive)
 - **Grouped market cards** displaying linked markets as single card with resolve-all functionality
