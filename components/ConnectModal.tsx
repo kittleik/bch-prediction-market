@@ -1,7 +1,9 @@
 import React from 'react';
-import { X, Wallet, Smartphone, ExternalLink, Loader2, Copy, Check } from 'lucide-react';
+import { X, Wallet, ExternalLink, Loader2, Copy, Check } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import Button from './Button';
+import cashonizeLogo from '../src/img/cashonize_logo.png';
+import cauldronLogo from '../src/img/cauldron_logo.png';
 
 interface ConnectModalProps {
   isOpen: boolean;
@@ -117,33 +119,54 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 Connect your Bitcoin Cash wallet to start trading on prediction markets.
               </p>
 
-              {/* WalletConnect Button */}
-              <button
-                onClick={onConnect}
-                disabled={isConnecting}
-                className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-slate-600 rounded-xl p-4 transition-all group disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    {/* WalletConnect Logo */}
-                    <div className="w-10 h-10 rounded-lg bg-[#3396FF] flex items-center justify-center">
-                      <svg width="24" height="24" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <path d="M169.209 184.531C217.142 136.598 294.858 136.598 342.791 184.531L348.559 190.299C350.655 192.395 350.655 195.8 348.559 197.896L320.267 226.188C319.219 227.236 317.517 227.236 316.469 226.188L308.603 218.322C274.758 184.478 237.242 184.478 203.397 218.322L194.809 226.909C193.761 227.957 192.059 227.957 191.011 226.909L162.72 198.617C160.624 196.521 160.624 193.116 162.72 191.02L169.209 184.531ZM384.603 226.188L409.87 251.455C411.966 253.551 411.966 256.956 409.87 259.052L314.213 354.709C312.117 356.805 308.712 356.805 306.616 354.709L239.397 287.49C238.873 286.966 238.022 286.966 237.498 287.49L170.279 354.709C168.183 356.805 164.778 356.805 162.682 354.709L66.1301 259.052C64.0341 256.956 64.0341 253.551 66.1301 251.455L91.3972 226.188C93.4932 224.092 96.8982 224.092 98.9942 226.188L166.213 293.407C166.737 293.931 167.588 293.931 168.112 293.407L235.331 226.188C237.427 224.092 240.832 224.092 242.928 226.188C242.928 226.188 242.928 226.188 242.928 226.188L310.147 293.407C310.671 293.931 311.522 293.931 312.046 293.407L379.265 226.188C381.102 224.092 384.507 224.092 384.603 226.188Z" fill="white"/>
-                      </svg>
+              {/* Wallet Options */}
+              <div className="space-y-3">
+                {/* Cashonize Button */}
+                <button
+                  onClick={onConnect}
+                  disabled={isConnecting}
+                  className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-slate-600 rounded-xl p-4 transition-all group disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <img src={cashonizeLogo} alt="Cashonize" className="w-10 h-10 rounded-lg" />
+                      <div className="text-left">
+                        <p className="text-white font-semibold">Cashonize</p>
+                        <p className="text-slate-500 text-xs">Connect with WalletConnect</p>
+                      </div>
                     </div>
-                    <div className="text-left">
-                      <p className="text-white font-semibold">WalletConnect</p>
-                      <p className="text-slate-500 text-xs">Connect with Cashonize</p>
-                    </div>
+
+                    {isConnecting ? (
+                      <Loader2 className="text-bch-green animate-spin" size={20} />
+                    ) : (
+                      <ExternalLink className="text-slate-500 group-hover:text-slate-300 transition-colors" size={18} />
+                    )}
                   </div>
-                  
-                  {isConnecting ? (
-                    <Loader2 className="text-bch-green animate-spin" size={20} />
-                  ) : (
-                    <ExternalLink className="text-slate-500 group-hover:text-slate-300 transition-colors" size={18} />
-                  )}
-                </div>
-              </button>
+                </button>
+
+                {/* Cauldron Wallet Button */}
+                <button
+                  onClick={onConnect}
+                  disabled={isConnecting}
+                  className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-slate-600 rounded-xl p-4 transition-all group disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <img src={cauldronLogo} alt="Cauldron Wallet" className="w-10 h-10 rounded-lg" />
+                      <div className="text-left">
+                        <p className="text-white font-semibold">Cauldron Wallet</p>
+                        <p className="text-slate-500 text-xs">Connect with WalletConnect</p>
+                      </div>
+                    </div>
+
+                    {isConnecting ? (
+                      <Loader2 className="text-bch-green animate-spin" size={20} />
+                    ) : (
+                      <ExternalLink className="text-slate-500 group-hover:text-slate-300 transition-colors" size={18} />
+                    )}
+                  </div>
+                </button>
+              </div>
 
               {/* How it works */}
               <div className="pt-4 border-t border-slate-700/50 space-y-3">
@@ -184,7 +207,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
 
           {/* Supported wallets */}
           <div className="pt-4 border-t border-slate-700/50">
-            <p className="text-slate-500 text-xs uppercase tracking-wider font-semibold mb-3">Supported wallet</p>
+            <p className="text-slate-500 text-xs uppercase tracking-wider font-semibold mb-3">Supported wallets</p>
             <div className="flex items-center gap-4">
               <a
                 href="https://cashonize.com"
@@ -192,8 +215,18 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
               >
-                <Smartphone size={14} />
+                <img src={cashonizeLogo} alt="Cashonize" className="w-4 h-4 rounded" />
                 Cashonize
+                <ExternalLink size={12} className="text-slate-500" />
+              </a>
+              <a
+                href="https://www.cauldronwallet.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
+              >
+                <img src={cauldronLogo} alt="Cauldron" className="w-4 h-4 rounded" />
+                Cauldron
                 <ExternalLink size={12} className="text-slate-500" />
               </a>
             </div>
