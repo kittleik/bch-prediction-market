@@ -15,6 +15,7 @@ import {
   signTransaction as wcSignTransaction,
   formatAddress,
   initWalletConnect,
+  cancelPendingConnection as wcCancelPendingConnection,
   DEFAULT_CHAIN,
   type WcAddress,
   type SignMessageParams,
@@ -56,6 +57,7 @@ export interface WalletState {
   // Methods
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
+  cancelConnect: () => void;
   refreshBalance: () => Promise<void>;
   refreshMusdBalance: () => Promise<void>;
   signMessage: (params: SignMessageParams) => Promise<SignMessageResult>;
@@ -234,6 +236,15 @@ export function WalletProvider({ children }: WalletProviderProps) {
     }
   }, []);
 
+  // Cancel a pending connection (before wallet approves)
+  const cancelConnect = useCallback(() => {
+    console.log('[Wallet] Canceling pending connection');
+    wcCancelPendingConnection();
+    setIsConnecting(false);
+    setPairingUri(null);
+    setError(null);
+  }, []);
+
   // Fetch balance from Electrum
   // We use the token-aware address format to ensure we get all UTXOs including tokens
   const refreshBalance = useCallback(async () => {
@@ -378,6 +389,7 @@ export function WalletProvider({ children }: WalletProviderProps) {
     pairingUri,
     connect,
     disconnect,
+    cancelConnect,
     refreshBalance,
     refreshMusdBalance,
     signMessage,

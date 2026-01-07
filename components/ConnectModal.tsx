@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Wallet, ExternalLink, Loader2, Copy, Check } from 'lucide-react';
+import { X, Wallet, ExternalLink, Loader2, Copy, Check, ChevronRight } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import Button from './Button';
 import cashonizeLogo from '../src/img/cashonize_logo.png';
@@ -51,10 +51,9 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
             <Wallet className="text-bch-green" size={20} />
             Connect Wallet
           </h2>
-          <button 
+          <button
             onClick={onClose}
             className="text-slate-400 hover:text-white transition-colors"
-            disabled={isConnecting}
           >
             <X size={20} />
           </button>
@@ -139,7 +138,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                     {isConnecting ? (
                       <Loader2 className="text-bch-green animate-spin" size={20} />
                     ) : (
-                      <ExternalLink className="text-slate-500 group-hover:text-slate-300 transition-colors" size={18} />
+                      <ChevronRight className="text-slate-500 group-hover:text-slate-300 transition-colors" size={20} />
                     )}
                   </div>
                 </button>
@@ -162,7 +161,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                     {isConnecting ? (
                       <Loader2 className="text-bch-green animate-spin" size={20} />
                     ) : (
-                      <ExternalLink className="text-slate-500 group-hover:text-slate-300 transition-colors" size={18} />
+                      <ChevronRight className="text-slate-500 group-hover:text-slate-300 transition-colors" size={20} />
                     )}
                   </div>
                 </button>
@@ -220,7 +219,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 <ExternalLink size={12} className="text-slate-500" />
               </a>
               <a
-                href="https://www.cauldronwallet.com"
+                href="https://cauldron.quest"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
@@ -236,7 +235,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
 
         {/* Footer */}
         <div className="p-5 border-t border-slate-700/50 bg-slate-800/30 flex justify-end">
-          <Button onClick={onClose} variant="secondary" disabled={isConnecting}>
+          <Button onClick={onClose} variant="secondary">
             Cancel
           </Button>
         </div>

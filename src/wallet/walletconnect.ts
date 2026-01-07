@@ -224,6 +224,16 @@ export function getPendingUri(): string | null {
 }
 
 /**
+ * Cancel a pending connection attempt
+ * This clears the pending URI but doesn't abort the underlying WC request
+ * (it will timeout on its own)
+ */
+export function cancelPendingConnection(): void {
+  console.log('[WC] Canceling pending connection');
+  pendingUri = null;
+}
+
+/**
  * Disconnect current session
  */
 export async function disconnect(): Promise<void> {

@@ -54,6 +54,7 @@ const Navbar: React.FC = () => {
     pairingUri,
     connect,
     disconnect,
+    cancelConnect,
     refreshMusdBalance,
   } = useWallet();
 
@@ -242,7 +243,12 @@ const Navbar: React.FC = () => {
       {/* Connect Modal */}
       <ConnectModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => {
+          setIsModalOpen(false);
+          if (isConnecting) {
+            cancelConnect();
+          }
+        }}
         isConnecting={isConnecting}
         error={error}
         onConnect={handleConnect}
