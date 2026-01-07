@@ -33,39 +33,6 @@ interface MarketDetailProps {
   initialSide?: 'yes' | 'no';
 }
 
-/**
- * Transform API price history to chart format
- */
-function transformPriceHistory(
-  history: PriceHistoryPoint[],
-  market: Market,
-): { data: MultiOutcomeChartPoint[]; series: OutcomeSeries[] } {
-  // Default YES/NO series for single markets
-  const series: OutcomeSeries[] = [
-    { id: 'yes', label: market.outcomeLabel || 'YES', color: market.color || '#10B981' },
-    { id: 'no', label: 'NO', color: '#EF4444' },
-  ];
-
-  const data: MultiOutcomeChartPoint[] = history.map((point) => {
-    // Format timestamp to readable date
-    const date = new Date(point.timestamp);
-    const dateStr = date.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-    return {
-      date: dateStr,
-      yes: point.yesPrice,
-      no: point.noPrice,
-    };
-  });
-
-  return { data, series };
-}
-
 const MarketDetail: React.FC<MarketDetailProps> = ({
   market,
   relatedMarkets = [],
@@ -234,12 +201,52 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
           setLiveChartData(null);
         }
       } else {
-        // Single market - use existing logic
+        // Single market - generate continuous buckets like multi-outcome
         const history = await getMarketPriceHistory(marketId, bucketMinutes, limitBuckets);
 
         if (history.length > 0) {
-          const transformed = transformPriceHistory(history, market);
-          setLiveChartData(transformed);
+          const series: OutcomeSeries[] = [
+            { id: 'yes', label: market.outcomeLabel || 'YES', color: market.color || '#10B981' },
+            { id: 'no', label: 'NO', color: '#EF4444' },
+          ];
+
+          // Find earliest timestamp from history
+          const earliestTs = new Date(history[0].timestamp).getTime();
+
+          // Generate continuous buckets from first trade to now
+          const bucketMs = bucketMinutes * 60 * 1000;
+          const now = Date.now();
+          const startBucket = earliestTs - (earliestTs % bucketMs);
+          const endBucket = now - (now % bucketMs);
+
+          // Build lookup map for O(1) access
+          const historyMap = new Map<string, PriceHistoryPoint>();
+          history.forEach((point) => historyMap.set(point.timestamp, point));
+
+          // Track last prices for forward-filling
+          let lastYes = history[0].yesPrice;
+          let lastNo = history[0].noPrice;
+
+          const data: MultiOutcomeChartPoint[] = [];
+          for (let ts = startBucket; ts <= endBucket; ts += bucketMs) {
+            const timestamp = new Date(ts).toISOString();
+            const dateStr = new Date(ts).toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+
+            const point = historyMap.get(timestamp);
+            if (point) {
+              lastYes = point.yesPrice;
+              lastNo = point.noPrice;
+            }
+
+            data.push({ date: dateStr, yes: lastYes, no: lastNo });
+          }
+
+          setLiveChartData({ data, series });
         } else {
           setLiveChartData(null);
         }
