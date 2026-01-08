@@ -178,7 +178,7 @@ npm run coordinator
 ### Start Frontend
 
 ```bash
-# Terminal 3: Next.js Dev Server (port 3000)
+# Terminal 3: Vite Dev Server (port 3001)
 npm run dev
 ```
 
@@ -186,9 +186,53 @@ npm run dev
 
 | Service | URL |
 |---------|-----|
-| Frontend | http://localhost:3000 |
+| Frontend | http://localhost:3001 |
 | Coordinator API | http://localhost:3002 |
 | Order Book API | http://localhost:3003 |
+
+## Docker Deployment
+
+Deploy all services with Docker Compose.
+
+### Quick Start
+
+```bash
+# Copy and configure environment
+cp .env.example .env
+# Edit .env with your MONGO_URI and VITE_WALLETCONNECT_PROJECT_ID
+
+# Development (Vite hot reload)
+docker compose up
+
+# Production (nginx static build)
+docker compose --profile production up
+```
+
+### Environment Variables
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `MONGO_URI` | Yes | - | MongoDB connection string |
+| `VITE_WALLETCONNECT_PROJECT_ID` | Yes | - | WalletConnect project ID |
+| `FRONTEND_PORT` | No | 3001 | Frontend dev server port |
+| `COORDINATOR_PORT` | No | 3002 | Coordinator API port |
+| `ORDERBOOK_PORT` | No | 3003 | Orderbook API port |
+| `FRONTEND_PROD_PORT` | No | 80 | Production frontend port |
+
+### Services
+
+| Service | Dev Port | Prod Port | Description |
+|---------|----------|-----------|-------------|
+| frontend | 3001 | 80 | React UI (Vite dev / nginx prod) |
+| coordinator | 3002 | 3002 | Market management API |
+| orderbook | 3003 | 3003 | Trading engine API |
+
+### Files
+
+- `Dockerfile` - Multi-stage build (backend + nginx frontend)
+- `docker-compose.yml` - Service orchestration
+- `nginx.conf` - SPA routing for production
+- `.env.example` - Environment template
 
 ## Project Structure
 
@@ -291,7 +335,7 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - **CashScript** - Smart contracts
 
 ### Frontend
-- **Next.js** - React framework
+- **Vite** - Build tool & dev server
 - **TypeScript** - Type safety
 - **TailwindCSS** - Styling
 - **WalletConnect v2** - Wallet integration
