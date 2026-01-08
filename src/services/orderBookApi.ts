@@ -6,7 +6,7 @@
 
 import { OrderSide, OrderTokenType, OrderStatus } from '../sdk/types';
 
-const ORDERBOOK_URL = 'http://localhost:3003';
+const ORDERBOOK_URL = import.meta.env.VITE_ORDERBOOK_API || 'http://localhost:3003';
 
 // =============================================================================
 // Types

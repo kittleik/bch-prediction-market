@@ -6,7 +6,7 @@
 
 import type { Market } from '../../types';
 
-const COORDINATOR_URL = 'http://localhost:3002';
+const COORDINATOR_URL = import.meta.env.VITE_COORDINATOR_API || 'http://localhost:3002';
 
 export interface StoredMarket {
   id: string;
