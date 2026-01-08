@@ -1,10 +1,10 @@
-# Dependencies
+can # Dependencies
 node_modules
 npm-debug.log*
 
 # Build output
 dist
-artifacts
+# Note: artifacts/ is needed by coordinator/orderbook at runtime
 
 # Git
 .git

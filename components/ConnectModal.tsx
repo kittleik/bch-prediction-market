@@ -2,8 +2,6 @@ import React from 'react';
 import { X, Wallet, ExternalLink, Loader2, Copy, Check, ChevronRight } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import Button from './Button';
-import cashonizeLogo from '../src/img/cashonize_logo.png';
-import cauldronLogo from '../src/img/cauldron_logo.png';
 
 interface ConnectModalProps {
   isOpen: boolean;
@@ -128,7 +126,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <img src={cashonizeLogo} alt="Cashonize" className="w-10 h-10 rounded-lg" />
+                      <img src="/images/cashonize-logo.png" alt="Cashonize" className="w-10 h-10 rounded-lg" />
                       <div className="text-left">
                         <p className="text-white font-semibold">Cashonize</p>
                         <p className="text-slate-500 text-xs">Connect with WalletConnect</p>
@@ -151,7 +149,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <img src={cauldronLogo} alt="Cauldron Wallet" className="w-10 h-10 rounded-lg" />
+                      <img src="/images/cauldron-wallet.png" alt="Cauldron Wallet" className="w-10 h-10 rounded-lg" />
                       <div className="text-left">
                         <p className="text-white font-semibold">Cauldron Wallet</p>
                         <p className="text-slate-500 text-xs">Connect with WalletConnect</p>
@@ -214,7 +212,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
               >
-                <img src={cashonizeLogo} alt="Cashonize" className="w-4 h-4 rounded" />
+                <img src="/images/cashonize-logo.png" alt="Cashonize" className="w-4 h-4 rounded" />
                 Cashonize
                 <ExternalLink size={12} className="text-slate-500" />
               </a>
@@ -224,7 +222,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
               >
-                <img src={cauldronLogo} alt="Cauldron" className="w-4 h-4 rounded" />
+                <img src="/images/cauldron-wallet.png" alt="Cauldron" className="w-4 h-4 rounded" />
                 Cauldron
                 <ExternalLink size={12} className="text-slate-500" />
               </a>
