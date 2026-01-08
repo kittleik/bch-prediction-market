@@ -93,8 +93,6 @@ services:
     depends_on:
       - coordinator
       - orderbook
-    profiles:
-      - production
     networks:
       - bch-predict-network
 
