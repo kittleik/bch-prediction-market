@@ -235,9 +235,8 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
     }
   }, [selectedMarketId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Calculate winning/losing amounts
+  // Calculate winning amounts
   const winningAmount = holdings ? (isYesWinner ? holdings.yesAmount : holdings.noAmount) : 0n;
-  const losingAmount = holdings ? (isYesWinner ? holdings.noAmount : holdings.yesAmount) : 0n;
   const winningUtxos = holdings ? (isYesWinner ? holdings.yesUtxos : holdings.noUtxos) : [];
 
   // MUSD received = 1 MUSD per share (at $1.00 price)
@@ -386,17 +385,16 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                       ${isSelected ? 'bg-slate-700/30' : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'}
                     `}
                   >
-                    <span className={`text-sm font-bold mb-0.5 flex items-center gap-1 ${isSelected ? 'text-white' : 'text-slate-300'}`}>
+                    <span className={`text-sm font-bold mb-1.5 flex items-center gap-1 ${isSelected ? 'text-white' : 'text-slate-300'}`}>
                       {label}
                       {isWinner && <Trophy size={12} className="text-emerald-400" />}
                     </span>
-                    <span
-                      className="text-xs font-medium"
-                      style={{ color: isSelected ? activeColor : undefined }}
-                    >
-                      <span className={isSelected ? '' : 'text-slate-500'}>
-                        {isWinner ? 'Winner' : isLoser ? 'Lost' : 'Resolved'}
-                      </span>
+                    <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
+                      isWinner
+                        ? 'bg-market-yes/20 text-market-yes border border-market-yes/30'
+                        : 'bg-market-no/20 text-market-no border border-market-no/30'
+                    }`}>
+                      {isWinner ? 'YES wins' : 'NO wins'}
                     </span>
 
                     {/* Active Indicator Bar */}
@@ -491,27 +489,64 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
             <div className="space-y-3">
               <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wider">Your Position</h3>
 
-              {/* Winning tokens */}
-              {winningAmount > 0n ? (
-                <div className={`p-4 rounded-lg ${isYesWinner ? 'bg-emerald-900/20 border border-emerald-800/30' : 'bg-rose-900/20 border border-rose-800/30'}`}>
+              {/* YES tokens - always first */}
+              {holdings.yesAmount > 0n && (
+                <div className={`p-4 rounded-lg ${isYesWinner ? 'bg-emerald-900/20 border border-emerald-800/30' : 'bg-slate-800/50 border border-slate-700'}`}>
                   <div className="flex items-center justify-between">
                     <div>
-                      <span className={`text-xs font-medium px-2 py-0.5 rounded ${isYesWinner ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
-                        WINNING
+                      <span className={`text-xs font-medium px-2 py-0.5 rounded ${isYesWinner ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-600/50 text-slate-400'}`}>
+                        {isYesWinner ? 'WINNING' : 'LOSING'}
                       </span>
-                      <p className="mt-2 text-white font-medium">
-                        {formatTokenAmount(winningAmount)} {isYesWinner ? 'YES' : 'NO'} shares
+                      <p className={`mt-2 font-medium ${isYesWinner ? 'text-white' : 'text-slate-400'}`}>
+                        {formatTokenAmount(holdings.yesAmount)} YES shares
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="text-slate-400 text-sm">Redeemable for</p>
-                      <p className={`text-lg font-bold ${isYesWinner ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        ${formatMusd(musdToReceive)} MUSD
-                      </p>
+                      {isYesWinner ? (
+                        <>
+                          <p className="text-slate-400 text-sm">Redeemable for</p>
+                          <p className="text-lg font-bold text-emerald-400">
+                            ${formatMusd(musdToReceive)} MUSD
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-slate-500 text-sm">No value</p>
+                      )}
                     </div>
                   </div>
                 </div>
-              ) : pastRedemption ? (
+              )}
+
+              {/* NO tokens - always second */}
+              {holdings.noAmount > 0n && (
+                <div className={`p-4 rounded-lg ${!isYesWinner ? 'bg-rose-900/20 border border-rose-800/30' : 'bg-slate-800/50 border border-slate-700'}`}>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className={`text-xs font-medium px-2 py-0.5 rounded ${!isYesWinner ? 'bg-rose-500/20 text-rose-400' : 'bg-slate-600/50 text-slate-400'}`}>
+                        {!isYesWinner ? 'WINNING' : 'LOSING'}
+                      </span>
+                      <p className={`mt-2 font-medium ${!isYesWinner ? 'text-white' : 'text-slate-400'}`}>
+                        {formatTokenAmount(holdings.noAmount)} NO shares
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      {!isYesWinner ? (
+                        <>
+                          <p className="text-slate-400 text-sm">Redeemable for</p>
+                          <p className="text-lg font-bold text-rose-400">
+                            ${formatMusd(musdToReceive)} MUSD
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-slate-500 text-sm">No value</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Past redemption - show if no winning tokens but has history */}
+              {winningAmount === 0n && pastRedemption && (
                 <div className="p-4 rounded-lg bg-emerald-900/20 border border-emerald-800/30">
                   <div className="flex items-center gap-2 text-emerald-400 mb-2">
                     <CheckCircle2 className="w-5 h-5" />
@@ -533,39 +568,17 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 </div>
-              ) : isLoadingHistory ? (
-                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700 text-center">
-                  <Loader2 className="w-4 h-4 mx-auto animate-spin text-slate-500" />
-                </div>
-              ) : (
-                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700">
-                  <p className="text-slate-400">
-                    You don't hold any winning tokens
-                  </p>
-                </div>
               )}
 
-              {/* Losing tokens */}
-              {losingAmount > 0n && (
-                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="text-xs font-medium px-2 py-0.5 rounded bg-slate-600/50 text-slate-400">
-                        LOSING
-                      </span>
-                      <p className="mt-2 text-slate-400">
-                        {formatTokenAmount(losingAmount)} {isYesWinner ? 'NO' : 'YES'} shares
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-slate-500 text-sm">No value</p>
-                    </div>
-                  </div>
+              {/* Loading history */}
+              {winningAmount === 0n && !pastRedemption && isLoadingHistory && (
+                <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700 text-center">
+                  <Loader2 className="w-4 h-4 mx-auto animate-spin text-slate-500" />
                 </div>
               )}
 
               {/* No tokens at all */}
-              {winningAmount === 0n && losingAmount === 0n && (
+              {holdings.yesAmount === 0n && holdings.noAmount === 0n && !pastRedemption && !isLoadingHistory && (
                 <div className="p-4 rounded-lg bg-slate-800/50 border border-slate-700 text-center">
                   <p className="text-slate-400">
                     You don't hold any tokens for this market

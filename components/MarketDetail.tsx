@@ -31,6 +31,8 @@ interface MarketDetailProps {
   initialMode?: 'buy' | 'sell';
   /** Initial trade side from navigation (yes/no) */
   initialSide?: 'yes' | 'no';
+  /** Initial submarket ID for resolved multi-outcome markets */
+  initialSubmarketId?: string;
 }
 
 const MarketDetail: React.FC<MarketDetailProps> = ({
@@ -44,6 +46,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
   noTokenCategory,
   initialMode,
   initialSide,
+  initialSubmarketId,
 }) => {
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
   // Lifted state for YES/NO selection to synchronize TradeForm and OrderBook
@@ -53,7 +56,10 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
   );
 
   // State for currently selected submarket (for trading in multi-outcome markets)
-  const [selectedSubmarketId, setSelectedSubmarketId] = useState<string>(market.id);
+  // Initialize from navigation state if provided (e.g., from resolved market card clicks)
+  const [selectedSubmarketId, setSelectedSubmarketId] = useState<string>(
+    initialSubmarketId || market.id
+  );
 
   // All markets with colors assigned (current + siblings, sorted by sortOrder)
   const allMarketsWithColors = useMemo(() => {

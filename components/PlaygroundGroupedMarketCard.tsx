@@ -172,14 +172,20 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
                 {/* Right: Resolution outcome or Percent & Buttons */}
                 <div className="flex items-center gap-2">
                   {isResolved ? (
-                    // Resolved: Show outcome badge
-                    <span className={`px-3 py-1 rounded text-xs font-semibold text-center w-[80px] ${
-                      isWinner
-                        ? 'bg-market-yes/20 text-market-yes border border-market-yes/30'
-                        : 'bg-market-no/20 text-market-no border border-market-no/30'
-                    }`}>
+                    // Resolved: Show clickable outcome badge that navigates to redemption
+                    <button
+                      className={`px-3 py-1 rounded text-xs font-semibold text-center w-[80px] cursor-pointer hover:opacity-80 transition-opacity ${
+                        isWinner
+                          ? 'bg-market-yes/20 text-market-yes border border-market-yes/30'
+                          : 'bg-market-no/20 text-market-no border border-market-no/30'
+                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/market/${m.id}`, { state: { initialSubmarketId: m.id } });
+                      }}
+                    >
                       {isWinner ? 'YES wins' : 'NO wins'}
-                    </span>
+                    </button>
                   ) : (
                     // Active: Show probability + buttons
                     <>

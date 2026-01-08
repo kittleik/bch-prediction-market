@@ -16,6 +16,7 @@ import { Market, OutcomeType } from '../types';
 interface TradeRouteState {
   initialMode?: 'buy' | 'sell';
   initialSide?: 'yes' | 'no';
+  initialSubmarketId?: string;  // For resolved multi-outcome markets
 }
 import MarketDetail from '../components/MarketDetail';
 import { Loader2, AlertTriangle, ArrowLeft, Hourglass, Info } from 'lucide-react';
@@ -174,6 +175,7 @@ export default function MarketDetailPage() {
       noTokenCategory={storedMarket?.noCategoryTxid}
       initialMode={tradeState?.initialMode}
       initialSide={tradeState?.initialSide}
+      initialSubmarketId={tradeState?.initialSubmarketId}
     />
   );
 }
