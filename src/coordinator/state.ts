@@ -66,4 +66,4 @@ export function getFactory(): MarketFactory {
 // =============================================================================
 
 /** Order book server URL */
-export const ORDERBOOK_URL = 'http://localhost:3003';
+export const ORDERBOOK_URL = process.env.ORDERBOOK_URL || 'http://localhost:3003';
