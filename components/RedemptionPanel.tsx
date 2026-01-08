@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Market } from '../types';
-import { useWallet, WcTransactionObject } from '../src/wallet';
+import { useWallet, WcTransactionObject, getElectrumProvider } from '../src/wallet';
 import { Trophy, AlertCircle, Loader2, ExternalLink, Wallet, CheckCircle2 } from 'lucide-react';
 import Button from './Button';
-import { ElectrumNetworkProvider } from 'cashscript';
 import {
   recordRedemption as recordRedemptionApi,
   getRedemptions,
@@ -12,6 +11,7 @@ import {
 
 interface RedemptionPanelProps {
   market: Market;
+  relatedMarkets?: Market[];
   yesTokenCategory?: string;
   noTokenCategory?: string;
 }
@@ -112,10 +112,33 @@ function formatMusd(amount: bigint): string {
 
 const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
   market,
+  relatedMarkets,
   yesTokenCategory,
   noTokenCategory,
 }) => {
   const { isConnected, connect, isConnecting, tokenAddress, signTransaction } = useWallet();
+
+  // Market selection state for multi-outcome markets
+  const [selectedMarketId, setSelectedMarketId] = useState(market.id);
+
+  // Combine all markets in the group
+  const allMarkets = useMemo(() => {
+    const markets = [market, ...(relatedMarkets || [])];
+    // Sort by sortOrder if available
+    return markets.sort((a, b) => {
+      if (a.sortOrder !== undefined && b.sortOrder !== undefined) {
+        return a.sortOrder - b.sortOrder;
+      }
+      return 0;
+    });
+  }, [market, relatedMarkets]);
+
+  const isMultiOutcome = allMarkets.length > 1;
+  const selectedMarket = allMarkets.find(m => m.id === selectedMarketId) || market;
+
+  // Use selected market's token categories
+  const activeYesCategory = selectedMarket.yesCategoryTxid || yesTokenCategory;
+  const activeNoCategory = selectedMarket.noCategoryTxid || noTokenCategory;
 
   // Holdings state
   const [holdings, setHoldings] = useState<TokenHoldings | null>(null);
@@ -133,51 +156,65 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
 
   // Load past redemption history on connect (async, server-first)
   useEffect(() => {
-    if (isConnected && tokenAddress && market.id) {
+    if (isConnected && tokenAddress && selectedMarket.id) {
       setIsLoadingHistory(true);
-      getRedemptionHistoryAsync(market.id, tokenAddress)
+      getRedemptionHistoryAsync(selectedMarket.id, tokenAddress)
         .then(record => setPastRedemption(record))
         .finally(() => setIsLoadingHistory(false));
     }
-  }, [isConnected, tokenAddress, market.id]);
+  }, [isConnected, tokenAddress, selectedMarket.id]);
 
-  const outcomeWon = market.outcome; // 'yes' or 'no'
+  const outcomeWon = selectedMarket.outcome; // 'yes' or 'no'
   const isYesWinner = outcomeWon === 'yes';
 
-  // Fetch token holdings
+  // Fetch token holdings with retry logic
   const fetchHoldings = useCallback(async () => {
-    if (!tokenAddress || !yesTokenCategory || !noTokenCategory) return;
+    if (!tokenAddress || !activeYesCategory || !activeNoCategory) return;
 
     setIsLoadingHoldings(true);
     setHoldingsError(null);
 
-    try {
-      const provider = new ElectrumNetworkProvider('chipnet');
-      const utxos = await provider.getUtxos(tokenAddress);
+    const MAX_RETRIES = 3;
+    const RETRY_DELAYS = [1000, 2000, 4000]; // Exponential backoff: 1s, 2s, 4s
 
-      const yesUtxos: Array<{ txid: string; vout: number; amount: bigint }> = [];
-      const noUtxos: Array<{ txid: string; vout: number; amount: bigint }> = [];
-      let yesAmount = 0n;
-      let noAmount = 0n;
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+      try {
+        const provider = getElectrumProvider();
+        const utxos = await provider.getUtxos(tokenAddress);
 
-      for (const utxo of utxos) {
-        if (utxo.token?.category === yesTokenCategory) {
-          yesAmount += utxo.token.amount;
-          yesUtxos.push({ txid: utxo.txid, vout: utxo.vout, amount: utxo.token.amount });
-        } else if (utxo.token?.category === noTokenCategory) {
-          noAmount += utxo.token.amount;
-          noUtxos.push({ txid: utxo.txid, vout: utxo.vout, amount: utxo.token.amount });
+        const yesUtxos: Array<{ txid: string; vout: number; amount: bigint }> = [];
+        const noUtxos: Array<{ txid: string; vout: number; amount: bigint }> = [];
+        let yesAmount = 0n;
+        let noAmount = 0n;
+
+        for (const utxo of utxos) {
+          if (utxo.token?.category === activeYesCategory) {
+            yesAmount += utxo.token.amount;
+            yesUtxos.push({ txid: utxo.txid, vout: utxo.vout, amount: utxo.token.amount });
+          } else if (utxo.token?.category === activeNoCategory) {
+            noAmount += utxo.token.amount;
+            noUtxos.push({ txid: utxo.txid, vout: utxo.vout, amount: utxo.token.amount });
+          }
+        }
+
+        setHoldings({ yesAmount, noAmount, yesUtxos, noUtxos });
+        setIsLoadingHoldings(false);
+        return; // Success - exit the retry loop
+      } catch (err: any) {
+        const isLastAttempt = attempt === MAX_RETRIES - 1;
+        console.warn(`[RedemptionPanel] Fetch attempt ${attempt + 1}/${MAX_RETRIES} failed:`, err.message);
+
+        if (isLastAttempt) {
+          console.error('[RedemptionPanel] All retry attempts failed:', err);
+          setHoldingsError(err.message || 'Failed to fetch token holdings');
+          setIsLoadingHoldings(false);
+        } else {
+          // Wait before retrying
+          await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS[attempt]));
         }
       }
-
-      setHoldings({ yesAmount, noAmount, yesUtxos, noUtxos });
-    } catch (err: any) {
-      console.error('[RedemptionPanel] Failed to fetch holdings:', err);
-      setHoldingsError(err.message || 'Failed to fetch token holdings');
-    } finally {
-      setIsLoadingHoldings(false);
     }
-  }, [tokenAddress, yesTokenCategory, noTokenCategory]);
+  }, [tokenAddress, activeYesCategory, activeNoCategory]);
 
   // Fetch on mount and when wallet connects
   useEffect(() => {
@@ -185,6 +222,18 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
       fetchHoldings();
     }
   }, [isConnected, tokenAddress, fetchHoldings]);
+
+  // Re-fetch holdings when selected market changes (for multi-outcome)
+  useEffect(() => {
+    if (isConnected && tokenAddress && activeYesCategory && activeNoCategory) {
+      // Reset state when switching markets
+      setHoldings(null);
+      setPastRedemption(null);
+      setRedeemSuccess(null);
+      setRedeemError(null);
+      fetchHoldings();
+    }
+  }, [selectedMarketId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Calculate winning/losing amounts
   const winningAmount = holdings ? (isYesWinner ? holdings.yesAmount : holdings.noAmount) : 0n;
@@ -216,7 +265,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
         console.log(`[RedemptionPanel] Preparing UTXO ${i + 1}/${winningUtxos.length}: ${utxo.txid}:${utxo.vout}`);
 
         // Step 1: Get the prepared transaction from coordinator
-        const prepareResponse = await fetch(`http://localhost:3002/markets/${market.id}/prepare-redemption`, {
+        const prepareResponse = await fetch(`http://localhost:3002/markets/${selectedMarket.id}/prepare-redemption`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -263,7 +312,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
       // Save to server (with localStorage backup)
       if (tokenAddress) {
         await saveRedemptionHistoryAsync(
-          market.id,
+          selectedMarket.id,
           tokenAddress,
           isYesWinner ? 'yes' : 'no',
           winningAmount.toString(),
@@ -273,7 +322,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
         // Update local state with the new record
         setPastRedemption({
           id: '',
-          market_id: market.id,
+          market_id: selectedMarket.id,
           user_address: tokenAddress,
           token_type: isYesWinner ? 'yes' : 'no',
           amount: winningAmount.toString(),
@@ -295,16 +344,97 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
     }
   };
 
+  // Helper to extract outcome label
+  const getOutcomeLabel = (m: Market) => {
+    return m.outcomeLabel || m.question.match(/Does ["'](.+?)["'] win/i)?.[1] || m.question;
+  };
+
   return (
     <div className="bg-market-card border border-slate-700 rounded-xl flex flex-col overflow-hidden">
-      {/* Outcome Banner */}
-      <div className={`p-6 text-center ${isYesWinner ? 'bg-emerald-900/30' : 'bg-rose-900/30'}`}>
-        <Trophy className={`w-12 h-12 mx-auto mb-3 ${isYesWinner ? 'text-emerald-400' : 'text-rose-400'}`} />
-        <h2 className={`text-2xl font-bold ${isYesWinner ? 'text-emerald-400' : 'text-rose-400'}`}>
-          {market.outcomeLabel || (isYesWinner ? 'YES' : 'NO')} Won
-        </h2>
-        <p className="text-slate-400 text-sm mt-1">Market Resolved</p>
-      </div>
+      {/* Market Selector for Multi-Outcome */}
+      {isMultiOutcome && (
+        <div className="border-b border-slate-700 bg-slate-800/50">
+          {allMarkets.length <= 3 ? (
+            // Full-width tabs for 3 or fewer outcomes (matching TradeForm style)
+            <div className="grid" style={{ gridTemplateColumns: `repeat(${allMarkets.length}, minmax(0, 1fr))` }}>
+              {allMarkets.map((m, index) => {
+                const label = getOutcomeLabel(m);
+                const isSelected = m.id === selectedMarketId;
+                const isWinner = m.status === 'resolved' && m.outcome === 'yes';
+                const isLoser = m.status === 'resolved' && m.outcome === 'no';
+                const borderClass = index !== allMarkets.length - 1 ? 'border-r border-slate-700' : '';
+
+                // Winner gets green, loser gets red, otherwise use index-based colors
+                let activeColor = '#3B82F6'; // Default blue
+                if (isWinner) {
+                  activeColor = '#10B981'; // Green for winner
+                } else if (isLoser) {
+                  activeColor = '#EF4444'; // Red for loser
+                } else if (allMarkets.length === 3 && index === 1) {
+                  activeColor = '#64748b'; // Gray for middle (Draw)
+                } else if (index === 1) {
+                  activeColor = '#F59E0B'; // Orange for second option
+                }
+
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => setSelectedMarketId(m.id)}
+                    className={`
+                      relative flex flex-col items-center justify-center py-4 px-2 transition-all
+                      ${borderClass}
+                      ${isSelected ? 'bg-slate-700/30' : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'}
+                    `}
+                  >
+                    <span className={`text-sm font-bold mb-0.5 flex items-center gap-1 ${isSelected ? 'text-white' : 'text-slate-300'}`}>
+                      {label}
+                      {isWinner && <Trophy size={12} className="text-emerald-400" />}
+                    </span>
+                    <span
+                      className="text-xs font-medium"
+                      style={{ color: isSelected ? activeColor : undefined }}
+                    >
+                      <span className={isSelected ? '' : 'text-slate-500'}>
+                        {isWinner ? 'Winner' : isLoser ? 'Lost' : 'Resolved'}
+                      </span>
+                    </span>
+
+                    {/* Active Indicator Bar */}
+                    {isSelected && (
+                      <div
+                        className="absolute bottom-0 left-0 right-0 h-0.5"
+                        style={{ backgroundColor: activeColor }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            // Dropdown for 4+ outcomes
+            <div className="p-4">
+              <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider mb-2 block">
+                Select Outcome
+              </label>
+              <select
+                value={selectedMarketId}
+                onChange={(e) => setSelectedMarketId(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-sm"
+              >
+                {allMarkets.map((m) => {
+                  const label = getOutcomeLabel(m);
+                  const isWinner = m.status === 'resolved' && m.outcome === 'yes';
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {label} {isWinner ? '✓ WINNER' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Content */}
       <div className="p-5 space-y-5">

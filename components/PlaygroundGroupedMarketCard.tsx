@@ -65,9 +65,6 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
   const anyResolved = markets.some(m => m.status === 'resolved');
   const activeMarkets = markets.filter(m => m.status === 'active');
 
-  // Find the winner if resolved
-  const winnerMarket = markets.find(m => m.status === 'resolved' && m.outcome === 'yes');
-
   const handleCardClick = () => {
     navigate(`/market/${primaryMarket.id}`);
   };
@@ -146,55 +143,50 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
 
       {/* Outcomes List */}
       <div className="px-4 pb-3 mt-auto">
-        {allResolved && winnerMarket ? (
-          // All resolved: Show winner banner
-          <div className="relative h-10 bg-green-500/20 rounded-md overflow-hidden border border-green-500/50">
-            <div className="absolute inset-0 flex items-center justify-center gap-2">
-              <Trophy size={16} className="text-green-400" />
-              <span className="font-bold text-green-400">
-                {getOutcomeLabel(winnerMarket.question)} WINS
-              </span>
-            </div>
-          </div>
-        ) : (
-          // Show outcome rows
-          <div className="space-y-0.5">
-            {sortedMarkets.map((m) => {
-              const label = getOutcomeLabel(m.question);
-              const price = priceData.get(m.id);
-              const probYes = price?.yesPrice ?? null;
-              const isResolved = m.status === 'resolved';
-              const isWinner = isResolved && m.outcome === 'yes';
-              const isLoser = isResolved && m.outcome === 'no';
+        <div className="space-y-0.5">
+          {sortedMarkets.map((m) => {
+            const label = getOutcomeLabel(m.question);
+            const price = priceData.get(m.id);
+            const probYes = price?.yesPrice ?? null;
+            const isResolved = m.status === 'resolved';
+            const isWinner = isResolved && m.outcome === 'yes';
+            const isLoser = isResolved && m.outcome === 'no';
 
-              return (
-                <div
-                  key={m.id}
-                  className={`flex items-center justify-between gap-2 px-2 py-0.5 rounded ${
-                    isWinner
-                      ? 'bg-green-500/10 border border-green-500/30'
-                      : isLoser
-                      ? 'bg-slate-800/50 opacity-50'
-                      : 'bg-slate-800/30'
-                  }`}
-                >
-                  {/* Left: Name */}
-                  <span className={`text-sm font-medium truncate flex-1 ${
-                    isWinner ? 'text-green-400' : isLoser ? 'text-slate-500' : 'text-slate-200'
-                  }`}>
-                    {label}
-                    {isWinner && <Trophy size={12} className="inline ml-1.5 text-green-400" />}
-                  </span>
+            return (
+              <div
+                key={m.id}
+                className={`flex items-center justify-between gap-2 px-2 py-0.5 rounded ${
+                  isLoser
+                    ? 'bg-slate-800/50 opacity-50'
+                    : 'bg-slate-800/30'
+                }`}
+              >
+                {/* Left: Name */}
+                <span className={`text-sm font-medium truncate flex-1 ${
+                  isWinner ? 'text-green-400' : isLoser ? 'text-slate-500' : 'text-slate-200'
+                }`}>
+                  {label}
+                  {isWinner && <Trophy size={12} className="inline ml-1.5 text-green-400" />}
+                </span>
 
-                  {/* Right: Percent & Buttons */}
-                  <div className="flex items-center gap-2">
-                    <span className={`text-sm font-bold w-10 text-right ${
-                      isWinner ? 'text-green-400' : isLoser ? 'text-slate-500' : 'text-white'
+                {/* Right: Resolution outcome or Percent & Buttons */}
+                <div className="flex items-center gap-2">
+                  {isResolved ? (
+                    // Resolved: Show outcome badge
+                    <span className={`px-3 py-1 rounded text-xs font-semibold text-center w-[80px] ${
+                      isWinner
+                        ? 'bg-market-yes/20 text-market-yes border border-market-yes/30'
+                        : 'bg-market-no/20 text-market-no border border-market-no/30'
                     }`}>
-                      {formatProb(probYes)}
+                      {isWinner ? 'YES wins' : 'NO wins'}
                     </span>
+                  ) : (
+                    // Active: Show probability + buttons
+                    <>
+                      <span className="text-sm font-bold text-white w-10 text-right">
+                        {formatProb(probYes)}
+                      </span>
 
-                    {!isResolved && (
                       <div className="flex gap-1">
                         <button
                           className="py-1 w-[44px] text-center bg-market-yes/10 hover:bg-market-yes/20 border border-market-yes/30 rounded text-xs font-semibold text-market-yes transition-colors"
@@ -219,13 +211,13 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
                           {hoveredButton === `${m.id}-no` ? formatProb(probYes !== null ? 1 - probYes : null) : 'No'}
                         </button>
                       </div>
-                    )}
-                  </div>
+                    </>
+                  )}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Resolve Section (Active markets only) */}

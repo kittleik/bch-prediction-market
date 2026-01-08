@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** January 6, 2026  
+**Last Updated:** January 8, 2026  
 **Status:** 🚧 In Development - Core functionality working on Chipnet  
 **Network:** Chipnet (testnet)  
 **Payment:** MUSD Stablecoin (CashToken)
@@ -437,6 +437,9 @@ npm run mint:tmusd
 - [x] **Mobile navigation menu** with slide-out drawer (hamburger menu)
 - [x] **Multi-outcome market detail view** with outcome switching, multi-line charts
 - [x] **Grouped market cards** displaying linked markets as single card with resolve-all
+- [x] **Multi-outcome redemption panel** with outcome selector tabs
+- [x] **Electrum provider reliability** with singleton pattern and retry logic
+- [x] **Resolved market indicators** showing winning outcome badge inline with title
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -704,6 +707,78 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 ---
 
 ## Recent Changes
+
+### January 7-8, 2026: Multi-Outcome Redemption & UI Polish
+
+**Feature: Multi-Outcome Redemption Panel**
+
+The RedemptionPanel now supports multi-outcome (linked) markets with outcome selector tabs, allowing users to redeem tokens from any submarket in a group.
+
+**Implementation:**
+- Added `relatedMarkets` prop to pass sibling markets
+- Added `selectedMarketId` state for outcome switching
+- Market selector tabs match TradeForm styling (full-width grid with indicator bars)
+- Winner marked with trophy icon, losers shown with "Lost" status
+- Holdings auto-refresh when switching between outcomes
+
+**UI:**
+```
+┌────────────────────────────────────┐
+│        🏆 Draw Won                 │
+│       Market Resolved              │
+├────────────────────────────────────┤
+│  [Fulham] [Draw 🏆] [Chelsea]      │  ← Outcome tabs
+├────────────────────────────────────┤
+│  Your Position: 5 YES tokens       │
+│  [Redeem button]                   │
+└────────────────────────────────────┘
+```
+
+**Feature: Electrum Provider Reliability**
+
+Fixed WebSocket connection failures when fetching token holdings in RedemptionPanel.
+
+**Changes:**
+- Use `getElectrumProvider()` singleton instead of creating new provider each time
+- Added retry logic with exponential backoff (1s, 2s, 4s delays)
+- Graceful error handling after 3 failed attempts
+
+**Feature: Resolved Market Status Badge**
+
+The market detail page now shows the resolution status inline with the market title.
+
+**Display:**
+- Trophy icon with winning outcome label (e.g., "🏆 Draw Wins")
+- For binary markets: Shows "YES" or "NO"
+- For multi-outcome markets: Shows winning outcome label
+- Styled with emerald accent and rounded-lg shape
+
+**Fix: Dropdown Portal Stacking Context**
+
+Fixed interaction bug where clicking inside dropdowns would close them.
+
+**Root Cause:** Backdrop was portaled to document.body, but dropdown content remained inside nav's stacking context (created by `backdrop-filter`).
+
+**Fix:** Portal BOTH backdrop AND dropdown content to document.body with calculated positioning.
+
+**Fix: YES/NO Wins Badge Sizing**
+
+Made "YES wins" and "NO wins" badges in market cards consistent width (80px) so text doesn't wrap to multiple lines.
+
+**Fix: Dynamic Footer Year**
+
+Changed footer from hardcoded "2025" to `{new Date().getFullYear()}` for automatic year updates.
+
+**Files Changed:**
+- `components/RedemptionPanel.tsx` - Multi-outcome support, Electrum retry logic
+- `components/MarketDetail.tsx` - Pass relatedMarkets to RedemptionPanel, resolved status badge
+- `components/Navbar.tsx` - Portal both backdrop and dropdown content
+- `components/PortfolioDropdown.tsx` - Portal both backdrop and dropdown content
+- `components/PlaygroundGroupedMarketCard.tsx` - Badge sizing (w-[80px])
+- `components/MarketCard.tsx` - Badge sizing (w-[80px])
+- `App.tsx` - Dynamic footer year
+
+---
 
 ### January 6, 2026: Continuous Price Charts & Per-Submarket Tabs
 
@@ -1138,4 +1213,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: January 6, 2026*
+*Report generated: January 8, 2026*

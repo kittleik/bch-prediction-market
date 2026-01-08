@@ -92,27 +92,43 @@ const MarketCard: React.FC<MarketCardProps> = ({ markets, onClick }) => {
               const label = m.outcomeLabel ||
                 m.question.match(/Does ["'](.+?)["'] win/i)?.[1] ||
                 m.question;
+              const isResolved = m.status === 'resolved';
+              const isLoser = isResolved && m.outcome === 'no';
               return (
-              <div key={m.id} className="flex items-center justify-between gap-3">
+              <div key={m.id} className={`flex items-center justify-between gap-3 ${isLoser ? 'opacity-60' : ''}`}>
                 {/* Left: Name */}
                 <span className="text-sm font-medium text-slate-200 truncate flex-1">
                   {label}
                 </span>
 
-                {/* Right: Percent & Buttons */}
+                {/* Right: Resolution outcome or Percent & Buttons */}
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-white w-10 text-right">
-                    {formatProb(m.probYes)}
-                  </span>
-                  
-                  <div className="flex gap-1">
-                    <button className="px-3 py-1 bg-market-yes/10 hover:bg-market-yes/20 border border-market-yes/30 rounded text-xs font-semibold text-market-yes transition-colors">
-                      Yes
-                    </button>
-                    <button className="px-3 py-1 bg-market-no/10 hover:bg-market-no/20 border border-market-no/30 rounded text-xs font-semibold text-market-no transition-colors">
-                      No
-                    </button>
-                  </div>
+                  {isResolved ? (
+                    // Resolved: Show outcome badge
+                    <span className={`px-3 py-1 rounded text-xs font-semibold text-center w-[80px] ${
+                      m.outcome === 'yes'
+                        ? 'bg-market-yes/20 text-market-yes border border-market-yes/30'
+                        : 'bg-market-no/20 text-market-no border border-market-no/30'
+                    }`}>
+                      {m.outcome === 'yes' ? 'YES wins' : 'NO wins'}
+                    </span>
+                  ) : (
+                    // Active: Show probability + buttons
+                    <>
+                      <span className="text-sm font-bold text-white w-10 text-right">
+                        {formatProb(m.probYes)}
+                      </span>
+
+                      <div className="flex gap-1">
+                        <button className="px-3 py-1 bg-market-yes/10 hover:bg-market-yes/20 border border-market-yes/30 rounded text-xs font-semibold text-market-yes transition-colors">
+                          Yes
+                        </button>
+                        <button className="px-3 py-1 bg-market-no/10 hover:bg-market-no/20 border border-market-no/30 rounded text-xs font-semibold text-market-no transition-colors">
+                          No
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
               );

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
 import Button from './Button';
@@ -64,6 +64,19 @@ const Navbar: React.FC = () => {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, right: 0 });
+  const walletButtonRef = useRef<HTMLButtonElement>(null);
+
+  const handleWalletDropdownToggle = () => {
+    if (!isDropdownOpen && walletButtonRef.current) {
+      const rect = walletButtonRef.current.getBoundingClientRect();
+      setDropdownPosition({
+        top: rect.bottom + 8,
+        right: window.innerWidth - rect.right,
+      });
+    }
+    setIsDropdownOpen(!isDropdownOpen);
+  };
 
   const handleConnectClick = () => {
     setIsModalOpen(true);
@@ -165,7 +178,8 @@ const Navbar: React.FC = () => {
             {isConnected && displayAddress ? (
               <div className="relative hidden md:block">
                 <button
-                  onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+                  ref={walletButtonRef}
+                  onClick={handleWalletDropdownToggle}
                   className="flex items-center gap-2 bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-lg px-3 py-1.5 transition-colors"
                 >
                   <div className="w-2 h-2 rounded-full bg-bch-green animate-pulse"></div>
@@ -173,19 +187,19 @@ const Navbar: React.FC = () => {
                   <ChevronDown size={14} className={`text-slate-400 transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
                 </button>
 
-                {/* Dropdown Menu */}
-                {isDropdownOpen && (
+                {/* Dropdown Menu - rendered via portal to escape nav's stacking context */}
+                {isDropdownOpen && createPortal(
                   <>
-                    {/* Backdrop to close dropdown - rendered via portal to escape nav's stacking context */}
-                    {createPortal(
-                      <div
-                        className="fixed inset-0 z-[99]"
-                        onClick={() => setIsDropdownOpen(false)}
-                      />,
-                      document.body
-                    )}
+                    {/* Backdrop to close dropdown */}
+                    <div
+                      className="fixed inset-0 z-[99]"
+                      onClick={() => setIsDropdownOpen(false)}
+                    />
 
-                    <div className="absolute right-0 top-full mt-2 w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-[101] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+                    <div
+                      className="fixed w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-[100] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200"
+                      style={{ top: dropdownPosition.top, right: dropdownPosition.right }}
+                    >
                       {/* Full Address */}
                       <div className="p-3 border-b border-slate-700">
                         <p className="text-xs text-slate-500 mb-1">Connected Address</p>
@@ -217,7 +231,8 @@ const Navbar: React.FC = () => {
                         <span className="text-sm font-medium">Disconnect</span>
                       </button>
                     </div>
-                  </>
+                  </>,
+                  document.body
                 )}
               </div>
             ) : (

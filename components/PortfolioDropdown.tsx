@@ -5,7 +5,7 @@
  * with a link to the full Portfolio page.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -50,6 +50,19 @@ const PortfolioDropdown: React.FC = () => {
   const [tokenCount, setTokenCount] = useState(0);
   const [orderCount, setOrderCount] = useState(0);
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, right: 0 });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const handleToggle = () => {
+    if (!isOpen && triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      setDropdownPosition({
+        top: rect.bottom + 8,
+        right: window.innerWidth - rect.right,
+      });
+    }
+    setIsOpen(!isOpen);
+  };
 
   // Fetch markets on mount
   useEffect(() => {
@@ -157,7 +170,8 @@ const PortfolioDropdown: React.FC = () => {
     <div className="relative hidden md:block">
       {/* Trigger Button */}
       <button
-        onClick={() => setIsOpen(!isOpen)}
+        ref={triggerRef}
+        onClick={handleToggle}
         className="flex items-center gap-2 bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-lg px-3 py-1.5 transition-colors"
       >
         <Briefcase size={16} className="text-slate-400" />
@@ -170,19 +184,19 @@ const PortfolioDropdown: React.FC = () => {
         />
       </button>
 
-      {/* Dropdown Panel */}
-      {isOpen && (
+      {/* Dropdown Panel - rendered via portal to escape nav's stacking context */}
+      {isOpen && createPortal(
         <>
-          {/* Backdrop - rendered via portal to escape nav's stacking context */}
-          {createPortal(
-            <div
-              className="fixed inset-0 z-[99]"
-              onClick={() => setIsOpen(false)}
-            />,
-            document.body
-          )}
+          {/* Backdrop to close dropdown */}
+          <div
+            className="fixed inset-0 z-[99]"
+            onClick={() => setIsOpen(false)}
+          />
 
-          <div className="absolute right-0 top-full mt-2 w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-[101] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+          <div
+            className="fixed w-64 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-[100] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200"
+            style={{ top: dropdownPosition.top, right: dropdownPosition.right }}
+          >
             {/* Header */}
             <div className="p-3 border-b border-slate-700 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2">
@@ -252,7 +266,8 @@ const PortfolioDropdown: React.FC = () => {
               </button>
             </div>
           </div>
-        </>
+        </>,
+        document.body
       )}
     </div>
   );

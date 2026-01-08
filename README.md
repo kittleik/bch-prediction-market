@@ -28,35 +28,35 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    MARKET CREATION (Instant)                        │
-│  Coordinator creates market with pre-minted token supply:          │
-│  • 1 billion YES tokens + 1 billion NO tokens at genesis           │
-│  • Contract deployed with state NFT                                │
-│  • All tokens held by coordinator for distribution                 │
-│  → Market IMMEDIATELY ACTIVE for trading                           │
+│  Coordinator creates market with pre-minted token supply:           │
+│  • 1 billion YES tokens + 1 billion NO tokens at genesis            │
+│  • Contract deployed with state NFT                                 │
+│  • All tokens held by coordinator for distribution                  │
+│  → Market IMMEDIATELY ACTIVE for trading                            │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    CROSS-BOOK MATCHING                              │
-│  When YES BUY + NO BUY orders sum to >= $1.00:                     │
-│  • Orderbook detects complementary match                           │
-│  • Coordinator distributes tokens from pre-minted supply           │
-│  • Both buyers receive their outcome tokens                        │
+│  When YES BUY + NO BUY orders sum to >= $1.00:                      │
+│  • Orderbook detects complementary match                            │
+│  • Coordinator distributes tokens from pre-minted supply            │
+│  • Both buyers receive their outcome tokens                         │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    SECONDARY TRADING (Order Book)                   │
-│  • Central Limit Order Book for YES/NO tokens                      │
-│  • Covenant-locked orders for trustless trading                    │
-│  • Atomic swaps between buy/sell orders                            │
+│  • Central Limit Order Book for YES/NO tokens                       │
+│  • Covenant-locked orders for trustless trading                     │
+│  • Atomic swaps between buy/sell orders                             │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    RESOLUTION & REDEMPTION                          │
-│  • Oracle resolves market (YES or NO wins)                         │
-│  • Winners redeem tokens for MUSD (1 MUSD per token)               │
+│  • Oracle resolves market (YES or NO wins)                          │
+│  • Winners redeem tokens for MUSD (1 MUSD per token)                │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -100,17 +100,18 @@ For events with multiple mutually exclusive outcomes (elections, World Cup, etc.
 ```
 "Who wins the 2024 Election?" (4 candidates)
 
-                    ┌─────────────────────────────────────┐
-                    │       LINKED MARKETS GROUP          │
-                    └─────────────────────────────────────┘
-                                     │
-     ┌──────────────┬───────────────┼───────────────┬──────────────┐
-     ▼              ▼               ▼               ▼
-┌─────────┐   ┌─────────┐   ┌─────────┐   ┌─────────────────┐
-│Market A │   │Market B │   │Market C │   │    Market D     │
-│"A wins?"│   │"B wins?"│   │"C wins?"│   │   "D wins?"     │
-│ YES/NO  │   │ YES/NO  │   │ YES/NO  │   │    YES/NO       │
-└─────────┘   └─────────┘   └─────────┘   └─────────────────┘
+                        ┌─────────────────────────────────────┐
+                        │       LINKED MARKETS GROUP          │
+                        └─────────────────────────────────────┘
+                                       │
+                                       ▼
+              ┌──────────────────┬──────────────────┬──────────────────┐
+              ▼                  ▼                  ▼                  ▼
+   ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+   │     Market A     │ │     Market B     │ │     Market C     │ │     Market D     │
+   │    "A wins?"     │ │    "B wins?"     │ │    "C wins?"     │ │    "D wins?"     │
+   │     YES/NO       │ │     YES/NO       │ │     YES/NO       │ │      YES/NO      │
+   └──────────────────┘ └──────────────────┘ └──────────────────┘ └──────────────────┘
 
 Resolution: If B wins → Market B: YES wins, Markets A/C/D: NO wins
 ```
@@ -332,6 +333,8 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - **Frontend redemption UI** with WalletConnect user signing
 - **Portfolio page** with holdings, open orders, and order history (mobile-responsive)
 - **Grouped market cards** displaying linked markets as single card with resolve-all functionality
+- **Multi-outcome redemption panel** with outcome selector tabs for redeeming tokens from any submarket
+- **Resolved market indicators** showing winning outcome badge inline with market title
 
 ### 📋 Planned
 - Production deployment with mainnet MUSD

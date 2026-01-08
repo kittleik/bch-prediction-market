@@ -10,7 +10,7 @@ import RedemptionPanel from './RedemptionPanel';
 import StrandedOrdersPanel from './StrandedOrdersPanel';
 import { getOrderBook, getMultiOutcomeHistory } from '../constants';
 import { getMarketPriceHistory, PriceHistoryPoint } from '../src/services/orderBookApi';
-import { ArrowLeft, Share2, Star, Info, BarChart3, Tag, Layers, Calendar } from 'lucide-react';
+import { ArrowLeft, Share2, Star, Info, BarChart3, Tag, Layers, Calendar, Trophy, CheckCircle2 } from 'lucide-react';
 import Button from './Button';
 import { getOutcomeColor } from '../src/utils/outcomeColors';
 
@@ -306,9 +306,31 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
           <div className="flex items-start gap-4">
             <div>
               {/* Show group title if part of a group, otherwise show the question */}
-              <h1 className="text-2xl font-bold text-white mb-2 leading-tight">
-                {market.groupTitle || market.groupName || market.question}
-              </h1>
+              <div className="flex items-center gap-3 mb-2 flex-wrap">
+                <h1 className="text-2xl font-bold text-white leading-tight">
+                  {market.groupTitle || market.groupName || market.question}
+                </h1>
+
+                {/* Resolved Status Badge (inline with title) */}
+                {market.status === 'resolved' && (() => {
+                  // For multi-outcome markets, find the winning outcome
+                  const allMarkets = [market, ...relatedMarkets];
+                  const winningMarket = allMarkets.find(m => m.outcome === 'yes');
+                  const isMultiOutcome = allMarkets.length > 1 && market.isPartOfGroup;
+
+                  // Get winning label
+                  const winnerLabel = winningMarket?.outcomeLabel ||
+                    winningMarket?.question.match(/Does ["'](.+?)["'] win/i)?.[1] ||
+                    (market.outcome === 'yes' ? 'YES' : 'NO');
+
+                  return (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-900/40 border border-emerald-700/50 rounded-lg text-emerald-400 text-sm font-medium whitespace-nowrap">
+                      <Trophy size={14} />
+                      {isMultiOutcome ? `${winnerLabel} Wins` : (market.outcome === 'yes' ? 'YES' : 'NO')}
+                    </span>
+                  );
+                })()}
+              </div>
 
               <div className="flex items-center flex-wrap gap-x-4 gap-y-2 text-sm text-slate-400">
                 {/* Category Badge */}
@@ -412,6 +434,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             <>
               <RedemptionPanel
                 market={market}
+                relatedMarkets={relatedMarkets}
                 yesTokenCategory={yesTokenCategory}
                 noTokenCategory={noTokenCategory}
               />
