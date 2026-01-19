@@ -100,7 +100,7 @@ export function useSettlement(): UseSettlementResult {
 // Settlement API
 // =============================================================================
 
-const ORDER_BOOK_API = import.meta.env.VITE_ORDERBOOK_API || 'http://localhost:3000';
+const ORDER_BOOK_API = import.meta.env.VITE_ORDERBOOK_API || 'http://localhost:3003';
 
 /**
  * Notify the order book that a settlement was completed

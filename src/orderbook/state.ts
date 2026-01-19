@@ -14,7 +14,7 @@ import type { BookOrder, PendingMatch } from './types.js';
 // =============================================================================
 
 /** Coordinator API URL */
-export const COORDINATOR_URL = 'http://localhost:3002';
+export const COORDINATOR_URL = process.env.COORDINATOR_URL || 'http://localhost:3002';
 
 /** Covenant locking requirements */
 export const REQUIRE_COVENANT_LOCK_ACTIVE = false; // For secondary trading (existing tokens)

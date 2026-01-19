@@ -9,6 +9,8 @@ import {
   RedemptionRecord,
 } from '../src/services/coordinatorApi';
 
+const COORDINATOR_URL = import.meta.env.VITE_COORDINATOR_API || 'http://localhost:3002';
+
 interface RedemptionPanelProps {
   market: Market;
   relatedMarkets?: Market[];
@@ -264,7 +266,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
         console.log(`[RedemptionPanel] Preparing UTXO ${i + 1}/${winningUtxos.length}: ${utxo.txid}:${utxo.vout}`);
 
         // Step 1: Get the prepared transaction from coordinator
-        const prepareResponse = await fetch(`http://localhost:3002/markets/${selectedMarket.id}/prepare-redemption`, {
+        const prepareResponse = await fetch(`${COORDINATOR_URL}/markets/${selectedMarket.id}/prepare-redemption`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

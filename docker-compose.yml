@@ -70,6 +70,7 @@ services:
     environment:
       - NODE_ENV=development
       - MONGO_URI=${MONGO_URI}
+      - COORDINATOR_URL=http://coordinator:3002
     command: ["npx", "tsx", "scripts/start-orderbook.ts", "3003"]
     networks:
       - bch-predict-network

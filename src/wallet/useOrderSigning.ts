@@ -137,7 +137,7 @@ export function useOrderSigning(): UseOrderSigningResult {
 // Order Submission API
 // =============================================================================
 
-const ORDER_BOOK_API = import.meta.env.VITE_ORDERBOOK_API || 'http://localhost:3000';
+const ORDER_BOOK_API = import.meta.env.VITE_ORDERBOOK_API || 'http://localhost:3003';
 
 /**
  * Submit a signed order to the order book API

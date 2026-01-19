@@ -239,19 +239,18 @@ export async function verifyMintingOrderCovenant(
 
 /**
  * Get the coordinator's public key hash
- * 
+ *
  * This should match the coordinator that will fill MintingOrder covenants.
- * In production, this would be fetched from a config endpoint.
+ * Fetches from the coordinator API using the configured URL.
  */
 export async function getCoordinatorPkh(): Promise<string> {
-  // Hardcoded for now - should match the alice wallet used by coordinator
-  // This is the PKH of the coordinator's signing key
-  // TODO: Fetch from coordinator API
-  const COORDINATOR_PKH = '0000000000000000000000000000000000000000'; // Placeholder
-  
-  // Try to fetch from coordinator
+  const COORDINATOR_PKH = '0000000000000000000000000000000000000000'; // Fallback placeholder
+
+  // Use the same env var as coordinatorApi.ts
+  const COORDINATOR_URL = import.meta.env.VITE_COORDINATOR_API || 'http://localhost:3002';
+
   try {
-    const response = await fetch('http://localhost:3002/config');
+    const response = await fetch(`${COORDINATOR_URL}/config`);
     if (response.ok) {
       const config = await response.json();
       if (config.coordinatorPkh) {
@@ -261,7 +260,7 @@ export async function getCoordinatorPkh(): Promise<string> {
   } catch {
     // Fall through to default
   }
-  
+
   console.warn('[MintingOrder] Using default coordinator PKH - ensure coordinator is configured correctly');
   return COORDINATOR_PKH;
 }

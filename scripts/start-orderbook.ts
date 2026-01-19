@@ -13,6 +13,7 @@
 import { serve } from '@hono/node-server';
 import { app, orderBookManager, loadPendingOrdersFromDb, loadActiveMarketsFromDb, loadLockedOrdersIntoOrderBook } from '../src/orderbook/server.js';
 import { OrderSide, OrderTokenType } from '../src/sdk/types.js';
+import { COORDINATOR_URL } from '../src/orderbook/state.js';
 
 // =============================================================================
 // Configuration
@@ -59,6 +60,37 @@ const server = serve({
   port: PORT,
 });
 
+// Check coordinator connectivity (non-blocking, with retries)
+async function checkCoordinatorConnectivity(): Promise<void> {
+  console.log(`📡 Coordinator URL: ${COORDINATOR_URL}`);
+
+  const maxRetries = 5;
+  const retryDelay = 3000; // 3 seconds between retries
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(`${COORDINATOR_URL}/`, {
+        signal: AbortSignal.timeout(5000), // 5 second timeout
+      });
+      if (response.ok) {
+        console.log(`✅ Coordinator connected (attempt ${attempt}/${maxRetries})`);
+        return;
+      }
+      console.warn(`⚠️  Coordinator returned ${response.status} (attempt ${attempt}/${maxRetries})`);
+    } catch (err: any) {
+      const reason = err.cause?.code || err.message || 'unknown error';
+      console.warn(`⚠️  Coordinator unreachable: ${reason} (attempt ${attempt}/${maxRetries})`);
+    }
+
+    if (attempt < maxRetries) {
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
+    }
+  }
+
+  console.error(`❌ WARNING: Could not connect to coordinator at ${COORDINATOR_URL}`);
+  console.error(`   Order matching/distribution will fail until coordinator is available.`);
+}
+
 // Load data from MongoDB on startup
 async function loadStartupData() {
   try {
@@ -72,6 +104,9 @@ async function loadStartupData() {
     await loadLockedOrdersIntoOrderBook();
 
     console.log(`🚀 Server running at http://localhost:${PORT}`);
+
+    // 4. Check coordinator connectivity (non-blocking)
+    checkCoordinatorConnectivity();
   } catch (err) {
     console.error('Failed to load startup data:', err);
     console.log(`🚀 Server running at http://localhost:${PORT}`);
@@ -100,15 +135,39 @@ REST API Endpoints:
 // Status Reporting
 // =============================================================================
 
+// Track coordinator status for periodic checks
+let coordinatorHealthy = false;
+
 // Log status every 30 seconds
-setInterval(() => {
+setInterval(async () => {
   const markets = orderBookManager.listMarkets();
-  console.log(`\n📊 Status: ${markets.length} markets registered`);
-  
+
+  // Quick coordinator health check
+  try {
+    const response = await fetch(`${COORDINATOR_URL}/`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    const nowHealthy = response.ok;
+    if (nowHealthy && !coordinatorHealthy) {
+      console.log(`✅ Coordinator connection restored`);
+    } else if (!nowHealthy && coordinatorHealthy) {
+      console.warn(`⚠️  Coordinator returned ${response.status}`);
+    }
+    coordinatorHealthy = nowHealthy;
+  } catch {
+    if (coordinatorHealthy) {
+      console.error(`❌ Lost connection to coordinator at ${COORDINATOR_URL}`);
+    }
+    coordinatorHealthy = false;
+  }
+
+  const coordStatus = coordinatorHealthy ? '✓' : '✗';
+  console.log(`\n📊 Status: ${markets.length} markets | coordinator: ${coordStatus}`);
+
   for (const marketId of markets) {
     const market = orderBookManager.getMarket(marketId);
     if (!market) continue;
-    
+
     const summary = market.getSummary();
     console.log(`   ${marketId}: YES ${summary.yesSnapshot.bestBid ?? '-'}/${summary.yesSnapshot.bestAsk ?? '-'}, NO ${summary.noSnapshot.bestBid ?? '-'}/${summary.noSnapshot.bestAsk ?? '-'}`);
   }
