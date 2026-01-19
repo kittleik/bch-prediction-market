@@ -192,7 +192,15 @@ marketRoutes.post('/', async (c) => {
     console.log('[Coordinator] Building genesis transaction with full supply...');
 
     // Get UTXOs for genesis
-    const allUtxos = await provider.getUtxos(coordinator.address);
+    console.log('[Coordinator] Fetching UTXOs for genesis...');
+    let allUtxos;
+    try {
+      allUtxos = await provider.getUtxos(coordinator.address);
+      console.log(`[Coordinator] Got ${allUtxos.length} UTXOs`);
+    } catch (err) {
+      console.error('[Coordinator] getUtxos failed:', err);
+      return c.json({ error: 'Failed to fetch UTXOs', details: String(err) }, 500);
+    }
 
     // Find the pre-genesis UTXOs
     const yesPreGenesisUtxo = allUtxos.find(u => u.txid === yesPreGenesisTxid && u.vout === 0);
@@ -207,15 +215,34 @@ marketRoutes.post('/', async (c) => {
     }
 
     // Find funding UTXO for dust outputs
+    // Only exclude the specific pre-genesis UTXOs (vout 0), not their change outputs
     const fundingUtxo = allUtxos.find(u =>
       !u.token &&
       u.satoshis >= 10000n &&
-      u.txid !== yesPreGenesisTxid &&
-      u.txid !== noPreGenesisTxid
+      !(u.txid === yesPreGenesisTxid && u.vout === 0) &&
+      !(u.txid === noPreGenesisTxid && u.vout === 0)
     );
 
     if (!fundingUtxo) {
-      return c.json({ error: 'Coordinator needs BCH for genesis transaction' }, 500);
+      // Debug info for better error message
+      const pureUtxos = allUtxos.filter(u => !u.token);
+      const largeEnough = pureUtxos.filter(u => u.satoshis >= 10000n);
+      const notPreGenesis = largeEnough.filter(u =>
+        u.txid !== yesPreGenesisTxid && u.txid !== noPreGenesisTxid
+      );
+      const debug = {
+        totalUtxos: allUtxos.length,
+        pureUtxos: pureUtxos.length,
+        largeEnough: largeEnough.length,
+        notPreGenesis: notPreGenesis.length,
+        yesPreGenesisTxid,
+        noPreGenesisTxid,
+      };
+      console.error('[Coordinator] No funding UTXO found:', debug);
+      return c.json({
+        error: 'No suitable funding UTXO found for genesis transaction',
+        debug,
+      }, 500);
     }
 
     // Create the contract for this market (used for resolution)
