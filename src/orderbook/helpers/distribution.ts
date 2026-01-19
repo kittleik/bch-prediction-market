@@ -6,7 +6,7 @@
 
 import { MintingMatch } from '../OrderBook.js';
 import { COORDINATOR_URL } from '../state.js';
-import type { DbMintingMatch } from '../../db/index.js';
+import { type DbMintingMatch, getMarket } from '../../db/index.js';
 
 /**
  * Execute a distribution match via the coordinator
@@ -108,6 +108,14 @@ export async function executeDistributionFromDb(
   console.log(`[Distribution]   YES buyer: ${match.yesOrder.maker}`);
   console.log(`[Distribution]   NO buyer: ${match.noOrder.maker}`);
 
+  // Fetch market to get token categories as fallback for old orders
+  const market = await getMarket(marketId);
+  const yesTokenCategory = match.yesOrder.covenant_token_category || market?.yes_category || null;
+  const noTokenCategory = match.noOrder.covenant_token_category || market?.no_category || null;
+
+  console.log(`[Distribution]   YES tokenCategory: ${yesTokenCategory} (from ${match.yesOrder.covenant_token_category ? 'order' : 'market'})`);
+  console.log(`[Distribution]   NO tokenCategory: ${noTokenCategory} (from ${match.noOrder.covenant_token_category ? 'order' : 'market'})`);
+
   // Build covenant info from database Order (snake_case fields)
   const yesCovenant = match.yesOrder.covenant_address ? {
     lockTxid: match.yesOrder.lock_txid,
@@ -116,7 +124,7 @@ export async function executeDistributionFromDb(
     makerPkh: match.yesOrder.maker_pkh,
     price: match.yesOrder.price,  // Use order price for covenant
     orderId: match.yesOrder.id,
-    tokenCategory: match.yesOrder.covenant_token_category,
+    tokenCategory: yesTokenCategory,
   } : undefined;
 
   const noCovenant = match.noOrder.covenant_address ? {
@@ -126,7 +134,7 @@ export async function executeDistributionFromDb(
     makerPkh: match.noOrder.maker_pkh,
     price: match.noOrder.price,  // Use order price for covenant
     orderId: match.noOrder.id,
-    tokenCategory: match.noOrder.covenant_token_category,
+    tokenCategory: noTokenCategory,
   } : undefined;
 
   if (yesCovenant) {
