@@ -98,3 +98,63 @@ while (residualAmount > 0n) {
 ## Files to Modify
 
 1. `src/orderbook/routes/orders.ts` - Add continuation loop after partial fills
+
+---
+
+## Implemented Fix
+
+**Commit:** `4470d1e` (2025-01-19)
+
+### Changes Made
+
+#### 1. `src/orderbook/routes/orders.ts`
+
+Replaced the single-match `if` block with a `while` loop that continues matching until no more valid matches exist:
+
+```typescript
+// Continue matching while there are valid matches
+while (mintingMatches.length > 0) {
+  const bestMatch = mintingMatches[0];
+
+  // Execute distribution...
+  const distResult = await executeDistribution(body.marketId, bestMatch);
+
+  // Update filled amounts and statuses...
+
+  // Re-check for more matches after this execution
+  mintingMatches = market.findMintingMatches();
+}
+```
+
+Key additions:
+- Tracks all executed matches in `executedMatches` array for response
+- Breaks out of loop on distribution error to prevent infinite retry
+- Broadcasts orderbook updates once after all matches complete (not per-match)
+- Logs total match count on completion
+
+#### 2. `src/orderbook/OrderBook.ts`
+
+Updated `getOpenBids()` and `getOpenAsks()` to include partially filled orders:
+
+```typescript
+// Before (bug):
+getOpenBids(): BookOrder[] {
+  return this.bids.filter(o => o.status === OrderStatus.Open);
+}
+
+// After (fix):
+getOpenBids(): BookOrder[] {
+  return this.bids.filter(o =>
+    (o.status === OrderStatus.Open || o.status === OrderStatus.PartiallyFilled) &&
+    (o.amount - (o.filledAmount ?? 0n)) > 0n
+  );
+}
+```
+
+This ensures that after a partial fill, orders with remaining amounts are still returned by `findMintingMatches()` for continued matching.
+
+### Why Both Changes Were Needed
+
+1. **The loop alone wasn't sufficient** - After the first match, orders were marked as `PartiallyFilled`, but `getOpenBids()` only returned `Open` orders. The loop would immediately exit because `findMintingMatches()` returned no results.
+
+2. **The filter fix alone wasn't sufficient** - Even if partially filled orders were visible, without the loop, only one match would execute per order submission.
