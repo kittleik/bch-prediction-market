@@ -920,38 +920,63 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const yesResult = await yesTx.send();
         yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
       } else {
-        // Fill the BuyOrder covenant using BuyOrder.fill()
+        // Fill the BuyOrder covenant using BuyOrder.fill() with price improvement
         //
-        // BuyOrder.fill() expects:
+        // BuyOrder.fill(fillAmount, effectivePrice) expects:
         // - Input 0: BuyOrder covenant (MUSD locked)
         // - Input 1: Filler's outcome tokens (coordinator's YES tokens)
         // - Input 2+: BCH for fees (optional)
         //
-        // For FULL fill:
+        // For FULL fill (no improvement):
         // - Output 0: Outcome tokens to maker (buyer)
         // - Output 1: MUSD to filler (coordinator)
         //
-        // For PARTIAL fill:
+        // For FULL fill (with improvement):
+        // - Output 0: Outcome tokens to maker (buyer)
+        // - Output 1: MUSD to filler (coordinator) - effective amount
+        // - Output 2: MUSD improvement to maker
+        //
+        // For PARTIAL fill (no improvement):
         // - Output 0: Covenant continues with remaining MUSD
         // - Output 1: Outcome tokens to maker (buyer)
         // - Output 2: MUSD to filler (coordinator)
+        //
+        // For PARTIAL fill (with improvement):
+        // - Output 0: Covenant continues with remaining MUSD
+        // - Output 1: Outcome tokens to maker (buyer)
+        // - Output 2: MUSD to filler (coordinator) - effective amount
+        // - Output 3: MUSD improvement to maker
 
         const covenantMusd = covenantUtxo.token?.amount || 0n;
 
-        // CRITICAL: Calculate MUSD the same way the contract does!
-        // Contract formula: musdAmount = (fillAmount * pricePerShare) / 10,000,000
-        // Where pricePerShare is in PRICE_SCALE format (100M = $1.00)
-        const contractMusdAmount = (tokenAmount * pricePerToken) / 10000000n;
-        const remainingMusd = covenantMusd - contractMusdAmount;
-        const isPartialFill = remainingMusd > 0n;
+        // Calculate limit MUSD (at maker's limit price)
+        const limitMusdAmount = (tokenAmount * pricePerToken) / 10000000n;
 
-        // Use contract's MUSD calculation for the fill
-        const fillMusdAmount = contractMusdAmount;
+        // Calculate effective MUSD (from orderbook's price improvement calculation)
+        // If yesMusdAmount is provided, use it as the effective amount
+        const effectiveMusdAmount = yesMusdAmount ? BigInt(yesMusdAmount) : limitMusdAmount;
+
+        // Calculate effective price from the effective MUSD amount
+        // effectivePrice = (effectiveMusdAmount * 10000000) / tokenAmount
+        const effectivePrice = tokenAmount > 0n ? (effectiveMusdAmount * 10000000n) / tokenAmount : pricePerToken;
+
+        // Price improvement = limit - effective (returned to maker)
+        const improvementAmount = limitMusdAmount - effectiveMusdAmount;
+        const hasImprovement = improvementAmount > 0n;
+
+        // Remaining MUSD for covenant continuation (based on limit price)
+        const remainingMusd = covenantMusd - limitMusdAmount;
+        const isPartialFill = remainingMusd > 0n;
 
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
         console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
-        console.log(`[Coordinator]   Price per share (PRICE_SCALE): ${pricePerToken}`);
-        console.log(`[Coordinator]   MUSD to collect (contract formula): ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Limit price (PRICE_SCALE): ${pricePerToken}`);
+        console.log(`[Coordinator]   Effective price (PRICE_SCALE): ${effectivePrice}`);
+        console.log(`[Coordinator]   Limit MUSD: ${formatMusd(limitMusdAmount)}`);
+        console.log(`[Coordinator]   Effective MUSD to collect: ${formatMusd(effectiveMusdAmount)}`);
+        if (hasImprovement) {
+          console.log(`[Coordinator]   💰 Price improvement: ${formatMusd(improvementAmount)} MUSD returned to maker`);
+        }
         console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
 
@@ -963,16 +988,28 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
         }
 
+        // Derive maker's regular address (for improvement refund)
+        // The makerPkhBytes is from yesCovenant.makerPkh
+        const yesMakerAddrResult = encodeCashAddress({
+          prefix: 'bchtest',
+          type: CashAddressType.p2pkhWithTokens,
+          payload: makerPkhBytes,
+        });
+        const yesMakerAddr = typeof yesMakerAddrResult === 'string'
+          ? yesMakerAddrResult
+          : (yesMakerAddrResult as any).address;
+
         // Build fill transaction using new TransactionBuilder API
+        // Pass effectivePrice to the fill function
         let fillTx = new TransactionBuilder({ provider })
-          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount))
+          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount, effectivePrice))
           .addInput(yesTokenUtxo, sigTemplate.unlockP2PKH())
           .addInput(feeUtxo, sigTemplate.unlockP2PKH());
 
         // Use MUSD category directly from covenant UTXO (same format as provider returns)
         const musdCategory = covenantUtxo.token!.category;
 
-        // Build outputs based on full vs partial fill
+        // Build outputs based on full vs partial fill and price improvement
         // IMPORTANT: Must use yesBuyerTokenAddr (derived from contract's makerTokenPkh)
         // NOT yesTokenAddr (from request), because the contract verifies the output
         // matches the P2PKH built from makerTokenPkh
@@ -997,15 +1034,27 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 2: MUSD to coordinator
+            // Output 2: MUSD to coordinator (effective amount)
             .addOutput({
               to: coordinator.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory,
-                amount: fillMusdAmount,
+                amount: effectiveMusdAmount,
               },
             });
+
+          // Output 3: Price improvement to maker (if any)
+          if (hasImprovement) {
+            fillTx = fillTx.addOutput({
+              to: yesMakerAddr,
+              amount: 1000n,
+              token: {
+                category: musdCategory,
+                amount: improvementAmount,
+              },
+            });
+          }
         } else {
           // Full fill: covenant consumed
           fillTx = fillTx
@@ -1018,15 +1067,27 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 1: MUSD to coordinator
+            // Output 1: MUSD to coordinator (effective amount)
             .addOutput({
               to: coordinator.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory,
-                amount: fillMusdAmount,
+                amount: effectiveMusdAmount,
               },
             });
+
+          // Output 2: Price improvement to maker (if any)
+          if (hasImprovement) {
+            fillTx = fillTx.addOutput({
+              to: yesMakerAddr,
+              amount: 1000n,
+              token: {
+                category: musdCategory,
+                amount: improvementAmount,
+              },
+            });
+          }
         }
 
         // Handle YES token change if we have more than needed
@@ -1059,10 +1120,10 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         const yesResult = await fillTx.send();
         yesTxid = typeof yesResult === 'string' ? yesResult : yesResult.txid;
-        musdCollected += fillMusdAmount;
+        musdCollected += effectiveMusdAmount;
 
         console.log(`[Coordinator] ✅ YES BuyOrder filled: ${yesTxid}`);
-        console.log(`[Coordinator]   MUSD collected: ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   MUSD collected: ${formatMusd(effectiveMusdAmount)}`);
 
         // Notify orderbook of partial fill so it can update covenant UTXO reference
         if (isPartialFill && yesCovenant.orderId) {
@@ -1275,23 +1336,35 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const noResult = await noTx.send();
         noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
       } else {
-        // Fill the NO BuyOrder covenant
+        // Fill the NO BuyOrder covenant with price improvement support
         const covenantMusd = covenantUtxo.token?.amount || 0n;
 
-        // CRITICAL: Calculate MUSD the same way the contract does!
-        // Contract formula: musdAmount = (fillAmount * pricePerShare) / 10,000,000
-        // Where pricePerShare is in PRICE_SCALE format (100M = $1.00)
-        const contractMusdAmount = (tokenAmount * noPricePerToken) / 10000000n;
-        const remainingMusd = covenantMusd - contractMusdAmount;
-        const isPartialFill = remainingMusd > 0n;
+        // Calculate limit MUSD (at maker's limit price)
+        const noLimitMusdAmount = (tokenAmount * noPricePerToken) / 10000000n;
 
-        // Use contract's MUSD calculation for the fill
-        const fillMusdAmount = contractMusdAmount;
+        // Calculate effective MUSD (from orderbook's price improvement calculation)
+        const noEffectiveMusdAmount = noMusdAmount ? BigInt(noMusdAmount) : noLimitMusdAmount;
+
+        // Calculate effective price from the effective MUSD amount
+        const noEffectivePrice = tokenAmount > 0n ? (noEffectiveMusdAmount * 10000000n) / tokenAmount : noPricePerToken;
+
+        // Price improvement = limit - effective (returned to maker)
+        const noImprovementAmount = noLimitMusdAmount - noEffectiveMusdAmount;
+        const noHasImprovement = noImprovementAmount > 0n;
+
+        // Remaining MUSD for covenant continuation (based on limit price)
+        const remainingMusd = covenantMusd - noLimitMusdAmount;
+        const isPartialFill = remainingMusd > 0n;
 
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
         console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
-        console.log(`[Coordinator]   Price per share (PRICE_SCALE): ${noPricePerToken}`);
-        console.log(`[Coordinator]   MUSD to collect (contract formula): ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   Limit price (PRICE_SCALE): ${noPricePerToken}`);
+        console.log(`[Coordinator]   Effective price (PRICE_SCALE): ${noEffectivePrice}`);
+        console.log(`[Coordinator]   Limit MUSD: ${formatMusd(noLimitMusdAmount)}`);
+        console.log(`[Coordinator]   Effective MUSD to collect: ${formatMusd(noEffectiveMusdAmount)}`);
+        if (noHasImprovement) {
+          console.log(`[Coordinator]   💰 Price improvement: ${formatMusd(noImprovementAmount)} MUSD returned to maker`);
+        }
         console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
 
@@ -1327,16 +1400,27 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           });
         }
 
+        // Derive NO maker's address (for improvement refund)
+        const noMakerAddrResult = encodeCashAddress({
+          prefix: 'bchtest',
+          type: CashAddressType.p2pkhWithTokens,
+          payload: noMakerPkhBytes,
+        });
+        const noMakerAddr = typeof noMakerAddrResult === 'string'
+          ? noMakerAddrResult
+          : (noMakerAddrResult as any).address;
+
         // Build fill transaction using new TransactionBuilder API
+        // Pass effectivePrice to the fill function
         let fillTx2 = new TransactionBuilder({ provider })
-          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount))
+          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount, noEffectivePrice))
           .addInput(noTokenUtxo2, sigTemplate.unlockP2PKH())
           .addInput(feeUtxo2, sigTemplate.unlockP2PKH());
 
         // Use MUSD category directly from covenant UTXO (same format as provider returns)
         const musdCategory2 = covenantUtxo.token!.category;
 
-        // Build outputs based on full vs partial fill
+        // Build outputs based on full vs partial fill and price improvement
         // IMPORTANT: Must use noBuyerTokenAddr (derived from contract's makerTokenPkh)
         if (isPartialFill) {
           fillTx2 = fillTx2
@@ -1358,15 +1442,27 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 2: MUSD to coordinator
+            // Output 2: MUSD to coordinator (effective amount)
             .addOutput({
               to: coordinator.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory2,
-                amount: fillMusdAmount,
+                amount: noEffectiveMusdAmount,
               },
             });
+
+          // Output 3: Price improvement to maker (if any)
+          if (noHasImprovement) {
+            fillTx2 = fillTx2.addOutput({
+              to: noMakerAddr,
+              amount: 1000n,
+              token: {
+                category: musdCategory2,
+                amount: noImprovementAmount,
+              },
+            });
+          }
         } else {
           fillTx2 = fillTx2
             // Output 0: NO tokens to buyer (must use address from contract's makerTokenPkh)
@@ -1378,15 +1474,27 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 1: MUSD to coordinator
+            // Output 1: MUSD to coordinator (effective amount)
             .addOutput({
               to: coordinator.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory2,
-                amount: fillMusdAmount,
+                amount: noEffectiveMusdAmount,
               },
             });
+
+          // Output 2: Price improvement to maker (if any)
+          if (noHasImprovement) {
+            fillTx2 = fillTx2.addOutput({
+              to: noMakerAddr,
+              amount: 1000n,
+              token: {
+                category: musdCategory2,
+                amount: noImprovementAmount,
+              },
+            });
+          }
         }
 
         // Handle NO token change
@@ -1402,9 +1510,11 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           });
         }
 
-        // Calculate BCH change manually
+        // Calculate BCH change manually (account for extra improvement output if present)
         const totalBchIn = covenantUtxo.satoshis + noTokenUtxo2.satoshis + feeUtxo2.satoshis;
-        const numOutputs = isPartialFill ? (noTokenChange > 0n ? 4 : 3) : (noTokenChange > 0n ? 3 : 2);
+        let numOutputs = isPartialFill ? 3 : 2; // Base outputs
+        if (noHasImprovement) numOutputs++; // Improvement output
+        if (noTokenChange > 0n) numOutputs++; // Token change output
         const bchInOutputs = BigInt(numOutputs) * 1000n;
         const estimatedFee = 1500n;
         const bchChange = totalBchIn - bchInOutputs - estimatedFee;
@@ -1419,10 +1529,10 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         const noResult = await fillTx2.send();
         noTxid = typeof noResult === 'string' ? noResult : noResult.txid;
-        musdCollected += fillMusdAmount;
+        musdCollected += noEffectiveMusdAmount;
 
         console.log(`[Coordinator] ✅ NO BuyOrder filled: ${noTxid}`);
-        console.log(`[Coordinator]   MUSD collected: ${formatMusd(fillMusdAmount)}`);
+        console.log(`[Coordinator]   MUSD collected: ${formatMusd(noEffectiveMusdAmount)}`);
 
         // Notify orderbook of partial fill so it can update covenant UTXO reference
         if (isPartialFill && noCovenant.orderId) {

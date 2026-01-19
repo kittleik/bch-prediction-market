@@ -2,6 +2,7 @@
  * Broadcast Helper
  *
  * WebSocket broadcast functions for order book updates.
+ * Uses MongoDB as source of truth for orderbook data.
  */
 
 import { OrderTokenType } from '../../sdk/types.js';
@@ -14,7 +15,8 @@ import type {
   WsTradeExecuted,
   WsMatchPending,
 } from '../types.js';
-import { getOrderBookManager, getWsClients } from '../state.js';
+import { getWsClients } from '../state.js';
+import * as db from '../../db/index.js';
 
 // Re-export WsEventType enum value for use
 const WsEventTypeValue = {
@@ -23,12 +25,55 @@ const WsEventTypeValue = {
   MatchPending: 'match_pending',
 } as const;
 
-export function broadcastOrderBookUpdate(marketId: MarketId, tokenType: OrderTokenType): void {
-  const orderBookManager = getOrderBookManager();
-  const market = orderBookManager.getMarket(marketId);
-  if (!market) return;
+/**
+ * Build orderbook snapshot from MongoDB orders
+ */
+async function buildSnapshotFromDb(marketId: MarketId, tokenType: OrderTokenType) {
+  const allOrders = await db.getLockedOrders(marketId);
+  const tokenTypeLC = tokenType === OrderTokenType.YES ? 'yes' : 'no';
+  const orders = allOrders.filter(o => o.token_type === tokenTypeLC);
 
-  const snapshot = market.getSnapshot(tokenType, 20);
+  const bidOrders = orders.filter(o => o.side === 'buy');
+  const askOrders = orders.filter(o => o.side === 'sell');
+
+  const aggregateLevels = (orderList: typeof orders, isBids: boolean) => {
+    const levels: Map<string, { price: bigint; quantity: bigint; orderCount: number }> = new Map();
+
+    for (const order of orderList) {
+      const remaining = BigInt(order.amount) - BigInt(order.filled_amount);
+      if (remaining <= 0n) continue;
+
+      const priceKey = order.price;
+      const existing = levels.get(priceKey);
+      if (existing) {
+        existing.quantity += remaining;
+        existing.orderCount++;
+      } else {
+        levels.set(priceKey, {
+          price: BigInt(order.price),
+          quantity: remaining,
+          orderCount: 1,
+        });
+      }
+    }
+
+    const sorted = Array.from(levels.values()).sort((a, b) => {
+      const diff = isBids ? b.price - a.price : a.price - b.price;
+      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+    });
+
+    return sorted.slice(0, 20);
+  };
+
+  return {
+    bids: aggregateLevels(bidOrders, true),
+    asks: aggregateLevels(askOrders, false),
+  };
+}
+
+export async function broadcastOrderBookUpdate(marketId: MarketId, tokenType: OrderTokenType): Promise<void> {
+  // Read from MongoDB (source of truth)
+  const snapshot = await buildSnapshotFromDb(marketId, tokenType);
 
   const message: WsOrderBookUpdate = {
     type: WsEventTypeValue.OrderBookUpdate as any,

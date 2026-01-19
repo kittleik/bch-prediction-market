@@ -671,24 +671,33 @@ export interface MintingMatch {
 
 /**
  * Order Book Manager
- * Manages multiple market order books
+ * Manages multiple market order books with stale-cache pattern.
+ *
+ * MongoDB is the source of truth. This manager:
+ * - Tracks market metadata (categories, contract addresses)
+ * - Generates order IDs
+ * - Marks markets as stale when orders change
+ * - Does NOT maintain authoritative order state (use DB for that)
  */
 export class OrderBookManager {
   private markets: Map<MarketId, MarketOrderBook> = new Map();
   private eventHandlers: OrderBookEventHandler = {};
-  
+
+  /** Markets that have been modified and need refresh from DB */
+  private staleMarkets: Set<MarketId> = new Set();
+
   /**
    * Set global event handlers
    */
   setEventHandlers(handlers: OrderBookEventHandler): void {
     this.eventHandlers = handlers;
-    
+
     // Update existing markets
     for (const market of this.markets.values()) {
       market.setEventHandlers(handlers);
     }
   }
-  
+
   /**
    * Register a market
    */
@@ -701,61 +710,125 @@ export class OrderBookManager {
     if (this.markets.has(marketId)) {
       return this.markets.get(marketId)!;
     }
-    
+
     const book = new MarketOrderBook(marketId, contractAddress, yesCategory, noCategory);
     book.setEventHandlers(this.eventHandlers);
     this.markets.set(marketId, book);
-    
+
     return book;
   }
-  
+
   /**
    * Get market order book
    */
   getMarket(marketId: MarketId): MarketOrderBook | null {
     return this.markets.get(marketId) ?? null;
   }
-  
+
   /**
    * List all markets
    */
   listMarkets(): MarketId[] {
     return Array.from(this.markets.keys());
   }
-  
+
   /**
-   * Submit order to a market
+   * Mark a market's orderbook cache as stale.
+   * Call this after any order changes (submit, fill, cancel).
+   */
+  markStale(marketId: MarketId): void {
+    this.staleMarkets.add(marketId);
+  }
+
+  /**
+   * Check if a market's cache is stale
+   */
+  isStale(marketId: MarketId): boolean {
+    return this.staleMarkets.has(marketId);
+  }
+
+  /**
+   * Clear stale flag for a market (call after refreshing from DB)
+   */
+  clearStale(marketId: MarketId): void {
+    this.staleMarkets.delete(marketId);
+  }
+
+  /**
+   * Submit order to a market.
+   *
+   * NOTE: This generates an order ID but does NOT update in-memory state.
+   * MongoDB is the source of truth. The market is marked stale.
+   * Matching should be done via database queries, not in-memory.
    */
   submitOrder(marketId: MarketId, order: Order): { orderId: OrderId; matches: PendingMatch[] } {
     const market = this.markets.get(marketId);
     if (!market) {
       throw new Error(`Market not found: ${marketId}`);
     }
-    
-    return market.submitOrder(order);
+
+    // Generate order ID without modifying in-memory state
+    const orderId = generateOrderId();
+
+    // Mark market as stale - callers should use DB for current state
+    this.markStale(marketId);
+
+    // Emit event for logging/monitoring
+    this.eventHandlers.onOrderAdded?.({
+      ...order,
+      id: orderId,
+      marketId,
+      status: OrderStatus.Open,
+      filledAmount: 0n,
+      createdAt: new Date(),
+    });
+    this.eventHandlers.onBookUpdate?.(marketId, order.tokenType);
+
+    // Return empty matches - matching is done via DB queries (cross-book matching)
+    return { orderId, matches: [] };
   }
-  
+
   /**
-   * Cancel an order
+   * Cancel an order.
+   *
+   * NOTE: This marks the market as stale but does NOT modify in-memory state.
+   * The actual cancellation should be done in MongoDB.
    */
   cancelOrder(marketId: MarketId, orderId: OrderId): BookOrder | null {
     const market = this.markets.get(marketId);
     if (!market) {
       throw new Error(`Market not found: ${marketId}`);
     }
-    
-    return market.cancelOrder(orderId);
+
+    // Mark market as stale
+    this.markStale(marketId);
+
+    // Emit event
+    this.eventHandlers.onBookUpdate?.(marketId, OrderTokenType.YES);
+    this.eventHandlers.onBookUpdate?.(marketId, OrderTokenType.NO);
+
+    // Return null - callers should use DB for order state
+    return null;
   }
-  
+
   /**
-   * Get order book snapshot
+   * Get order book snapshot.
+   *
+   * WARNING: This returns potentially stale in-memory data.
+   * API endpoints should read directly from MongoDB instead.
+   * Check isStale() before trusting this data.
    */
   getSnapshot(marketId: MarketId, tokenType: OrderTokenType, depth?: number): OrderBookSnapshot {
     const market = this.markets.get(marketId);
     if (!market) {
       throw new Error(`Market not found: ${marketId}`);
     }
-    
+
+    // Log warning if stale
+    if (this.isStale(marketId)) {
+      console.warn(`[OrderBookManager] WARNING: getSnapshot called for stale market ${marketId}. Use DB queries instead.`);
+    }
+
     return market.getSnapshot(tokenType, depth);
   }
 }

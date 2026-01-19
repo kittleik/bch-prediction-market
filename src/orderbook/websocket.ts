@@ -1,8 +1,9 @@
 /**
  * BCH Prediction Market - WebSocket Handler
- * 
+ *
  * Real-time updates for order book, trades, and orders.
  * Uses Bun's native WebSocket support.
+ * Uses MongoDB as source of truth for orderbook data.
  */
 
 import {
@@ -20,7 +21,7 @@ import {
   bigIntToString,
 } from './types.js';
 import { OrderTokenType, OrderStatus } from '../sdk/types.js';
-import { orderBookManager } from './server.js';
+import * as db from '../db/index.js';
 
 // =============================================================================
 // Types
@@ -113,25 +114,25 @@ export function handleDisconnect(clientId: string): void {
 /**
  * Handle subscribe request
  */
-function handleSubscribe(client: WebSocketClient, msg: WsSubscribe): void {
+async function handleSubscribe(client: WebSocketClient, msg: WsSubscribe): Promise<void> {
   const { marketId, channels, userAddress } = msg.payload;
-  
+
   if (userAddress) {
     client.userAddress = userAddress;
   }
-  
+
   for (const channel of channels) {
     const fullChannel = channel === 'orders' && userAddress
       ? `${channel}:${userAddress}`
       : `${channel}:${marketId}`;
-    
+
     client.subscriptions.add(fullChannel);
     console.log(`[WS] ${client.id} subscribed to ${fullChannel}`);
   }
-  
-  // Send current state
+
+  // Send current state from MongoDB
   if (channels.includes('orderbook')) {
-    sendOrderBookSnapshot(client, marketId);
+    await sendOrderBookSnapshot(client, marketId);
   }
 }
 
@@ -151,14 +152,57 @@ function handleUnsubscribe(client: WebSocketClient, payload: { channels: string[
 }
 
 /**
- * Send order book snapshot to client
+ * Build orderbook snapshot from MongoDB orders
  */
-function sendOrderBookSnapshot(client: WebSocketClient, marketId: MarketId): void {
-  const market = orderBookManager.getMarket(marketId);
-  if (!market) return;
-  
-  // Send YES order book
-  const yesSnapshot = market.getSnapshot(OrderTokenType.YES);
+async function buildSnapshotFromDb(marketId: MarketId, tokenType: OrderTokenType) {
+  const allOrders = await db.getLockedOrders(marketId);
+  const tokenTypeLC = tokenType === OrderTokenType.YES ? 'yes' : 'no';
+  const orders = allOrders.filter(o => o.token_type === tokenTypeLC);
+
+  const bidOrders = orders.filter(o => o.side === 'buy');
+  const askOrders = orders.filter(o => o.side === 'sell');
+
+  const aggregateLevels = (orderList: typeof orders, isBids: boolean) => {
+    const levels: Map<string, { price: bigint; quantity: bigint; orderCount: number }> = new Map();
+
+    for (const order of orderList) {
+      const remaining = BigInt(order.amount) - BigInt(order.filled_amount);
+      if (remaining <= 0n) continue;
+
+      const priceKey = order.price;
+      const existing = levels.get(priceKey);
+      if (existing) {
+        existing.quantity += remaining;
+        existing.orderCount++;
+      } else {
+        levels.set(priceKey, {
+          price: BigInt(order.price),
+          quantity: remaining,
+          orderCount: 1,
+        });
+      }
+    }
+
+    const sorted = Array.from(levels.values()).sort((a, b) => {
+      const diff = isBids ? b.price - a.price : a.price - b.price;
+      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+    });
+
+    return sorted.slice(0, 20);
+  };
+
+  return {
+    bids: aggregateLevels(bidOrders, true),
+    asks: aggregateLevels(askOrders, false),
+  };
+}
+
+/**
+ * Send order book snapshot to client (from MongoDB)
+ */
+async function sendOrderBookSnapshot(client: WebSocketClient, marketId: MarketId): Promise<void> {
+  // Send YES order book from MongoDB
+  const yesSnapshot = await buildSnapshotFromDb(marketId, OrderTokenType.YES);
   sendToClient(client.ws, {
     type: WsEventType.OrderBookUpdate,
     payload: {
@@ -168,9 +212,9 @@ function sendOrderBookSnapshot(client: WebSocketClient, marketId: MarketId): voi
       asks: serializeLevels(yesSnapshot.asks),
     },
   });
-  
-  // Send NO order book
-  const noSnapshot = market.getSnapshot(OrderTokenType.NO);
+
+  // Send NO order book from MongoDB
+  const noSnapshot = await buildSnapshotFromDb(marketId, OrderTokenType.NO);
   sendToClient(client.ws, {
     type: WsEventType.OrderBookUpdate,
     payload: {

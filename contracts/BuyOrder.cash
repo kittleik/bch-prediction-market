@@ -33,47 +33,66 @@ contract BuyOrder(
     bytes20 coordinatorPkh   // Coordinator's pubkey hash (for coordinatorCancel)
 ) {
     /**
-     * Fill the buy order by providing outcome tokens
-     * 
+     * Fill the buy order with price improvement support
+     *
      * Anyone can call this to sell outcome tokens to the order maker.
-     * The filler receives MUSD, maker receives outcome tokens.
-     * 
+     * The filler receives MUSD at the effective price, maker receives tokens
+     * and any price improvement (difference between limit and effective price).
+     *
      * Input 0: This covenant (MUSD locked)
      * Input 1: Filler's outcome tokens
      * Input 2+: BCH for fees/dust (optional)
-     * 
-     * For full fill:
+     *
+     * For full fill (no improvement):
      *   Output 0: Outcome tokens to maker
      *   Output 1: MUSD to filler
-     * 
-     * For partial fill:
+     *
+     * For full fill (with improvement):
+     *   Output 0: Outcome tokens to maker
+     *   Output 1: MUSD to filler (effective amount)
+     *   Output 2: MUSD improvement to maker
+     *
+     * For partial fill (no improvement):
      *   Output 0: Covenant continues with remaining MUSD
      *   Output 1: Outcome tokens to maker
      *   Output 2: MUSD to filler
-     * 
+     *
+     * For partial fill (with improvement):
+     *   Output 0: Covenant continues with remaining MUSD
+     *   Output 1: Outcome tokens to maker
+     *   Output 2: MUSD to filler (effective amount)
+     *   Output 3: MUSD improvement to maker
+     *
      * @param fillAmount - Amount of outcome tokens to fill
+     * @param effectivePrice - Effective price per share (must be <= pricePerShare)
      */
-    function fill(int fillAmount) {
+    function fill(int fillAmount, int effectivePrice) {
         // Must be first input (the covenant)
         require(this.activeInputIndex == 0, "Must be input 0");
 
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
 
-        // Calculate MUSD amount for this fill
-        // Formula: (fillAmount * pricePerShare) / 10,000,000
-        // Where: fillAmount is in raw tokens, pricePerShare is in PRICE_SCALE
-        // Divisor = (TOKEN_SCALE * PRICE_SCALE) / MUSD_SCALE = 10,000,000
-        int musdAmount = (fillAmount * pricePerShare) / 10000000;
-        
+        // Validate effective price (must be <= limit price, can't charge more)
+        require(effectivePrice > 0, "Price must be positive");
+        require(effectivePrice <= pricePerShare, "Price exceeds limit");
+
+        // Calculate MUSD amounts
+        // Limit amount: what the maker was willing to pay
+        int limitMusdAmount = (fillAmount * pricePerShare) / 10000000;
+        // Effective amount: what the filler actually receives
+        int effectiveMusdAmount = (fillAmount * effectivePrice) / 10000000;
+        // Price improvement: returned to maker
+        int improvementAmount = limitMusdAmount - effectiveMusdAmount;
+
         // Verify covenant has MUSD tokens
         require(
             tx.inputs[0].tokenCategory == musdCategory,
             "Covenant must hold MUSD"
         );
         int covenantMusd = tx.inputs[0].tokenAmount;
-        require(covenantMusd >= musdAmount, "Insufficient MUSD in order");
-        
+        require(covenantMusd >= limitMusdAmount, "Insufficient MUSD in order");
+
         // Input 1 must provide the correct outcome tokens
         require(
             tx.inputs[1].tokenCategory == tokenCategory,
@@ -83,18 +102,19 @@ contract BuyOrder(
             tx.inputs[1].tokenAmount >= fillAmount,
             "Insufficient tokens"
         );
-        
-        // Check if this is a partial or full fill
-        int remainingMusd = covenantMusd - musdAmount;
-        
-        // Build maker's P2PKH locking bytecode for outcome tokens
+
+        // Check if this is a partial or full fill (based on limit price for remaining)
+        int remainingMusd = covenantMusd - limitMusdAmount;
+
+        // Build maker's P2PKH locking bytecode
+        bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
         bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;
-        
+
         // Minimum dust for token outputs
         int minDust = 800;
-        
+
         if (remainingMusd > 0) {
-            // PARTIAL FILL: Covenant continues with remaining MUSD
+            // PARTIAL FILL
             // Output 0: Covenant continues with remaining MUSD
             require(
                 tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
@@ -112,7 +132,7 @@ contract BuyOrder(
                 tx.outputs[0].value >= minDust,
                 "Covenant dust required"
             );
-            
+
             // Output 1: Outcome tokens to maker
             require(
                 tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,
@@ -130,8 +150,8 @@ contract BuyOrder(
                 tx.outputs[1].value >= minDust,
                 "Token dust required"
             );
-            
-            // Output 2: MUSD to filler (from input 1's locking bytecode)
+
+            // Output 2: MUSD to filler (effective amount)
             require(
                 tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,
                 "MUSD to filler"
@@ -141,17 +161,37 @@ contract BuyOrder(
                 "Filler MUSD category"
             );
             require(
-                tx.outputs[2].tokenAmount >= musdAmount,
+                tx.outputs[2].tokenAmount >= effectiveMusdAmount,
                 "MUSD amount incorrect"
             );
             require(
                 tx.outputs[2].value >= minDust,
                 "Filler dust required"
             );
-            
+
+            // Output 3: Price improvement to maker (if any)
+            if (improvementAmount > 0) {
+                require(
+                    tx.outputs[3].lockingBytecode == makerLockingBytecode,
+                    "Improvement to maker"
+                );
+                require(
+                    tx.outputs[3].tokenCategory == musdCategory,
+                    "Improvement MUSD category"
+                );
+                require(
+                    tx.outputs[3].tokenAmount >= improvementAmount,
+                    "Improvement amount incorrect"
+                );
+                require(
+                    tx.outputs[3].value >= minDust,
+                    "Improvement dust required"
+                );
+            }
+
             console.log(fillAmount);
         } else {
-            // FULL FILL: Covenant consumed entirely
+            // FULL FILL
             // Output 0: Outcome tokens to maker
             require(
                 tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,
@@ -169,8 +209,8 @@ contract BuyOrder(
                 tx.outputs[0].value >= minDust,
                 "Token dust required"
             );
-            
-            // Output 1: MUSD to filler
+
+            // Output 1: MUSD to filler (effective amount)
             require(
                 tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
                 "MUSD to filler"
@@ -180,14 +220,34 @@ contract BuyOrder(
                 "Filler MUSD category"
             );
             require(
-                tx.outputs[1].tokenAmount >= musdAmount,
+                tx.outputs[1].tokenAmount >= effectiveMusdAmount,
                 "MUSD amount incorrect"
             );
             require(
                 tx.outputs[1].value >= minDust,
                 "Filler dust required"
             );
-            
+
+            // Output 2: Price improvement to maker (if any)
+            if (improvementAmount > 0) {
+                require(
+                    tx.outputs[2].lockingBytecode == makerLockingBytecode,
+                    "Improvement to maker"
+                );
+                require(
+                    tx.outputs[2].tokenCategory == musdCategory,
+                    "Improvement MUSD category"
+                );
+                require(
+                    tx.outputs[2].tokenAmount >= improvementAmount,
+                    "Improvement amount incorrect"
+                );
+                require(
+                    tx.outputs[2].value >= minDust,
+                    "Improvement dust required"
+                );
+            }
+
             console.log(fillAmount);
         }
     }
