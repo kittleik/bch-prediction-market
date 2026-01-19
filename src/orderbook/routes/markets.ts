@@ -240,9 +240,10 @@ marketRoutes.post('/', async (c) => {
 
 /**
  * GET /markets/:id - Get market details
+ *
+ * Uses MongoDB as source of truth for order data.
  */
-marketRoutes.get('/:id', (c) => {
-  const orderBookManager = getOrderBookManager();
+marketRoutes.get('/:id', async (c) => {
   const marketStatus = getMarketStatus();
   const pendingMarketOrders = getPendingMarketOrders();
 
@@ -264,7 +265,8 @@ marketRoutes.get('/:id', (c) => {
     });
   }
 
-  const market = orderBookManager.getMarket(marketId);
+  // Get market details from database
+  const market = await db.getMarket(marketId);
 
   if (!market) {
     return c.json({
@@ -273,47 +275,106 @@ marketRoutes.get('/:id', (c) => {
     }, 404);
   }
 
-  const summary = market.getSummary();
+  // Get orders from MongoDB (source of truth)
+  const allOrders = await db.getLockedOrders(marketId);
+  const yesOrders = allOrders.filter(o => o.token_type === 'yes');
+  const noOrders = allOrders.filter(o => o.token_type === 'no');
+
+  // Helper to build orderbook snapshot from DB orders
+  const buildSnapshot = (orders: typeof allOrders) => {
+    const bidOrders = orders.filter(o => o.side === 'buy');
+    const askOrders = orders.filter(o => o.side === 'sell');
+
+    const aggregateLevels = (orderList: typeof orders, isBids: boolean) => {
+      const levels: Map<string, { price: bigint; quantity: bigint; orderCount: number }> = new Map();
+
+      for (const order of orderList) {
+        const remaining = BigInt(order.amount) - BigInt(order.filled_amount);
+        if (remaining <= 0n) continue;
+
+        const priceKey = order.price;
+        const existing = levels.get(priceKey);
+        if (existing) {
+          existing.quantity += remaining;
+          existing.orderCount++;
+        } else {
+          levels.set(priceKey, {
+            price: BigInt(order.price),
+            quantity: remaining,
+            orderCount: 1,
+          });
+        }
+      }
+
+      const sorted = Array.from(levels.values()).sort((a, b) => {
+        const diff = isBids ? b.price - a.price : a.price - b.price;
+        return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+      });
+
+      return sorted.slice(0, 5);
+    };
+
+    const bids = aggregateLevels(bidOrders, true);
+    const asks = aggregateLevels(askOrders, false);
+
+    const bestBid = bids[0]?.price;
+    const bestAsk = asks[0]?.price;
+    const spread = bestBid !== undefined && bestAsk !== undefined
+      ? bestAsk - bestBid
+      : undefined;
+
+    return { bids, asks, bestBid, bestAsk, spread };
+  };
+
+  const yesSnapshot = buildSnapshot(yesOrders);
+  const noSnapshot = buildSnapshot(noOrders);
+
+  // Calculate implied probability from YES mid price
+  let impliedProbability: number | undefined;
+  if (yesSnapshot.bestBid && yesSnapshot.bestAsk) {
+    const midPrice = (yesSnapshot.bestBid + yesSnapshot.bestAsk) / 2n;
+    impliedProbability = Number(midPrice);
+  }
 
   return c.json({
     id: marketId,
     status: 'active',
-    contractAddress: market.contractAddress,
-    yesCategory: market.yesCategory,
-    noCategory: market.noCategory,
+    contractAddress: market.contract_address || '',
+    yesCategory: market.yes_category || '',
+    noCategory: market.no_category || '',
     yesOrderBook: {
-      bestBid: summary.yesSnapshot.bestBid ? bigIntToString(summary.yesSnapshot.bestBid) : null,
-      bestAsk: summary.yesSnapshot.bestAsk ? bigIntToString(summary.yesSnapshot.bestAsk) : null,
-      spread: summary.yesSnapshot.spread ? bigIntToString(summary.yesSnapshot.spread) : null,
-      bids: summary.yesSnapshot.bids.map(l => ({
+      bestBid: yesSnapshot.bestBid ? bigIntToString(yesSnapshot.bestBid) : null,
+      bestAsk: yesSnapshot.bestAsk ? bigIntToString(yesSnapshot.bestAsk) : null,
+      spread: yesSnapshot.spread ? bigIntToString(yesSnapshot.spread) : null,
+      bids: yesSnapshot.bids.map(l => ({
         price: bigIntToString(l.price),
         quantity: bigIntToString(l.quantity),
         orderCount: l.orderCount,
       })),
-      asks: summary.yesSnapshot.asks.map(l => ({
+      asks: yesSnapshot.asks.map(l => ({
         price: bigIntToString(l.price),
         quantity: bigIntToString(l.quantity),
         orderCount: l.orderCount,
       })),
     },
     noOrderBook: {
-      bestBid: summary.noSnapshot.bestBid ? bigIntToString(summary.noSnapshot.bestBid) : null,
-      bestAsk: summary.noSnapshot.bestAsk ? bigIntToString(summary.noSnapshot.bestAsk) : null,
-      spread: summary.noSnapshot.spread ? bigIntToString(summary.noSnapshot.spread) : null,
-      bids: summary.noSnapshot.bids.map(l => ({
+      bestBid: noSnapshot.bestBid ? bigIntToString(noSnapshot.bestBid) : null,
+      bestAsk: noSnapshot.bestAsk ? bigIntToString(noSnapshot.bestAsk) : null,
+      spread: noSnapshot.spread ? bigIntToString(noSnapshot.spread) : null,
+      bids: noSnapshot.bids.map(l => ({
         price: bigIntToString(l.price),
         quantity: bigIntToString(l.quantity),
         orderCount: l.orderCount,
       })),
-      asks: summary.noSnapshot.asks.map(l => ({
+      asks: noSnapshot.asks.map(l => ({
         price: bigIntToString(l.price),
         quantity: bigIntToString(l.quantity),
         orderCount: l.orderCount,
       })),
     },
-    impliedProbability: summary.impliedProbability,
-    volume24h: bigIntToString(summary.volume24h),
-    trades24h: summary.trades24h,
+    impliedProbability,
+    volume24h: '0', // Could query from trades collection if needed
+    trades24h: 0,
   });
 });
 
@@ -442,9 +503,10 @@ marketRoutes.get('/:id/trades', async (c) => {
 
 /**
  * GET /markets/:id/orderbook/:token - Get order book for specific token
+ *
+ * Uses MongoDB as source of truth for order data (not in-memory).
  */
-marketRoutes.get('/:id/orderbook/:token', (c) => {
-  const orderBookManager = getOrderBookManager();
+marketRoutes.get('/:id/orderbook/:token', async (c) => {
   const marketStatus = getMarketStatus();
   const pendingMarketOrders = getPendingMarketOrders();
 
@@ -478,34 +540,80 @@ marketRoutes.get('/:id/orderbook/:token', (c) => {
     });
   }
 
-  const tokenType = tokenParam === 'YES' ? OrderTokenType.YES : OrderTokenType.NO;
-
   try {
-    const snapshot = orderBookManager.getSnapshot(marketId, tokenType, depth);
+    // Read from MongoDB as source of truth (filters out filled/cancelled orders)
+    const allOrders = await db.getLockedOrders(marketId);
+    const tokenTypeLC = tokenParam.toLowerCase();
+    const orders = allOrders.filter(o => o.token_type === tokenTypeLC);
+
+    // Separate bids and asks
+    const bidOrders = orders.filter(o => o.side === 'buy');
+    const askOrders = orders.filter(o => o.side === 'sell');
+
+    // Aggregate into price levels
+    const aggregateLevels = (orderList: typeof orders, isBids: boolean) => {
+      const levels: Map<string, { price: bigint; quantity: bigint; orderCount: number }> = new Map();
+
+      for (const order of orderList) {
+        const remaining = BigInt(order.amount) - BigInt(order.filled_amount);
+        if (remaining <= 0n) continue;
+
+        const priceKey = order.price;
+        const existing = levels.get(priceKey);
+        if (existing) {
+          existing.quantity += remaining;
+          existing.orderCount++;
+        } else {
+          levels.set(priceKey, {
+            price: BigInt(order.price),
+            quantity: remaining,
+            orderCount: 1,
+          });
+        }
+      }
+
+      // Sort: bids by price DESC, asks by price ASC
+      const sorted = Array.from(levels.values()).sort((a, b) => {
+        const diff = isBids ? b.price - a.price : a.price - b.price;
+        return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+      });
+
+      return sorted.slice(0, depth);
+    };
+
+    const bids = aggregateLevels(bidOrders, true);
+    const asks = aggregateLevels(askOrders, false);
+
+    const bestBid = bids[0]?.price;
+    const bestAsk = asks[0]?.price;
+    const spread = bestBid !== undefined && bestAsk !== undefined
+      ? bestAsk - bestBid
+      : undefined;
 
     return c.json({
-      marketId: snapshot.marketId,
-      tokenType: snapshot.tokenType,
+      marketId,
+      tokenType: tokenParam,
       status: 'active',
-      bestBid: snapshot.bestBid ? bigIntToString(snapshot.bestBid) : null,
-      bestAsk: snapshot.bestAsk ? bigIntToString(snapshot.bestAsk) : null,
-      spread: snapshot.spread ? bigIntToString(snapshot.spread) : null,
-      bids: snapshot.bids.map(l => ({
+      bestBid: bestBid ? bigIntToString(bestBid) : null,
+      bestAsk: bestAsk ? bigIntToString(bestAsk) : null,
+      spread: spread ? bigIntToString(spread) : null,
+      bids: bids.map(l => ({
         price: bigIntToString(l.price),
         quantity: bigIntToString(l.quantity),
         orderCount: l.orderCount,
       })),
-      asks: snapshot.asks.map(l => ({
+      asks: asks.map(l => ({
         price: bigIntToString(l.price),
         quantity: bigIntToString(l.quantity),
         orderCount: l.orderCount,
       })),
-      timestamp: snapshot.timestamp.toISOString(),
+      timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
+    console.error('Orderbook query error:', err);
     return c.json({
-      code: 'MARKET_NOT_FOUND',
+      code: 'QUERY_FAILED',
       message: err.message,
-    }, 404);
+    }, 500);
   }
 });

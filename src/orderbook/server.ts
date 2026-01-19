@@ -21,7 +21,6 @@
 
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { logger } from 'hono/logger';
 import { OrderSide } from '../sdk/types.js';
 
 // Import from modularized state.ts
@@ -63,7 +62,19 @@ const app = new Hono();
 
 // Middleware
 app.use('*', cors());
-app.use('*', logger());
+
+// Custom logger - only log errors (4xx/5xx) and slow requests (>500ms)
+app.use('*', async (c, next) => {
+  const start = Date.now();
+  await next();
+  const ms = Date.now() - start;
+  const status = c.res.status;
+
+  // Only log errors or slow requests
+  if (status >= 400 || ms > 500) {
+    console.log(`${c.req.method} ${c.req.path} ${status} ${ms}ms`);
+  }
+});
 
 // Error handler
 app.onError((err, c) => {
