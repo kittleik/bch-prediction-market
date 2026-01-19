@@ -139,17 +139,25 @@ class TokenOrderBook {
   }
   
   /**
-   * Get all open buy orders (bids) - used for cross-book minting matching
+   * Get all active buy orders (bids) - used for cross-book minting matching
+   * Includes both Open and PartiallyFilled orders that still have remaining amount
    */
   getOpenBids(): BookOrder[] {
-    return this.bids.filter(o => o.status === OrderStatus.Open);
+    return this.bids.filter(o =>
+      (o.status === OrderStatus.Open || o.status === OrderStatus.PartiallyFilled) &&
+      (o.amount - (o.filledAmount ?? 0n)) > 0n
+    );
   }
-  
+
   /**
-   * Get all open sell orders (asks) - used for cross-book matching
+   * Get all active sell orders (asks) - used for cross-book matching
+   * Includes both Open and PartiallyFilled orders that still have remaining amount
    */
   getOpenAsks(): BookOrder[] {
-    return this.asks.filter(o => o.status === OrderStatus.Open);
+    return this.asks.filter(o =>
+      (o.status === OrderStatus.Open || o.status === OrderStatus.PartiallyFilled) &&
+      (o.amount - (o.filledAmount ?? 0n)) > 0n
+    );
   }
   
   /**

@@ -244,10 +244,12 @@ orderRoutes.post('/', async (c) => {
 
     // Check for cross-book minting matches
     let mintingMatches: MintingMatch[] = [];
+    const executedMatches: MintingMatch[] = [];
     if (body.side === OrderSide.Buy) {
       mintingMatches = market.findMintingMatches();
 
-      if (mintingMatches.length > 0) {
+      // Continue matching while there are valid matches
+      while (mintingMatches.length > 0) {
         console.log(`[Orders] 🎯 Found ${mintingMatches.length} cross-book minting match(es)!`);
 
         const bestMatch = mintingMatches[0];
@@ -263,6 +265,8 @@ orderRoutes.post('/', async (c) => {
         try {
           const distResult = await executeDistribution(body.marketId, bestMatch);
           console.log(`[Orders] ✅ Distribution executed: YES=${distResult.yesTxid}, NO=${distResult.noTxid}`);
+
+          executedMatches.push(bestMatch);
 
           bestMatch.yesOrder.filledAmount = (bestMatch.yesOrder.filledAmount ?? 0n) + bestMatch.matchAmount;
           bestMatch.noOrder.filledAmount = (bestMatch.noOrder.filledAmount ?? 0n) + bestMatch.matchAmount;
@@ -290,13 +294,25 @@ orderRoutes.post('/', async (c) => {
           await db.updatePrices(body.marketId, yesPrice, noPrice);
           console.log(`[Orders] 📊 Updated market prices: YES=$${yesPrice.toFixed(2)}, NO=$${noPrice.toFixed(2)}`);
 
-          broadcastOrderBookUpdate(body.marketId, OrderTokenType.YES);
-          broadcastOrderBookUpdate(body.marketId, OrderTokenType.NO);
+          // Re-check for more matches after this execution
+          mintingMatches = market.findMintingMatches();
 
         } catch (mintError: any) {
           console.error(`[Orders] ❌ Minting match execution failed:`, mintError.message);
+          // Stop trying to match on error to avoid infinite loop
+          break;
         }
       }
+
+      // Broadcast updates once after all matches are processed
+      if (executedMatches.length > 0) {
+        console.log(`[Orders] 🏁 Completed ${executedMatches.length} cross-book match(es)`);
+        broadcastOrderBookUpdate(body.marketId, OrderTokenType.YES);
+        broadcastOrderBookUpdate(body.marketId, OrderTokenType.NO);
+      }
+
+      // Use executedMatches for the response
+      mintingMatches = executedMatches;
     }
 
     // Broadcast updates
