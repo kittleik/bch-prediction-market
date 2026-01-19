@@ -21,6 +21,7 @@ import {
   stringToBigInt,
 } from '../types.js';
 import type { MintingMatch } from '../OrderBook.js';
+import type { DbMintingMatch } from '../../db/index.js';
 import {
   getOrderBookManager,
   getPendingMatches,
@@ -43,7 +44,7 @@ import {
   triggerMarketActivation,
   migrateRemainingOrdersToActiveMarket,
 } from '../helpers/activation.js';
-import { executeDistribution } from '../helpers/distribution.js';
+import { executeDistribution, executeDistributionFromDb } from '../helpers/distribution.js';
 import {
   broadcastOrderBookUpdate,
   broadcastMatchPending,
@@ -242,18 +243,21 @@ orderRoutes.post('/', async (c) => {
       pendingMatches.set(match.id, match);
     }
 
-    // Check for cross-book minting matches
-    let mintingMatches: MintingMatch[] = [];
-    const executedMatches: MintingMatch[] = [];
+    // Check for cross-book minting matches using DATABASE as source of truth
+    // This ensures partially filled orders (updated via coordinator) are correctly matched
+    let dbMintingMatches: DbMintingMatch[] = [];
+    const executedDbMatches: DbMintingMatch[] = [];
     if (body.side === OrderSide.Buy) {
-      mintingMatches = market.findMintingMatches();
+      dbMintingMatches = await db.findCrossBookMatches(body.marketId);
 
       // Continue matching while there are valid matches
-      while (mintingMatches.length > 0) {
-        console.log(`[Orders] 🎯 Found ${mintingMatches.length} cross-book minting match(es)!`);
+      while (dbMintingMatches.length > 0) {
+        console.log(`[Orders] 🎯 Found ${dbMintingMatches.length} cross-book minting match(es) from DB!`);
 
-        const bestMatch = mintingMatches[0];
+        const bestMatch = dbMintingMatches[0];
         console.log(`[Orders]   Best match: ${bestMatch.matchAmount} tokens`);
+        console.log(`[Orders]   YES order: ${bestMatch.yesOrder.id} (filled: ${bestMatch.yesOrder.filled_amount}/${bestMatch.yesOrder.amount})`);
+        console.log(`[Orders]   NO order:  ${bestMatch.noOrder.id} (filled: ${bestMatch.noOrder.filled_amount}/${bestMatch.noOrder.amount})`);
         console.log(`[Orders]   YES @ $${Number(bestMatch.effectiveYesPrice) / 100_000_000} (${formatMusd(bestMatch.yesMusdAmount)} MUSD)`);
         console.log(`[Orders]   NO  @ $${Number(bestMatch.effectiveNoPrice) / 100_000_000} (${formatMusd(bestMatch.noMusdAmount)} MUSD)`);
 
@@ -263,28 +267,26 @@ orderRoutes.post('/', async (c) => {
         }
 
         try {
-          const distResult = await executeDistribution(body.marketId, bestMatch);
+          const distResult = await executeDistributionFromDb(body.marketId, bestMatch);
           console.log(`[Orders] ✅ Distribution executed: YES=${distResult.yesTxid}, NO=${distResult.noTxid}`);
 
-          executedMatches.push(bestMatch);
+          executedDbMatches.push(bestMatch);
 
-          bestMatch.yesOrder.filledAmount = (bestMatch.yesOrder.filledAmount ?? 0n) + bestMatch.matchAmount;
-          bestMatch.noOrder.filledAmount = (bestMatch.noOrder.filledAmount ?? 0n) + bestMatch.matchAmount;
+          // Calculate new filled amounts
+          const yesFilledAmount = BigInt(bestMatch.yesOrder.filled_amount) + bestMatch.matchAmount;
+          const noFilledAmount = BigInt(bestMatch.noOrder.filled_amount) + bestMatch.matchAmount;
+          const yesAmount = BigInt(bestMatch.yesOrder.amount);
+          const noAmount = BigInt(bestMatch.noOrder.amount);
 
-          if (bestMatch.yesOrder.filledAmount >= bestMatch.yesOrder.amount) {
-            bestMatch.yesOrder.status = OrderStatus.Filled;
-          } else {
-            bestMatch.yesOrder.status = OrderStatus.PartiallyFilled;
-          }
+          const yesStatus = yesFilledAmount >= yesAmount ? 'filled' : 'partial';
+          const noStatus = noFilledAmount >= noAmount ? 'filled' : 'partial';
 
-          if (bestMatch.noOrder.filledAmount >= bestMatch.noOrder.amount) {
-            bestMatch.noOrder.status = OrderStatus.Filled;
-          } else {
-            bestMatch.noOrder.status = OrderStatus.PartiallyFilled;
-          }
+          // Update database (source of truth)
+          await db.updateOrderStatus(bestMatch.yesOrder.id, yesStatus, yesFilledAmount.toString());
+          await db.updateOrderStatus(bestMatch.noOrder.id, noStatus, noFilledAmount.toString());
 
-          await db.updateOrderStatus(bestMatch.yesOrder.id, bestMatch.yesOrder.status === OrderStatus.Filled ? 'filled' : 'partial', bestMatch.yesOrder.filledAmount.toString());
-          await db.updateOrderStatus(bestMatch.noOrder.id, bestMatch.noOrder.status === OrderStatus.Filled ? 'filled' : 'partial', bestMatch.noOrder.filledAmount.toString());
+          console.log(`[Orders]   After fill - YES: ${yesFilledAmount}/${yesAmount} (${yesStatus})`);
+          console.log(`[Orders]   After fill - NO:  ${noFilledAmount}/${noAmount} (${noStatus})`);
 
           const yesPrice = Number(bestMatch.effectiveYesPrice) / 100_000_000;
           const noPrice = Number(bestMatch.effectiveNoPrice) / 100_000_000;
@@ -294,8 +296,10 @@ orderRoutes.post('/', async (c) => {
           await db.updatePrices(body.marketId, yesPrice, noPrice);
           console.log(`[Orders] 📊 Updated market prices: YES=$${yesPrice.toFixed(2)}, NO=$${noPrice.toFixed(2)}`);
 
-          // Re-check for more matches after this execution
-          mintingMatches = market.findMintingMatches();
+          // Re-check database for more matches (database is source of truth)
+          console.log(`[Orders] 🔄 Re-checking database for more matches...`);
+          dbMintingMatches = await db.findCrossBookMatches(body.marketId);
+          console.log(`[Orders]   Found ${dbMintingMatches.length} more potential match(es)`);
 
         } catch (mintError: any) {
           console.error(`[Orders] ❌ Minting match execution failed:`, mintError.message);
@@ -305,14 +309,11 @@ orderRoutes.post('/', async (c) => {
       }
 
       // Broadcast updates once after all matches are processed
-      if (executedMatches.length > 0) {
-        console.log(`[Orders] 🏁 Completed ${executedMatches.length} cross-book match(es)`);
+      if (executedDbMatches.length > 0) {
+        console.log(`[Orders] 🏁 Completed ${executedDbMatches.length} cross-book match(es)`);
         broadcastOrderBookUpdate(body.marketId, OrderTokenType.YES);
         broadcastOrderBookUpdate(body.marketId, OrderTokenType.NO);
       }
-
-      // Use executedMatches for the response
-      mintingMatches = executedMatches;
     }
 
     // Broadcast updates
@@ -330,7 +331,7 @@ orderRoutes.post('/', async (c) => {
           : OrderStatus.PartiallyFilled)
         : OrderStatus.Open,
       matches: result.matches,
-      mintingMatches: mintingMatches.length > 0 ? mintingMatches.map(m => ({
+      mintingMatches: executedDbMatches.length > 0 ? executedDbMatches.map(m => ({
         yesOrderId: m.yesOrder.id,
         noOrderId: m.noOrder.id,
         matchAmount: bigIntToString(m.matchAmount),

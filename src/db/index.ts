@@ -106,6 +106,7 @@ export interface Order {
   covenant_address: string | null; // Covenant contract address
   covenant_type: 'buy' | 'sell' | null; // Type of covenant contract
   maker_pkh: string | null;      // Maker's public key hash (for covenant reconstruction)
+  covenant_token_category: string | null; // Token category (LE hex) for covenant reconstruction
 }
 
 // Internal MongoDB document types
@@ -319,6 +320,7 @@ function docToOrder(doc: OrderDoc): Order {
     covenant_address: doc.covenantAddress ?? null,
     covenant_type: doc.covenantType ?? null,
     maker_pkh: doc.makerPkh ?? null,
+    covenant_token_category: doc.covenantTokenCategory ?? null,
   };
 }
 
@@ -1066,6 +1068,137 @@ export async function getLockedOrders(marketId: string): Promise<Order[]> {
   }
 
   return docs.map(docToOrder);
+}
+
+/**
+ * Cross-book minting match result from database
+ */
+export interface DbMintingMatch {
+  yesOrder: Order;
+  noOrder: Order;
+  matchAmount: bigint;
+  yesPrice: bigint;
+  noPrice: bigint;
+  effectiveYesPrice: bigint;
+  effectiveNoPrice: bigint;
+  yesMusdAmount: bigint;
+  noMusdAmount: bigint;
+  priceImprovement?: {
+    side: 'yes' | 'no';
+    amount: bigint;
+  };
+}
+
+/**
+ * Find cross-book minting matches from database
+ *
+ * Queries active YES BUY + NO BUY orders where prices sum to >= $1.00.
+ * This is the source of truth for matching - NOT in-memory state.
+ *
+ * Price Scale: 100,000,000 = $1.00
+ */
+export async function findCrossBookMatches(marketId: string): Promise<DbMintingMatch[]> {
+  await ensureDb();
+
+  const PRICE_SCALE = 100_000_000n;
+
+  // Get all active BUY orders with locked covenants
+  const docs = await ordersCollection
+    .find({
+      marketId,
+      side: 'buy',
+      status: { $in: ['open', 'partial'] as const },
+      lockTxid: { $ne: null },
+    })
+    .sort({ createdAt: 1 })  // FIFO order
+    .toArray() as OrderDoc[];
+
+  const orders = docs.map(docToOrder);
+
+  // Separate YES and NO buy orders
+  const yesBuys = orders.filter(o => o.token_type === 'yes');
+  const noBuys = orders.filter(o => o.token_type === 'no');
+
+  console.log(`[DB] findCrossBookMatches: ${yesBuys.length} YES buys, ${noBuys.length} NO buys`);
+
+  if (yesBuys.length === 0 || noBuys.length === 0) {
+    return [];
+  }
+
+  const matches: DbMintingMatch[] = [];
+
+  // Check all pairs for complementary prices
+  for (const yesOrder of yesBuys) {
+    const yesAmount = BigInt(yesOrder.amount);
+    const yesFilled = BigInt(yesOrder.filled_amount);
+    const yesRemaining = yesAmount - yesFilled;
+    if (yesRemaining <= 0n) continue;
+
+    const yesPrice = BigInt(yesOrder.price);
+
+    for (const noOrder of noBuys) {
+      const noAmount = BigInt(noOrder.amount);
+      const noFilled = BigInt(noOrder.filled_amount);
+      const noRemaining = noAmount - noFilled;
+      if (noRemaining <= 0n) continue;
+
+      const noPrice = BigInt(noOrder.price);
+
+      // Check if prices sum to >= $1.00
+      const priceSum = yesPrice + noPrice;
+      if (priceSum < PRICE_SCALE) continue;
+
+      // Calculate match amount (minimum of both remaining amounts)
+      const matchAmount = yesRemaining < noRemaining ? yesRemaining : noRemaining;
+
+      // Calculate execution prices with price improvement (FIFO)
+      let effectiveYesPrice = yesPrice;
+      let effectiveNoPrice = noPrice;
+      let priceImprovement: { side: 'yes' | 'no'; amount: bigint } | undefined;
+
+      if (priceSum > PRICE_SCALE) {
+        // Price improvement goes to the later order (FIFO)
+        const surplus = priceSum - PRICE_SCALE;
+        const yesTime = yesOrder.created_at;
+        const noTime = noOrder.created_at;
+
+        if (yesTime <= noTime) {
+          // YES was first, NO gets improvement
+          effectiveNoPrice = PRICE_SCALE - yesPrice;
+          priceImprovement = { side: 'no', amount: surplus };
+        } else {
+          // NO was first, YES gets improvement
+          effectiveYesPrice = PRICE_SCALE - noPrice;
+          priceImprovement = { side: 'yes', amount: surplus };
+        }
+      }
+
+      // Calculate MUSD amounts
+      // Formula: (amount × price) / 10,000,000
+      const yesMusdAmount = (matchAmount * effectiveYesPrice) / 10_000_000n;
+      const noMusdAmount = (matchAmount * effectiveNoPrice) / 10_000_000n;
+
+      matches.push({
+        yesOrder,
+        noOrder,
+        matchAmount,
+        yesPrice,
+        noPrice,
+        effectiveYesPrice,
+        effectiveNoPrice,
+        yesMusdAmount,
+        noMusdAmount,
+        priceImprovement,
+      });
+    }
+  }
+
+  // Sort by matchAmount descending (prioritize larger fills)
+  matches.sort((a, b) => Number(b.matchAmount - a.matchAmount));
+
+  console.log(`[DB] findCrossBookMatches: found ${matches.length} potential match(es)`);
+
+  return matches;
 }
 
 /**
