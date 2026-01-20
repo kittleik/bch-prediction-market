@@ -446,6 +446,11 @@ npm run mint:tmusd
 - [ ] Trade history UI
 - [ ] Production deployment
 - [ ] Progressive elimination for linked markets (see below)
+- [ ] Automatic UTXO management for coordinator
+  - Auto-split large UTXOs into fee-sized chunks (7000+ sats each)
+  - Auto-consolidate dust UTXOs during low activity
+  - Low-balance alerts when fee UTXOs run low
+  - Consistent error handling (YES/NO fills should fail the same way)
 
 ---
 

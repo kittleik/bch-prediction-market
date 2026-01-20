@@ -89,6 +89,32 @@ async function notifyOrderbookPartialFill(
 }
 
 // =============================================================================
+// FEE UTXO STATUS
+// =============================================================================
+
+/**
+ * GET /fee-utxos - Check coordinator's available fee UTXOs
+ *
+ * Used by orderbook for pre-flight checks before multi-match operations.
+ * Returns count of UTXOs meeting minimum satoshi threshold for fees.
+ */
+marketActionRoutes.get('/fee-utxos', async (c) => {
+  try {
+    const bchUtxos = await provider.getUtxos(coordinator.address);
+    const feeUtxos = bchUtxos.filter(u => u.satoshis >= 7000n && !u.token);
+
+    return c.json({
+      available: feeUtxos.length,
+      minSatoshis: 7000,
+      totalSatoshis: feeUtxos.reduce((sum, u) => sum + u.satoshis, 0n).toString(),
+    });
+  } catch (error: any) {
+    console.error('[Coordinator] Error checking fee UTXOs:', error);
+    return c.json({ error: error.message }, 500);
+  }
+});
+
+// =============================================================================
 // MARKET ACTIVATION
 // =============================================================================
 
@@ -981,8 +1007,9 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
 
         // Get BCH for fees
+        // Worst case: 5 outputs × 1000 sats + 1500 fee = 6500 sats, use 7000 for margin
         const bchUtxos = await provider.getUtxos(coordinator.address);
-        const feeUtxo = bchUtxos.find(u => u.satoshis >= 3000n && !u.token);
+        const feeUtxo = bchUtxos.find(u => u.satoshis >= 7000n && !u.token);
 
         if (!feeUtxo) {
           return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
@@ -1387,8 +1414,9 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         }
 
         // Get BCH for fees
+        // Worst case: 5 outputs × 1000 sats + 1500 fee = 6500 sats, use 7000 for margin
         const bchUtxos2 = await provider.getUtxos(coordinator.address);
-        const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 3000n && !u.token);
+        const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 7000n && !u.token);
 
         if (!feeUtxo2) {
           return c.json({

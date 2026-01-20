@@ -29,6 +29,7 @@ import {
   getMarketStatus,
   REQUIRE_COVENANT_LOCK_ACTIVE,
   REQUIRE_MINTING_ORDER_COVENANT,
+  COORDINATOR_URL,
 } from '../state.js';
 import { MUSD_CATEGORY_TXID, formatMusd } from '../../config/musd.js';
 import * as db from '../../db/index.js';
@@ -249,6 +250,29 @@ orderRoutes.post('/', async (c) => {
     const executedDbMatches: DbMintingMatch[] = [];
     if (body.side === OrderSide.Buy) {
       dbMintingMatches = await db.findCrossBookMatches(body.marketId);
+
+      // Pre-flight check: ensure coordinator has enough fee UTXOs before matching
+      if (dbMintingMatches.length > 0) {
+        try {
+          const feeCheckResponse = await fetch(`${COORDINATOR_URL}/markets/fee-utxos`);
+          const feeCheck = await feeCheckResponse.json() as { available: number; minSatoshis: number; totalSatoshis: string };
+          const requiredFeeUtxos = dbMintingMatches.length * 2; // 1 YES + 1 NO per match
+
+          if (feeCheck.available < requiredFeeUtxos) {
+            console.error(`[Orders] ❌ Pre-flight check failed: need ${requiredFeeUtxos} fee UTXOs, have ${feeCheck.available}`);
+            return c.json({
+              error: 'INSUFFICIENT_FEE_UTXOS',
+              message: `Coordinator has insufficient fee UTXOs for ${dbMintingMatches.length} matches. Need: ${requiredFeeUtxos}, Available: ${feeCheck.available}. Please run split-coordinator-utxo.ts or fund the coordinator.`,
+              matches: dbMintingMatches.length,
+              requiredFeeUtxos,
+              availableFeeUtxos: feeCheck.available,
+            }, 503);
+          }
+          console.log(`[Orders] ✅ Pre-flight check passed: ${feeCheck.available} fee UTXOs available for ${dbMintingMatches.length} matches`);
+        } catch (err) {
+          console.warn(`[Orders] ⚠️ Could not check fee UTXOs, proceeding anyway:`, err);
+        }
+      }
 
       // Continue matching while there are valid matches
       while (dbMintingMatches.length > 0) {
