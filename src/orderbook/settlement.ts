@@ -401,11 +401,15 @@ export class CovenantSettlementService {
     // Build the atomic swap transaction
     // This uses both covenant's fill() functions in a single TX
     const tx = new TransactionBuilder({ provider: this.provider });
-    
-    // Input 0: Buy order covenant (releases BCH)
-    tx.addInput(buyUtxo, buyContract.unlock.fill(fillAmount));
-    
-    // Input 1: Sell order covenant (releases tokens)
+
+    // For settlement, use the buyer's limit price as the effective price
+    // (no price improvement in direct settlement - both parties get their limit prices)
+    const effectivePrice = buyOrder.price;
+
+    // Input 0: Buy order covenant (releases BCH) - requires effectivePrice
+    tx.addInput(buyUtxo, buyContract.unlock.fill(fillAmount, effectivePrice));
+
+    // Input 1: Sell order covenant (releases tokens) - no effectivePrice needed
     tx.addInput(sellUtxo, sellContract.unlock.fill(fillAmount));
     
     // Calculate outputs

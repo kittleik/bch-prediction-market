@@ -97,6 +97,8 @@ export interface FillBuyOrderParams {
   fillerWallet: OrderWallet;
   /** Order maker's token address (where tokens go) */
   makerTokenAddress: string;
+  /** Effective price per token (optional, defaults to limit price) */
+  effectivePrice?: bigint;
 }
 
 /**
@@ -149,10 +151,14 @@ export interface AtomicSwapParams {
   sellerBchAddress: string;
   /** Buyer's token address (P2PKH, where tokens go) */
   buyerTokenAddress: string;
-  /** Price per token in satoshis */
+  /** Price per token in satoshis (limit price) */
   pricePerToken: bigint;
   /** Token category hex string */
   tokenCategory: string;
+  /** Effective price for buyer (optional, for price improvement) */
+  buyerEffectivePrice?: bigint;
+  /** Effective price for seller (optional, for price improvement) */
+  sellerEffectivePrice?: bigint;
 }
 
 /**
@@ -432,11 +438,11 @@ export class OrderCovenant {
    * The maker receives tokens.
    */
   async fillBuyOrder(params: FillBuyOrderParams): Promise<FillOrderResult> {
-    const { covenantUtxo, contract, fillAmount, tokenUtxo, fillerWallet, makerTokenAddress } = params;
-    
+    const { covenantUtxo, contract, fillAmount, tokenUtxo, fillerWallet, makerTokenAddress, effectivePrice } = params;
+
     console.log('\n=== Filling Buy Order ===');
     console.log(`Fill amount: ${fillAmount} tokens`);
-    
+
     // Verify token UTXO
     if (!tokenUtxo.token) {
       throw new Error('Token UTXO has no token');
@@ -444,22 +450,28 @@ export class OrderCovenant {
     if (tokenUtxo.token.amount < fillAmount) {
       throw new Error(`Insufficient tokens: ${tokenUtxo.token.amount} < ${fillAmount}`);
     }
-    
+
     // Get price from contract constructor args
     const pricePerToken = contract.bytesize > 0 ? this.getPriceFromBuyContract(contract) : 1n;
-    const bchAmount = fillAmount * pricePerToken;
-    
+    // Use effective price if provided, otherwise use limit price
+    const actualEffectivePrice = effectivePrice ?? pricePerToken;
+    const bchAmount = fillAmount * actualEffectivePrice;
+
     console.log(`BCH to receive: ${bchAmount} sats`);
-    
+    if (effectivePrice && effectivePrice < pricePerToken) {
+      console.log(`Price improvement: ${pricePerToken - effectivePrice} sats/token`);
+    }
+
     const sigTemplate = new SignatureTemplate(fillerWallet.privateKey);
-    
+
     // Calculate if this is a partial or full fill
     const remainingBch = covenantUtxo.satoshis - bchAmount;
     const isPartialFill = remainingBch > 1000n;
-    
+
     // Build fill transaction using TransactionBuilder API
+    // Pass effectivePrice to the contract's fill() function
     let txBuilder = new TransactionBuilder({ provider: this.provider })
-      .addInput(covenantUtxo, contract.unlock.fill(fillAmount))
+      .addInput(covenantUtxo, contract.unlock.fill(fillAmount, actualEffectivePrice))
       .addInput(tokenUtxo, sigTemplate.unlockP2PKH());
     
     if (isPartialFill) {
@@ -642,14 +654,24 @@ export class OrderCovenant {
       buyerTokenAddress,
       pricePerToken,
       tokenCategory,
+      buyerEffectivePrice,
+      sellerEffectivePrice,
     } = params;
-    
+
     console.log('\n=== Executing Atomic Swap ===');
     console.log(`Fill amount: ${fillAmount} tokens`);
     console.log(`Price: ${pricePerToken} sats/token`);
-    
-    const bchAmount = fillAmount * pricePerToken;
+
+    // Use effective prices if provided, otherwise use limit price
+    const actualBuyerEffectivePrice = buyerEffectivePrice ?? pricePerToken;
+    const actualSellerEffectivePrice = sellerEffectivePrice ?? pricePerToken;
+
+    const bchAmount = fillAmount * actualSellerEffectivePrice;
     console.log(`BCH amount: ${bchAmount} sats`);
+
+    if (buyerEffectivePrice && buyerEffectivePrice < pricePerToken) {
+      console.log(`Buyer price improvement: ${pricePerToken - buyerEffectivePrice} sats/token`);
+    }
     
     // Verify sell covenant has tokens
     if (!sellCovenantUtxo.token) {
@@ -686,7 +708,9 @@ export class OrderCovenant {
     
     // Build the atomic swap transaction
     // Input 0: SellOrder covenant - uses atomicFill(fillAmount, buyerLockingBytecode)
-    // Input 1: BuyOrder covenant - uses atomicFill(fillAmount, sellerLockingBytecode)
+    //          (SellOrder doesn't have effectivePrice - seller gets their ask price)
+    // Input 1: BuyOrder covenant - uses atomicFill(fillAmount, effectivePrice, sellerLockingBytecode)
+    //          (BuyOrder has effectivePrice for price improvement refunds)
     const tx = new TransactionBuilder({ provider: this.provider })
       .addInput(sellCovenantUtxo, sellContract.unlock.atomicFill(
         fillAmount,
@@ -694,6 +718,7 @@ export class OrderCovenant {
       ))
       .addInput(buyCovenantUtxo, buyContract.unlock.atomicFill(
         fillAmount,
+        actualBuyerEffectivePrice,
         sellerLockingBytecode,
       ))
       // Output 0: BCH to seller

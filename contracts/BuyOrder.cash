@@ -2,14 +2,14 @@ pragma cashscript ^0.12.0;
 
 /**
  * BuyOrder Covenant - Trustless Limit Buy Order (MUSD Version)
- * 
+ *
  * Locks MUSD stablecoin tokens in a covenant that can be:
  * 1. Filled by anyone providing the correct outcome tokens
  * 2. Cancelled by the maker to reclaim MUSD
- * 
+ *
  * This enables trustless order books where buy orders are backed
  * by actual locked MUSD, not just signatures.
- * 
+ *
  * Parameters:
  *   - makerPkh: Hash of maker's public key (for cancel authorization)
  *   - tokenCategory: Required outcome token category (YES or NO token)
@@ -17,11 +17,16 @@ pragma cashscript ^0.12.0;
  *   - makerTokenPkh: Where to send outcome tokens when filled
  *   - musdCategory: MUSD stablecoin token category
  *
- * MUSD calculation: (fillAmount * pricePerShare) / 10,000,000
+ * MUSD calculation: (fillAmount * effectivePrice) / 10,000,000
  * This preserves full precision for decimal prices like $0.55
- * 
+ *
+ * Price Improvement: When cross-book orders match with prices summing to > $1.00,
+ * the later order receives price improvement. The fill() function accepts an
+ * effectivePrice parameter that must be <= pricePerShare. If effectivePrice is
+ * lower than pricePerShare, the difference is refunded to the maker atomically.
+ *
  * Note: BCH is still required for dust outputs (~800 sats per token output)
- * 
+ *
  * Partial fills are supported - covenant recreates with remaining MUSD.
  */
 contract BuyOrder(
@@ -33,38 +38,38 @@ contract BuyOrder(
     bytes20 coordinatorPkh   // Coordinator's pubkey hash (for coordinatorCancel)
 ) {
     /**
-     * Fill the buy order with price improvement support
+     * Fill the buy order by providing outcome tokens
      *
      * Anyone can call this to sell outcome tokens to the order maker.
-     * The filler receives MUSD at the effective price, maker receives tokens
-     * and any price improvement (difference between limit and effective price).
+     * The filler receives MUSD at the effective price, maker receives tokens.
+     * If effectivePrice < pricePerShare, the difference is refunded to maker.
      *
      * Input 0: This covenant (MUSD locked)
      * Input 1: Filler's outcome tokens
      * Input 2+: BCH for fees/dust (optional)
      *
-     * For full fill (no improvement):
+     * For full fill (no refund):
      *   Output 0: Outcome tokens to maker
      *   Output 1: MUSD to filler
      *
-     * For full fill (with improvement):
+     * For full fill (with refund):
      *   Output 0: Outcome tokens to maker
-     *   Output 1: MUSD to filler (effective amount)
-     *   Output 2: MUSD improvement to maker
+     *   Output 1: MUSD to filler (at effective price)
+     *   Output 2: Refund MUSD to maker (price improvement)
      *
-     * For partial fill (no improvement):
+     * For partial fill (no refund):
      *   Output 0: Covenant continues with remaining MUSD
      *   Output 1: Outcome tokens to maker
      *   Output 2: MUSD to filler
      *
-     * For partial fill (with improvement):
+     * For partial fill (with refund):
      *   Output 0: Covenant continues with remaining MUSD
      *   Output 1: Outcome tokens to maker
-     *   Output 2: MUSD to filler (effective amount)
-     *   Output 3: MUSD improvement to maker
+     *   Output 2: MUSD to filler (at effective price)
+     *   Output 3: Refund MUSD to maker (price improvement)
      *
      * @param fillAmount - Amount of outcome tokens to fill
-     * @param effectivePrice - Effective price per share (must be <= pricePerShare)
+     * @param effectivePrice - Actual execution price (must be <= pricePerShare)
      */
     function fill(int fillAmount, int effectivePrice) {
         // Must be first input (the covenant)
@@ -73,17 +78,17 @@ contract BuyOrder(
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
 
-        // Validate effective price (must be <= limit price, can't charge more)
-        require(effectivePrice > 0, "Price must be positive");
-        require(effectivePrice <= pricePerShare, "Price exceeds limit");
+        // Validate effective price (must be positive and <= limit price)
+        require(effectivePrice > 0, "Effective price must be positive");
+        require(effectivePrice <= pricePerShare, "Effective price exceeds limit");
 
-        // Calculate MUSD amounts
-        // Limit amount: what the maker was willing to pay
-        int limitMusdAmount = (fillAmount * pricePerShare) / 10000000;
-        // Effective amount: what the filler actually receives
-        int effectiveMusdAmount = (fillAmount * effectivePrice) / 10000000;
-        // Price improvement: returned to maker
-        int improvementAmount = limitMusdAmount - effectiveMusdAmount;
+        // Calculate MUSD distribution
+        // musdToFiller: amount filler receives at effective price
+        // musdAtLimitPrice: what buyer originally committed at limit price
+        // musdRefund: price improvement returned to maker
+        int musdToFiller = (fillAmount * effectivePrice) / 10000000;
+        int musdAtLimitPrice = (fillAmount * pricePerShare) / 10000000;
+        int musdRefund = musdAtLimitPrice - musdToFiller;
 
         // Verify covenant has MUSD tokens
         require(
@@ -91,7 +96,7 @@ contract BuyOrder(
             "Covenant must hold MUSD"
         );
         int covenantMusd = tx.inputs[0].tokenAmount;
-        require(covenantMusd >= limitMusdAmount, "Insufficient MUSD in order");
+        require(covenantMusd >= musdAtLimitPrice, "Insufficient MUSD in order");
 
         // Input 1 must provide the correct outcome tokens
         require(
@@ -103,18 +108,18 @@ contract BuyOrder(
             "Insufficient tokens"
         );
 
-        // Check if this is a partial or full fill (based on limit price for remaining)
-        int remainingMusd = covenantMusd - limitMusdAmount;
+        // Calculate remaining for partial vs full fill
+        int remainingMusd = covenantMusd - musdToFiller - musdRefund;
 
-        // Build maker's P2PKH locking bytecode
-        bytes25 makerLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
+        // Build locking bytecodes
         bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;
+        bytes25 makerMusdLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
 
         // Minimum dust for token outputs
         int minDust = 800;
 
         if (remainingMusd > 0) {
-            // PARTIAL FILL
+            // PARTIAL FILL: Covenant continues with remaining MUSD
             // Output 0: Covenant continues with remaining MUSD
             require(
                 tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
@@ -151,7 +156,7 @@ contract BuyOrder(
                 "Token dust required"
             );
 
-            // Output 2: MUSD to filler (effective amount)
+            // Output 2: MUSD to filler (at effective price)
             require(
                 tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,
                 "MUSD to filler"
@@ -161,37 +166,37 @@ contract BuyOrder(
                 "Filler MUSD category"
             );
             require(
-                tx.outputs[2].tokenAmount >= effectiveMusdAmount,
-                "MUSD amount incorrect"
+                tx.outputs[2].tokenAmount >= musdToFiller,
+                "MUSD to filler incorrect"
             );
             require(
                 tx.outputs[2].value >= minDust,
                 "Filler dust required"
             );
 
-            // Output 3: Price improvement to maker (if any)
-            if (improvementAmount > 0) {
+            // Output 3: Refund to maker (if any price improvement)
+            if (musdRefund > 0) {
                 require(
-                    tx.outputs[3].lockingBytecode == makerLockingBytecode,
-                    "Improvement to maker"
+                    tx.outputs[3].lockingBytecode == makerMusdLockingBytecode,
+                    "Refund to maker"
                 );
                 require(
                     tx.outputs[3].tokenCategory == musdCategory,
-                    "Improvement MUSD category"
+                    "Refund MUSD category"
                 );
                 require(
-                    tx.outputs[3].tokenAmount >= improvementAmount,
-                    "Improvement amount incorrect"
+                    tx.outputs[3].tokenAmount >= musdRefund,
+                    "Refund amount incorrect"
                 );
                 require(
                     tx.outputs[3].value >= minDust,
-                    "Improvement dust required"
+                    "Refund dust required"
                 );
             }
 
             console.log(fillAmount);
         } else {
-            // FULL FILL
+            // FULL FILL: Covenant consumed entirely
             // Output 0: Outcome tokens to maker
             require(
                 tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,
@@ -210,7 +215,7 @@ contract BuyOrder(
                 "Token dust required"
             );
 
-            // Output 1: MUSD to filler (effective amount)
+            // Output 1: MUSD to filler (at effective price)
             require(
                 tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
                 "MUSD to filler"
@@ -220,31 +225,31 @@ contract BuyOrder(
                 "Filler MUSD category"
             );
             require(
-                tx.outputs[1].tokenAmount >= effectiveMusdAmount,
-                "MUSD amount incorrect"
+                tx.outputs[1].tokenAmount >= musdToFiller,
+                "MUSD to filler incorrect"
             );
             require(
                 tx.outputs[1].value >= minDust,
                 "Filler dust required"
             );
 
-            // Output 2: Price improvement to maker (if any)
-            if (improvementAmount > 0) {
+            // Output 2: Refund to maker (if any price improvement)
+            if (musdRefund > 0) {
                 require(
-                    tx.outputs[2].lockingBytecode == makerLockingBytecode,
-                    "Improvement to maker"
+                    tx.outputs[2].lockingBytecode == makerMusdLockingBytecode,
+                    "Refund to maker"
                 );
                 require(
                     tx.outputs[2].tokenCategory == musdCategory,
-                    "Improvement MUSD category"
+                    "Refund MUSD category"
                 );
                 require(
-                    tx.outputs[2].tokenAmount >= improvementAmount,
-                    "Improvement amount incorrect"
+                    tx.outputs[2].tokenAmount >= musdRefund,
+                    "Refund amount incorrect"
                 );
                 require(
                     tx.outputs[2].value >= minDust,
-                    "Improvement dust required"
+                    "Refund dust required"
                 );
             }
 
@@ -254,32 +259,40 @@ contract BuyOrder(
     
     /**
      * Atomic fill for covenant-to-covenant swaps
-     * 
+     *
      * Used when matching SellOrder (input 0) with BuyOrder (input 1) directly.
      * Unlike regular fill(), the seller address is passed as parameter since
      * input 0 is a covenant, not a P2PKH wallet.
-     * 
+     *
      * Input 0: SellOrder covenant (outcome tokens locked)
      * Input 1: This BuyOrder covenant (MUSD locked)
-     * 
-     * Output 0: MUSD to seller (SellOrder's maker)
+     *
+     * Output 0: MUSD to seller (SellOrder's maker) - at effective price
      * Output 1: Outcome tokens to buyer (this maker)
-     * 
+     * Output 2: Refund MUSD to buyer (if price improvement) - optional
+     *
      * Only supports full fills - partial atomic swaps not implemented.
-     * 
+     *
      * @param fillAmount - Amount of outcome tokens to swap
+     * @param effectivePrice - Actual execution price (must be <= pricePerShare)
      * @param sellerLockingBytecode - P2PKH locking bytecode of seller (25 bytes)
      */
-    function atomicFill(int fillAmount, bytes25 sellerLockingBytecode) {
+    function atomicFill(int fillAmount, int effectivePrice, bytes25 sellerLockingBytecode) {
         // Must be input 1 (BuyOrder provides MUSD, SellOrder is input 0)
         require(this.activeInputIndex == 1, "Must be input 1");
 
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
 
-        // Calculate MUSD amount for this fill (same formula as fill())
-        int musdAmount = (fillAmount * pricePerShare) / 10000000;
-        
+        // Validate effective price (must be positive and <= limit price)
+        require(effectivePrice > 0, "Effective price must be positive");
+        require(effectivePrice <= pricePerShare, "Effective price exceeds limit");
+
+        // Calculate MUSD distribution
+        int musdToSeller = (fillAmount * effectivePrice) / 10000000;
+        int musdAtLimitPrice = (fillAmount * pricePerShare) / 10000000;
+        int musdRefund = musdAtLimitPrice - musdToSeller;
+
         // Input 0 (SellOrder covenant) must provide correct outcome tokens
         require(
             tx.inputs[0].tokenCategory == tokenCategory,
@@ -289,26 +302,27 @@ contract BuyOrder(
             tx.inputs[0].tokenAmount >= fillAmount,
             "Insufficient tokens in SellOrder"
         );
-        
+
         // Verify this covenant has sufficient MUSD
         require(
             tx.inputs[1].tokenCategory == musdCategory,
             "BuyOrder must hold MUSD"
         );
         int covenantMusd = tx.inputs[1].tokenAmount;
-        require(covenantMusd >= musdAmount, "Insufficient MUSD in order");
-        
-        // Atomic swaps only support full fills
-        int remainingMusd = covenantMusd - musdAmount;
+        require(covenantMusd >= musdAtLimitPrice, "Insufficient MUSD in order");
+
+        // Atomic swaps only support full fills (all MUSD consumed or refunded)
+        int remainingMusd = covenantMusd - musdToSeller - musdRefund;
         require(remainingMusd == 0, "Atomic swap requires full fill");
-        
-        // Build maker's P2PKH locking bytecode for tokens
+
+        // Build locking bytecodes
         bytes25 makerTokenLockingBytecode = 0x76a914 + makerTokenPkh + 0x88ac;
-        
+        bytes25 makerMusdLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
+
         // Minimum dust for token outputs
         int minDust = 800;
-        
-        // Output 0: MUSD to seller (passed as parameter)
+
+        // Output 0: MUSD to seller (at effective price)
         require(
             tx.outputs[0].lockingBytecode == sellerLockingBytecode,
             "MUSD to seller"
@@ -318,14 +332,14 @@ contract BuyOrder(
             "Seller MUSD category"
         );
         require(
-            tx.outputs[0].tokenAmount >= musdAmount,
-            "MUSD amount incorrect"
+            tx.outputs[0].tokenAmount >= musdToSeller,
+            "MUSD to seller incorrect"
         );
         require(
             tx.outputs[0].value >= minDust,
             "Seller dust required"
         );
-        
+
         // Output 1: Outcome tokens to buyer (this maker)
         require(
             tx.outputs[1].lockingBytecode == makerTokenLockingBytecode,
@@ -343,7 +357,27 @@ contract BuyOrder(
             tx.outputs[1].value >= minDust,
             "Buyer dust required"
         );
-        
+
+        // Output 2: Refund to buyer/maker (if any price improvement)
+        if (musdRefund > 0) {
+            require(
+                tx.outputs[2].lockingBytecode == makerMusdLockingBytecode,
+                "Refund to buyer"
+            );
+            require(
+                tx.outputs[2].tokenCategory == musdCategory,
+                "Refund MUSD category"
+            );
+            require(
+                tx.outputs[2].tokenAmount >= musdRefund,
+                "Refund amount incorrect"
+            );
+            require(
+                tx.outputs[2].value >= minDust,
+                "Refund dust required"
+            );
+        }
+
         console.log(fillAmount);
     }
     

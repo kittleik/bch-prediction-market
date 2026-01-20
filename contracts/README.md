@@ -169,7 +169,7 @@ Oracle resolves the market with signed outcome.
 
 ### BuyOrder.cash
 
-Locks **MUSD** in a covenant that accepts outcome tokens at a specified price. Enables trustless limit buy orders.
+Locks **MUSD** in a covenant that accepts outcome tokens at a specified price. Enables trustless limit buy orders with **price improvement** support.
 
 ```solidity
 contract BuyOrder(
@@ -177,34 +177,61 @@ contract BuyOrder(
     bytes32 tokenCategory,   // Outcome token category to buy
     int pricePerShare,       // Price in PRICE_SCALE format (100,000,000 = $1.00)
     bytes20 makerTokenPkh,   // Where to send outcome tokens when filled
-    bytes32 musdCategory     // MUSD stablecoin token category
+    bytes32 musdCategory,    // MUSD stablecoin token category
+    bytes20 coordinatorPkh   // Coordinator's pubkey hash (for coordinatorCancel)
 )
 ```
 
+**Price Improvement:**
+When cross-book orders match with prices summing to > $1.00, the later order (FIFO) receives price improvement. The `fill()` function accepts an `effectivePrice` parameter that must be ≤ `pricePerShare`. If `effectivePrice` is lower, the difference is refunded to the maker atomically.
+
 **Functions:**
 
-#### `fill(int fillAmount)`
-Anyone can fill by providing outcome tokens.
+#### `fill(int fillAmount, int effectivePrice)`
+Anyone can fill by providing outcome tokens. If `effectivePrice < pricePerShare`, the difference is refunded to the maker (price improvement).
 
 **Inputs:**
 - Input 0: Covenant UTXO (locked MUSD)
 - Input 1: Filler's outcome tokens
 - Input 2+: BCH for fees/dust
 
-**Outputs (partial fill):**
+**Outputs (partial fill, no refund):**
 - Output 0: Covenant continues with remaining MUSD
 - Output 1: Outcome tokens to maker
 - Output 2: MUSD to filler
 
-**Outputs (full fill):**
+**Outputs (partial fill, with price improvement refund):**
+- Output 0: Covenant continues with remaining MUSD
+- Output 1: Outcome tokens to maker
+- Output 2: MUSD to filler (at effective price)
+- Output 3: Refund MUSD to maker (price improvement)
+
+**Outputs (full fill, no refund):**
 - Output 0: Outcome tokens to maker
 - Output 1: MUSD to filler
 
-#### `atomicFill(int fillAmount, bytes25 sellerLockingBytecode)`
-For covenant-to-covenant atomic swaps (see below).
+**Outputs (full fill, with price improvement refund):**
+- Output 0: Outcome tokens to maker
+- Output 1: MUSD to filler (at effective price)
+- Output 2: Refund MUSD to maker (price improvement)
+
+#### `atomicFill(int fillAmount, int effectivePrice, bytes25 sellerLockingBytecode)`
+For covenant-to-covenant atomic swaps. Supports price improvement refunds.
+
+**Outputs (no refund):**
+- Output 0: MUSD to seller
+- Output 1: Outcome tokens to buyer
+
+**Outputs (with price improvement refund):**
+- Output 0: MUSD to seller (at effective price)
+- Output 1: Outcome tokens to buyer
+- Output 2: Refund MUSD to buyer (price improvement)
 
 #### `cancel(pubkey makerPk, sig makerSig)`
 Only the maker can cancel and reclaim MUSD.
+
+#### `coordinatorCancel(pubkey coordinatorPk, sig coordinatorSig)`
+Coordinator can cancel on behalf of maker. Funds always return to maker (enforced by contract).
 
 ---
 
@@ -284,18 +311,21 @@ const sellerLocking = new Uint8Array([
   0x88, 0xac, // OP_EQUALVERIFY OP_CHECKSIG
 ]);
 
+// Calculate effective price (may differ from limit price due to price improvement)
+const effectivePrice = 60000000n; // $0.60 in PRICE_SCALE
+
 const swapTx = new TransactionBuilder({ provider });
 
 // Input 0: SellOrder releases tokens
-swapTx.addInput(sellUtxo, sellContract.unlock.atomicFill(amount, buyerLocking));
+swapTx.addInput(sellUtxo, sellContract.unlock.atomicFill(amount, effectivePrice, buyerLocking));
 
 // Input 1: BuyOrder releases MUSD
-swapTx.addInput(buyUtxo, buyContract.unlock.atomicFill(amount, sellerLocking));
+swapTx.addInput(buyUtxo, buyContract.unlock.atomicFill(amount, effectivePrice, sellerLocking));
 
 // Input 2: Fee UTXO
 swapTx.addInput(feeUtxo, sigTemplate.unlockP2PKH());
 
-// Output 0: MUSD to seller
+// Output 0: MUSD to seller (at effective price)
 swapTx.addOutput({
   to: seller.tokenAddress,
   amount: 800n,
@@ -308,6 +338,15 @@ swapTx.addOutput({
   amount: 800n,
   token: { category: outcomeCategory, amount: tokenAmount },
 });
+
+// Output 2: Refund to buyer (if price improvement exists)
+if (refundAmount > 0n) {
+  swapTx.addOutput({
+    to: buyer.tokenAddress,
+    amount: 800n,
+    token: { category: musdCategory, amount: refundAmount },
+  });
+}
 
 await swapTx.send();
 ```
@@ -422,4 +461,4 @@ artifacts/
 
 ---
 
-*Last Updated: December 22, 2025*
+*Last Updated: January 19, 2026*
