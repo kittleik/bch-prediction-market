@@ -67,6 +67,11 @@ export interface StoredMarket {
   outcome?: 'yes' | 'no';
   resolutionTxid?: string;
   resolvedAt?: string;
+
+  // Wallet derivation (for MarketManager architecture)
+  walletDerivationIndex?: number;      // HD derivation index
+  walletDerivationType?: 'binary' | 'linked';  // Market type for derivation path
+  walletPublicKeyHash?: string;        // Wallet's public key hash (for verification)
 }
 
 /**

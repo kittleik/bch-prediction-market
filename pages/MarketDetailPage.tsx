@@ -64,6 +64,8 @@ function storedMarketToMarket(stored: StoredMarket): Market {
     // Resolution fields
     status: stored.status,
     outcome: stored.outcome,
+    // MarketManager fields
+    walletPublicKeyHash: stored.walletPublicKeyHash,
   };
 }
 

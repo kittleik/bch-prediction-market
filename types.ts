@@ -37,6 +37,8 @@ export interface Market {
   // Resolution fields
   status?: 'pending' | 'active' | 'resolved';
   outcome?: 'yes' | 'no'; // Which side won (only set when resolved)
+  // MarketManager fields
+  walletPublicKeyHash?: string; // Market-specific coordinator PKH (for MarketManager architecture)
 }
 
 export interface OrderBookEntry {

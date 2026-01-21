@@ -33,6 +33,8 @@ export interface CovenantOrderParams {
   makerTokenAddress: string;
   /** Maker's public key (33 bytes hex) */
   makerPublicKey: string;
+  /** Market-specific coordinator PKH (hex string) - for MarketManager architecture */
+  coordinatorPkh?: string;
 }
 
 export interface CovenantInfo {
@@ -102,6 +104,7 @@ export function categoryToContractFormat(categoryTxid: string): Uint8Array {
 /**
  * Create a BuyOrder contract instance
  * BuyOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh
+ * @param coordinatorPkhOverride Optional market-specific coordinator PKH (for MarketManager architecture)
  */
 export function createBuyOrderContract(
   provider: ElectrumNetworkProvider,
@@ -109,9 +112,10 @@ export function createBuyOrderContract(
   tokenCategory: Uint8Array,
   pricePerToken: bigint,
   makerTokenPkh: Uint8Array,
+  coordinatorPkhOverride?: Uint8Array,
 ): Contract {
   const musdCategory = getMusdCategoryBytes();
-  const coordinatorPkh = getCoordinatorPkhBytes();
+  const coordinatorPkh = coordinatorPkhOverride ?? getCoordinatorPkhBytes();
   return new Contract(
     BuyOrderArtifact,
     [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
@@ -122,6 +126,7 @@ export function createBuyOrderContract(
 /**
  * Create a SellOrder contract instance
  * SellOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh
+ * @param coordinatorPkhOverride Optional market-specific coordinator PKH (for MarketManager architecture)
  */
 export function createSellOrderContract(
   provider: ElectrumNetworkProvider,
@@ -129,9 +134,10 @@ export function createSellOrderContract(
   tokenCategory: Uint8Array,
   pricePerToken: bigint,
   makerMusdPkh: Uint8Array,
+  coordinatorPkhOverride?: Uint8Array,
 ): Contract {
   const musdCategory = getMusdCategoryBytes();
-  const coordinatorPkh = getCoordinatorPkhBytes();
+  const coordinatorPkh = coordinatorPkhOverride ?? getCoordinatorPkhBytes();
   return new Contract(
     SellOrderArtifact,
     [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
@@ -177,15 +183,20 @@ export async function buildBuyOrderLockTx(
 }> {
   // Calculate total BCH to lock
   const totalBch = params.amount * params.pricePerToken;
-  
+
   // Get maker's PKH
   const makerPkh = getPkhFromPubkey(params.makerPublicKey);
   const makerPkhHex = binToHex(makerPkh);
-  
+
   // Convert token category to contract format
   const tokenCategoryBytes = categoryToContractFormat(params.tokenCategory);
   const tokenCategoryHex = binToHex(tokenCategoryBytes);
-  
+
+  // Get coordinator PKH (use market-specific if provided, otherwise global)
+  const coordinatorPkhBytes = params.coordinatorPkh
+    ? hexToBin(params.coordinatorPkh)
+    : undefined;
+
   // Create contract
   const contract = createBuyOrderContract(
     provider,
@@ -193,8 +204,9 @@ export async function buildBuyOrderLockTx(
     tokenCategoryBytes,
     params.pricePerToken,
     makerPkh, // Same PKH for token receipt
+    coordinatorPkhBytes,
   );
-  
+
   return {
     covenantAddress: contract.address,
     tokenCovenantAddress: contract.tokenAddress,
@@ -223,11 +235,16 @@ export async function buildSellOrderLockTx(
   // Get maker's PKH
   const makerPkh = getPkhFromPubkey(params.makerPublicKey);
   const makerPkhHex = binToHex(makerPkh);
-  
+
   // Convert token category to contract format
   const tokenCategoryBytes = categoryToContractFormat(params.tokenCategory);
   const tokenCategoryHex = binToHex(tokenCategoryBytes);
-  
+
+  // Get coordinator PKH (use market-specific if provided, otherwise global)
+  const coordinatorPkhBytes = params.coordinatorPkh
+    ? hexToBin(params.coordinatorPkh)
+    : undefined;
+
   // Create contract
   const contract = createSellOrderContract(
     provider,
@@ -235,6 +252,7 @@ export async function buildSellOrderLockTx(
     tokenCategoryBytes,
     params.pricePerToken,
     makerPkh, // Same PKH for BCH receipt
+    coordinatorPkhBytes,
   );
   
   return {

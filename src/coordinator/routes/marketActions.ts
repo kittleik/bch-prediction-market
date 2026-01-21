@@ -19,7 +19,7 @@ import {
   binToHex,
   stringify,
 } from '@bitauth/libauth';
-import { coordinator, oracle, hexToBin, alice, bob, signResolution } from '../../../scripts/common.js';
+import { coordinator, oracle, hexToBin, alice, bob, signResolution, type Wallet } from '../../../scripts/common.js';
 import {
   MUSD_CATEGORY_TXID,
   formatMusd,
@@ -38,6 +38,7 @@ import {
   getPendingMarkets,
   getProvider,
   getFactory,
+  getMarketWallet,
   ORDERBOOK_URL,
 } from '../state.js';
 import {
@@ -370,9 +371,12 @@ marketActionRoutes.post('/:id/mint', async (c) => {
 
     console.log(`\n[Coordinator] Minting ${amount} ${tokenType} tokens...`);
 
+    // Get the market-specific wallet (or fallback to global coordinator)
+    const wallet = getMarketWallet(id);
+
     // Find the minting NFT
-    const coordinatorTokens = await provider.getUtxos(coordinator.tokenAddress);
-    const mintingNft = coordinatorTokens.find(u =>
+    const walletTokens = await provider.getUtxos(wallet.tokenAddress);
+    const mintingNft = walletTokens.find(u =>
       u.token?.category === tokenCategory &&
       u.token?.nft?.capability === 'minting'
     );
@@ -380,19 +384,19 @@ marketActionRoutes.post('/:id/mint', async (c) => {
     if (!mintingNft) {
       return c.json({
         error: 'Minting NFT not found',
-        message: 'Coordinator does not hold the minting NFT for this token',
+        message: 'Market wallet does not hold the minting NFT for this token',
       }, 500);
     }
 
     // Get BCH for fees
-    const bchUtxos = await provider.getUtxos(coordinator.address);
+    const bchUtxos = await provider.getUtxos(wallet.address);
     const feeUtxo = bchUtxos.find(u => u.satoshis >= 2000n && !u.token);
 
     if (!feeUtxo) {
-      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+      return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
     }
 
-    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    const sigTemplate = new SignatureTemplate(wallet.privateKey);
     const tokenAmount = BigInt(amount);
 
     const actualCategory = mintingNft.token!.category;
@@ -403,7 +407,7 @@ marketActionRoutes.post('/:id/mint', async (c) => {
       .addInput(mintingNft, sigTemplate.unlockP2PKH())
       .addInput(feeUtxo, sigTemplate.unlockP2PKH())
       .addOutput({
-        to: coordinator.tokenAddress,
+        to: wallet.tokenAddress,
         amount: 1000n,
         token: {
           category: actualCategory,
@@ -426,7 +430,7 @@ marketActionRoutes.post('/:id/mint', async (c) => {
     const fee = 500n;
     const change = mintingNft.satoshis + feeUtxo.satoshis - 2000n - fee;
     if (change > 546n) {
-      tx.addOutput({ to: coordinator.address, amount: change });
+      tx.addOutput({ to: wallet.address, amount: change });
     }
 
     const result = await tx.send();
@@ -500,6 +504,9 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
 
     const tokenAmount = BigInt(amount);
 
+    // Get the market-specific wallet (or fallback to global coordinator)
+    const wallet = getMarketWallet(id);
+
     // Convert recipient addresses to token addresses (z-prefix)
     let yesTokenAddr: string;
     let noTokenAddr: string;
@@ -537,18 +544,18 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
     if (noMusdAmount) console.log(`  NO MUSD: ${formatMusd(BigInt(noMusdAmount))} MUSD`);
 
     // Find both minting NFTs
-    const coordinatorTokens = await provider.getUtxos(coordinator.tokenAddress);
+    const walletTokens = await provider.getUtxos(wallet.tokenAddress);
 
     console.log(`[Coordinator] Looking for minting NFTs...`);
     console.log(`  Expected YES category: ${storedMarket.yesCategoryTxid}`);
     console.log(`  Expected NO category: ${storedMarket.noCategoryTxid}`);
 
-    const yesMintingNft = coordinatorTokens.find(u =>
+    const yesMintingNft = walletTokens.find(u =>
       u.token?.category === storedMarket.yesCategoryTxid &&
       u.token?.nft?.capability === 'minting'
     );
 
-    const noMintingNft = coordinatorTokens.find(u =>
+    const noMintingNft = walletTokens.find(u =>
       u.token?.category === storedMarket.noCategoryTxid &&
       u.token?.nft?.capability === 'minting'
     );
@@ -568,14 +575,14 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
     }
 
     // Get BCH for fees
-    const bchUtxos = await provider.getUtxos(coordinator.address);
+    const bchUtxos = await provider.getUtxos(wallet.address);
     const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
 
     if (!feeUtxo) {
-      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+      return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
     }
 
-    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    const sigTemplate = new SignatureTemplate(wallet.privateKey);
 
     // Mint YES and NO tokens in separate transactions
     console.log(`[Coordinator] Minting YES tokens...`);
@@ -584,7 +591,7 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
       .addInput(yesMintingNft, sigTemplate.unlockP2PKH())
       .addInput(feeUtxo, sigTemplate.unlockP2PKH())
       .addOutput({
-        to: coordinator.tokenAddress,
+        to: wallet.tokenAddress,
         amount: 1000n,
         token: {
           category: yesMintingNft.token!.category,
@@ -604,7 +611,7 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
     const yesFee = 500n;
     const yesChange = yesMintingNft.satoshis + feeUtxo.satoshis - 2000n - yesFee;
     if (yesChange > 546n) {
-      yesTx.addOutput({ to: coordinator.address, amount: yesChange });
+      yesTx.addOutput({ to: wallet.address, amount: yesChange });
     }
 
     const yesResult = await yesTx.send();
@@ -616,7 +623,7 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
 
     console.log(`[Coordinator] Minting NO tokens...`);
 
-    const bchUtxos2 = await provider.getUtxos(coordinator.address);
+    const bchUtxos2 = await provider.getUtxos(wallet.address);
     const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
 
     if (!feeUtxo2) {
@@ -634,7 +641,7 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
       .addInput(noMintingNft, sigTemplate.unlockP2PKH())
       .addInput(feeUtxo2, sigTemplate.unlockP2PKH())
       .addOutput({
-        to: coordinator.tokenAddress,
+        to: wallet.tokenAddress,
         amount: 1000n,
         token: {
           category: noMintingNft.token!.category,
@@ -654,7 +661,7 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
     const noFee = 500n;
     const noChange = noMintingNft.satoshis + feeUtxo2.satoshis - 2000n - noFee;
     if (noChange > 546n) {
-      noTx.addOutput({ to: coordinator.address, amount: noChange });
+      noTx.addOutput({ to: wallet.address, amount: noChange });
     }
 
     const noResult = await noTx.send();
@@ -781,16 +788,19 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
     if (yesCovenant) console.log(`  YES covenant: ${yesCovenant.lockTxid}:${yesCovenant.lockVout}`);
     if (noCovenant) console.log(`  NO covenant: ${noCovenant.lockTxid}:${noCovenant.lockVout}`);
 
-    // Find coordinator's token UTXOs
-    const coordinatorTokens = await provider.getUtxos(coordinator.tokenAddress);
+    // Get the market-specific wallet (or fallback to global coordinator)
+    const wallet = getMarketWallet(id);
 
-    const yesTokenUtxo = coordinatorTokens.find(u =>
+    // Find wallet's token UTXOs
+    const walletTokens = await provider.getUtxos(wallet.tokenAddress);
+
+    const yesTokenUtxo = walletTokens.find(u =>
       u.token?.category === storedMarket.yesCategoryTxid &&
       !u.token?.nft && // Fungible only (not the state NFT)
       u.token?.amount >= tokenAmount
     );
 
-    const noTokenUtxo = coordinatorTokens.find(u =>
+    const noTokenUtxo = walletTokens.find(u =>
       u.token?.category === storedMarket.noCategoryTxid &&
       !u.token?.nft && // Fungible only
       u.token?.amount >= tokenAmount
@@ -799,21 +809,21 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
     if (!yesTokenUtxo) {
       return c.json({
         error: 'Insufficient YES token balance',
-        message: 'Coordinator does not have enough YES tokens',
+        message: 'Market wallet does not have enough YES tokens',
       }, 500);
     }
 
     if (!noTokenUtxo) {
       return c.json({
         error: 'Insufficient NO token balance',
-        message: 'Coordinator does not have enough NO tokens',
+        message: 'Market wallet does not have enough NO tokens',
       }, 500);
     }
 
     console.log(`[Coordinator] ✅ Found YES tokens: ${yesTokenUtxo.token?.amount}`);
     console.log(`[Coordinator] ✅ Found NO tokens: ${noTokenUtxo.token?.amount}`);
 
-    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    const sigTemplate = new SignatureTemplate(wallet.privateKey);
     let musdCollected = 0n;
 
     // =========================================================================
@@ -836,11 +846,11 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const pricePerToken = BigInt(yesCovenant.price);
       const makerTokenPkhBytes = makerPkhBytes; // Same as maker (tokens go to same address)
       const musdCategoryBytes = getMusdCategoryBytes();
-      const coordinatorPkhBytes = coordinator.publicKeyHash;
+      const walletPkhBytes = wallet.publicKeyHash;
 
       const buyOrderContract = new Contract(
         BuyOrderArtifact,
-        [makerPkhBytes, tokenCategoryBytes, pricePerToken, makerTokenPkhBytes, musdCategoryBytes, coordinatorPkhBytes],
+        [makerPkhBytes, tokenCategoryBytes, pricePerToken, makerTokenPkhBytes, musdCategoryBytes, walletPkhBytes],
         { provider },
       );
 
@@ -906,11 +916,11 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       if (!covenantUtxo) {
         console.log(`[Coordinator] ⚠️ YES covenant UTXO not found at ${storedCovenantAddress}, falling back to direct send`);
         // Fall back to direct send
-        const bchUtxos = await provider.getUtxos(coordinator.address);
+        const bchUtxos = await provider.getUtxos(wallet.address);
         const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
 
         if (!feeUtxo) {
-          return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+          return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
         }
 
         let yesTx = new TransactionBuilder({ provider })
@@ -928,7 +938,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
         if (yesTokenChange > 0n) {
           yesTx = yesTx.addOutput({
-            to: coordinator.tokenAddress,
+            to: wallet.tokenAddress,
             amount: 1000n,
             token: {
               category: yesTokenUtxo.token!.category,
@@ -940,7 +950,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const yesFee = 500n;
         const yesBchChange = yesTokenUtxo.satoshis + feeUtxo.satoshis - 1000n - (yesTokenChange > 0n ? 1000n : 0n) - yesFee;
         if (yesBchChange > 546n) {
-          yesTx = yesTx.addOutput({ to: coordinator.address, amount: yesBchChange });
+          yesTx = yesTx.addOutput({ to: wallet.address, amount: yesBchChange });
         }
 
         const yesResult = await yesTx.send();
@@ -1008,11 +1018,11 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         // Get BCH for fees
         // Worst case: 5 outputs × 1000 sats + 1500 fee = 6500 sats, use 7000 for margin
-        const bchUtxos = await provider.getUtxos(coordinator.address);
+        const bchUtxos = await provider.getUtxos(wallet.address);
         const feeUtxo = bchUtxos.find(u => u.satoshis >= 7000n && !u.token);
 
         if (!feeUtxo) {
-          return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+          return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
         }
 
         // Derive maker's regular address (for improvement refund)
@@ -1061,9 +1071,9 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 2: MUSD to coordinator (effective amount)
+            // Output 2: MUSD to market wallet (effective amount)
             .addOutput({
-              to: coordinator.tokenAddress,
+              to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory,
@@ -1094,9 +1104,9 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 1: MUSD to coordinator (effective amount)
+            // Output 1: MUSD to market wallet (effective amount)
             .addOutput({
-              to: coordinator.tokenAddress,
+              to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory,
@@ -1121,7 +1131,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
         if (yesTokenChange > 0n) {
           fillTx = fillTx.addOutput({
-            to: coordinator.tokenAddress,
+            to: wallet.tokenAddress,
             amount: 1000n,
             token: {
               category: yesTokenUtxo.token!.category,
@@ -1142,7 +1152,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           throw new Error(`Insufficient BCH in inputs for YES fill: need ${bchInOutputs + estimatedFee} sats, have ${totalBchIn} sats`);
         }
         if (bchChange > 546n) {
-          fillTx = fillTx.addOutput({ to: coordinator.address, amount: bchChange });
+          fillTx = fillTx.addOutput({ to: wallet.address, amount: bchChange });
         }
 
         const yesResult = await fillTx.send();
@@ -1166,11 +1176,11 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       // No covenant - direct token send (legacy/fallback mode)
       console.log(`[Coordinator] Sending YES tokens directly (no covenant)...`);
 
-      const bchUtxos = await provider.getUtxos(coordinator.address);
+      const bchUtxos = await provider.getUtxos(wallet.address);
       const feeUtxo = bchUtxos.find(u => u.satoshis >= 5000n && !u.token);
 
       if (!feeUtxo) {
-        return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+        return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
       }
 
       let yesTx = new TransactionBuilder({ provider })
@@ -1188,7 +1198,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const yesTokenChange = yesTokenUtxo.token!.amount - tokenAmount;
       if (yesTokenChange > 0n) {
         yesTx = yesTx.addOutput({
-          to: coordinator.tokenAddress,
+          to: wallet.tokenAddress,
           amount: 1000n,
           token: {
             category: yesTokenUtxo.token!.category,
@@ -1200,7 +1210,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const yesFee = 500n;
       const yesBchChange = yesTokenUtxo.satoshis + feeUtxo.satoshis - 1000n - (yesTokenChange > 0n ? 1000n : 0n) - yesFee;
       if (yesBchChange > 546n) {
-        yesTx = yesTx.addOutput({ to: coordinator.address, amount: yesBchChange });
+        yesTx = yesTx.addOutput({ to: wallet.address, amount: yesBchChange });
       }
 
       const yesResult = await yesTx.send();
@@ -1231,11 +1241,11 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const noPricePerToken = BigInt(noCovenant.price);
       const noMakerTokenPkhBytes = noMakerPkhBytes;
       const noMusdCategoryBytes = getMusdCategoryBytes();
-      const noCoordinatorPkhBytes = coordinator.publicKeyHash;
+      const noWalletPkhBytes = wallet.publicKeyHash;
 
       const buyOrderContract = new Contract(
         BuyOrderArtifact,
-        [noMakerPkhBytes, noTokenCategoryBytes, noPricePerToken, noMakerTokenPkhBytes, noMusdCategoryBytes, noCoordinatorPkhBytes],
+        [noMakerPkhBytes, noTokenCategoryBytes, noPricePerToken, noMakerTokenPkhBytes, noMusdCategoryBytes, noWalletPkhBytes],
         { provider },
       );
 
@@ -1299,7 +1309,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       if (!covenantUtxo) {
         console.log(`[Coordinator] ⚠️ NO covenant UTXO not found at ${noStoredCovenantAddress}, falling back to direct send`);
         // Fall back to direct send
-        const bchUtxos2 = await provider.getUtxos(coordinator.address);
+        const bchUtxos2 = await provider.getUtxos(wallet.address);
         const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
 
         if (!feeUtxo2) {
@@ -1314,8 +1324,8 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         }
 
         // Refresh NO token UTXO (might have changed after YES tx)
-        const coordinatorTokens2 = await provider.getUtxos(coordinator.tokenAddress);
-        const noTokenUtxo2 = coordinatorTokens2.find(u =>
+        const walletTokens2 = await provider.getUtxos(wallet.tokenAddress);
+        const noTokenUtxo2 = walletTokens2.find(u =>
           u.token?.category === storedMarket.noCategoryTxid &&
           !u.token?.nft &&
           u.token?.amount >= tokenAmount
@@ -1345,7 +1355,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const noTokenChange = noTokenUtxo2.token!.amount - tokenAmount;
         if (noTokenChange > 0n) {
           noTx = noTx.addOutput({
-            to: coordinator.tokenAddress,
+            to: wallet.tokenAddress,
             amount: 1000n,
             token: {
               category: noTokenUtxo2.token!.category,
@@ -1357,7 +1367,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const noFee = 500n;
         const noBchChange = noTokenUtxo2.satoshis + feeUtxo2.satoshis - 1000n - (noTokenChange > 0n ? 1000n : 0n) - noFee;
         if (noBchChange > 546n) {
-          noTx = noTx.addOutput({ to: coordinator.address, amount: noBchChange });
+          noTx = noTx.addOutput({ to: wallet.address, amount: noBchChange });
         }
 
         const noResult = await noTx.send();
@@ -1396,8 +1406,8 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
 
         // Refresh NO token UTXO (might have changed after YES tx)
-        const coordinatorTokens2 = await provider.getUtxos(coordinator.tokenAddress);
-        const noTokenUtxo2 = coordinatorTokens2.find(u =>
+        const walletTokens3 = await provider.getUtxos(wallet.tokenAddress);
+        const noTokenUtxo2 = walletTokens3.find(u =>
           u.token?.category === storedMarket.noCategoryTxid &&
           !u.token?.nft &&
           u.token?.amount >= tokenAmount
@@ -1415,7 +1425,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         // Get BCH for fees
         // Worst case: 5 outputs × 1000 sats + 1500 fee = 6500 sats, use 7000 for margin
-        const bchUtxos2 = await provider.getUtxos(coordinator.address);
+        const bchUtxos2 = await provider.getUtxos(wallet.address);
         const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 7000n && !u.token);
 
         if (!feeUtxo2) {
@@ -1470,9 +1480,9 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 2: MUSD to coordinator (effective amount)
+            // Output 2: MUSD to market wallet (effective amount)
             .addOutput({
-              to: coordinator.tokenAddress,
+              to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory2,
@@ -1502,9 +1512,9 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 1: MUSD to coordinator (effective amount)
+            // Output 1: MUSD to market wallet (effective amount)
             .addOutput({
-              to: coordinator.tokenAddress,
+              to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory2,
@@ -1529,7 +1539,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const noTokenChange = noTokenUtxo2.token!.amount - tokenAmount;
         if (noTokenChange > 0n) {
           fillTx2 = fillTx2.addOutput({
-            to: coordinator.tokenAddress,
+            to: wallet.tokenAddress,
             amount: 1000n,
             token: {
               category: noTokenUtxo2.token!.category,
@@ -1552,7 +1562,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           throw new Error(`Insufficient BCH in inputs for NO fill: need ${bchInOutputs + estimatedFee} sats, have ${totalBchIn} sats`);
         }
         if (bchChange > 546n) {
-          fillTx2 = fillTx2.addOutput({ to: coordinator.address, amount: bchChange });
+          fillTx2 = fillTx2.addOutput({ to: wallet.address, amount: bchChange });
         }
 
         const noResult = await fillTx2.send();
@@ -1576,7 +1586,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       // No covenant - direct token send (legacy/fallback mode)
       console.log(`[Coordinator] Sending NO tokens directly (no covenant)...`);
 
-      const bchUtxos2 = await provider.getUtxos(coordinator.address);
+      const bchUtxos2 = await provider.getUtxos(wallet.address);
       const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 2000n && !u.token);
 
       if (!feeUtxo2) {
@@ -1591,8 +1601,8 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       }
 
       // Refresh NO token UTXO
-      const coordinatorTokens2 = await provider.getUtxos(coordinator.tokenAddress);
-      const noTokenUtxo2 = coordinatorTokens2.find(u =>
+      const walletTokens4 = await provider.getUtxos(wallet.tokenAddress);
+      const noTokenUtxo2 = walletTokens4.find(u =>
         u.token?.category === storedMarket.noCategoryTxid &&
         !u.token?.nft &&
         u.token?.amount >= tokenAmount
@@ -1622,7 +1632,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const noTokenChange = noTokenUtxo2.token!.amount - tokenAmount;
       if (noTokenChange > 0n) {
         noTx = noTx.addOutput({
-          to: coordinator.tokenAddress,
+          to: wallet.tokenAddress,
           amount: 1000n,
           token: {
             category: noTokenUtxo2.token!.category,
@@ -1634,7 +1644,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const noFee = 500n;
       const noBchChange = noTokenUtxo2.satoshis + feeUtxo2.satoshis - 1000n - (noTokenChange > 0n ? 1000n : 0n) - noFee;
       if (noBchChange > 546n) {
-        noTx = noTx.addOutput({ to: coordinator.address, amount: noBchChange });
+        noTx = noTx.addOutput({ to: wallet.address, amount: noBchChange });
       }
 
       const noResult = await noTx.send();
@@ -2210,9 +2220,12 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     // So: musdPayout = redeemAmount * 10 (or equivalently: redeemAmount * MUSD_SCALE / TOKEN_SCALE)
     const musdPayoutAmount = redeemAmount * 10n;
 
-    // Get coordinator's MUSD for payout
-    const coordinatorTokenUtxos = await provider.getUtxos(coordinator.tokenAddress);
-    const musdUtxo = coordinatorTokenUtxos.find(u =>
+    // Get the market-specific wallet (or fallback to global coordinator)
+    const wallet = getMarketWallet(id);
+
+    // Get wallet's MUSD for payout
+    const walletTokenUtxos = await provider.getUtxos(wallet.tokenAddress);
+    const musdUtxo = walletTokenUtxos.find(u =>
       u.token?.category === MUSD_CATEGORY_TXID &&
       BigInt(u.token?.amount || 0) >= musdPayoutAmount
     );
@@ -2220,15 +2233,15 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     if (!musdUtxo) {
       return c.json({
         error: 'Insufficient MUSD',
-        message: `Coordinator needs at least ${formatMusd(musdPayoutAmount)} MUSD for payout`,
+        message: `Market wallet needs at least ${formatMusd(musdPayoutAmount)} MUSD for payout`,
       }, 500);
     }
 
-    // Get coordinator BCH for fees
-    const coordinatorBchUtxos = await provider.getUtxos(coordinator.address);
-    const feeUtxo = coordinatorBchUtxos.find(u => u.satoshis >= 5000n && !u.token);
+    // Get wallet BCH for fees
+    const walletBchUtxos = await provider.getUtxos(wallet.address);
+    const feeUtxo = walletBchUtxos.find(u => u.satoshis >= 5000n && !u.token);
     if (!feeUtxo) {
-      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+      return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
     }
 
     console.log(`[Coordinator] Building transaction...`);
@@ -2238,7 +2251,7 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     console.log(`  Fee UTXO: ${feeUtxo.txid}:${feeUtxo.vout}`);
 
     // Build transaction with placeholder for user's signature
-    const coordinatorSig = new SignatureTemplate(coordinator.privateKey);
+    const walletSig = new SignatureTemplate(wallet.privateKey);
     const userPlaceholder = placeholderP2PKHUnlocker(userTokenAddr);
 
     const tokenAmount = BigInt(tokenUtxo.token?.amount || 0);
@@ -2254,10 +2267,10 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
       .addInput(contractUtxo, contract.unlock.redeem(redeemAmount))
       // Input 1: User's tokens - PLACEHOLDER (user signs this in wallet)
       .addInput(tokenUtxo, userPlaceholder)
-      // Input 2: Coordinator's MUSD (escrow) - coordinator signs
-      .addInput(musdUtxo, coordinatorSig.unlockP2PKH())
-      // Input 3: Coordinator BCH for fees - coordinator signs
-      .addInput(feeUtxo, coordinatorSig.unlockP2PKH())
+      // Input 2: Market wallet's MUSD (escrow) - wallet signs
+      .addInput(musdUtxo, walletSig.unlockP2PKH())
+      // Input 3: Market wallet BCH for fees - wallet signs
+      .addInput(feeUtxo, walletSig.unlockP2PKH())
 
       // Output 0: Contract continues (state NFT)
       .addOutput({
@@ -2294,10 +2307,10 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
       });
     }
 
-    // Handle MUSD change back to coordinator
+    // Handle MUSD change back to market wallet
     if (hasMusdChange) {
       tx.addOutput({
-        to: coordinator.tokenAddress,
+        to: wallet.tokenAddress,
         amount: 1000n,
         token: {
           category: MUSD_CATEGORY_TXID,
@@ -2315,7 +2328,7 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     const bchChange = totalInputBch - totalOutputBch - fee;
 
     if (bchChange > 546n) {
-      tx.addOutput({ to: coordinator.address, amount: bchChange });
+      tx.addOutput({ to: wallet.address, amount: bchChange });
     }
 
     // Generate WalletConnect transaction object
@@ -2391,8 +2404,11 @@ marketActionRoutes.post('/:id/transfer', async (c) => {
 
     console.log(`\n[Coordinator] Transferring ${tokenAmount} ${tokenType.toUpperCase()} tokens...`);
 
-    // Get coordinator's token UTXOs
-    const tokenUtxos = await provider.getUtxos(coordinator.tokenAddress);
+    // Get the market-specific wallet (or fallback to global coordinator)
+    const wallet = getMarketWallet(id);
+
+    // Get wallet's token UTXOs
+    const tokenUtxos = await provider.getUtxos(wallet.tokenAddress);
 
     // Find the correct token UTXO
     const categoryTxid = normalizedTokenType === 'yes' ? market.yesCategoryTxid : market.noCategoryTxid;
@@ -2406,19 +2422,19 @@ marketActionRoutes.post('/:id/transfer', async (c) => {
     if (!tokenUtxo) {
       return c.json({
         error: `Insufficient ${tokenType.toUpperCase()} tokens`,
-        message: 'Coordinator does not have enough tokens. Use /mint to create more.',
+        message: 'Market wallet does not have enough tokens. Use /mint to create more.',
       }, 400);
     }
 
     // Get BCH UTXO for fees
-    const bchUtxos = await provider.getUtxos(coordinator.address);
+    const bchUtxos = await provider.getUtxos(wallet.address);
     const feeUtxo = bchUtxos.find(u => u.satoshis >= 2000n && !u.token);
 
     if (!feeUtxo) {
-      return c.json({ error: 'Coordinator needs BCH for fees' }, 500);
+      return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
     }
 
-    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    const sigTemplate = new SignatureTemplate(wallet.privateKey);
 
     const tx = new TransactionBuilder({ provider })
       .addInput(tokenUtxo, sigTemplate.unlockP2PKH())
@@ -2436,7 +2452,7 @@ marketActionRoutes.post('/:id/transfer', async (c) => {
     const tokenChange = tokenUtxo.token!.amount - tokenAmount;
     if (tokenChange > 0n) {
       tx.addOutput({
-        to: coordinator.tokenAddress,
+        to: wallet.tokenAddress,
         amount: 1000n,
         token: {
           category: tokenUtxo.token!.category,
@@ -2449,7 +2465,7 @@ marketActionRoutes.post('/:id/transfer', async (c) => {
     const fee = 500n;
     const bchChange = feeUtxo.satoshis + tokenUtxo.satoshis - 1000n - (tokenChange > 0n ? 1000n : 0n) - fee;
     if (bchChange > 546n) {
-      tx.addOutput({ to: coordinator.address, amount: bchChange });
+      tx.addOutput({ to: wallet.address, amount: bchChange });
     }
 
     const result = await tx.send();
@@ -2499,8 +2515,11 @@ marketActionRoutes.get('/:id/supply', async (c) => {
       });
     }
 
-    // Get coordinator's token UTXOs
-    const tokenUtxos = await provider.getUtxos(coordinator.tokenAddress);
+    // Get the market-specific wallet (or fallback to global coordinator)
+    const wallet = getMarketWallet(id);
+
+    // Get wallet's token UTXOs
+    const tokenUtxos = await provider.getUtxos(wallet.tokenAddress);
 
     // Calculate supply for each token type
     let yesBalance = 0n;

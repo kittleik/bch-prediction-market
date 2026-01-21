@@ -14,6 +14,7 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **MUSD Stablecoin Payments**: All collateral and payouts in MUSD (stable $1 USD) - no BCH price volatility
 - **Instant Market Creation**: Markets are immediately active with pre-minted token supply (1 billion each)
 - **Cross-Book Matching**: Complementary YES/NO buy orders automatically trigger token distribution
+- **Market Manager Architecture**: Per-market HD-derived wallets for UTXO isolation and scalability
 - **CashTokens Integration**: Native BCH fungible tokens for YES/NO positions
 - **Smart Contract Settlement**: CashScript contracts hold collateral and enable trustless redemption
 - **Central Limit Order Book**: Professional-grade CLOB for price discovery
@@ -360,6 +361,7 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 ### ✅ Working
 - **Instant Market Creation** - Markets active immediately with pre-minted tokens
 - **Cross-Book Matching** - YES/NO buy orders matched and tokens distributed
+- **Market Manager Architecture** - Per-market HD wallets for UTXO isolation and scalability
 - **Covenant MUSD Collection** - Coordinator fills BuyOrder covenants and collects locked MUSD
 - **MUSD Stablecoin Integration** - All contracts use MUSD
 - Order submission and storage
@@ -379,6 +381,7 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - **Grouped market cards** displaying linked markets as single card with resolve-all functionality
 - **Multi-outcome redemption panel** with outcome selector tabs for redeeming tokens from any submarket
 - **Resolved market indicators** showing winning outcome badge inline with market title
+- **Fresh market price display** - Markets without trades show "—" instead of 50%
 
 ### 📋 Planned
 - Production deployment with mainnet MUSD

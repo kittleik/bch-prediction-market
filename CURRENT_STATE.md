@@ -1,9 +1,10 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** January 8, 2026  
-**Status:** 🚧 In Development - Core functionality working on Chipnet  
-**Network:** Chipnet (testnet)  
+**Last Updated:** January 21, 2026
+**Status:** 🚧 In Development - Core functionality working on Chipnet
+**Network:** Chipnet (testnet)
 **Payment:** MUSD Stablecoin (CashToken)
+**Architecture:** Market Manager (per-market HD wallets)
 
 ---
 
@@ -101,6 +102,104 @@ Benefits:
 - Each market has independent 1:1 collateral
 - Arbitrage keeps prices balanced across outcomes
 - Simpler than complex multi-outcome contracts
+
+### Market Manager Architecture (Per-Market Wallets)
+
+**Status:** ✅ Implemented (January 2026)
+
+The coordinator has been refactored from a single global wallet to a **per-market wallet** architecture using HD (Hierarchical Deterministic) key derivation. Each market (binary or linked submarket) has its own isolated wallet.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    COORDINATOR SERVICE (port 3002)                          │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │                    HD MASTER SEED (from ENV)                         │   │
+│  │                 COORDINATOR_MASTER_SEED=<256-bit hex>                │   │
+│  └───────────────────────────────┬─────────────────────────────────────┘   │
+│                                  │                                          │
+│          ┌───────────────────────┼───────────────────────┐                 │
+│          │                       │                       │                  │
+│          ▼                       ▼                       ▼                  │
+│  ┌───────────────┐      ┌───────────────┐      ┌───────────────┐          │
+│  │ MarketManager │      │ MarketManager │      │ MarketManager │          │
+│  │   (binary/0)  │      │   (binary/1)  │      │   (linked/0)  │   ...    │
+│  ├───────────────┤      ├───────────────┤      ├───────────────┤          │
+│  │ Wallet A      │      │ Wallet B      │      │ Wallet C      │          │
+│  │ m/44'/145'/   │      │ m/44'/145'/   │      │ m/44'/145'/   │          │
+│  │ 0'/0/0        │      │ 0'/0/1        │      │ 1'/0/0        │          │
+│  ├───────────────┤      ├───────────────┤      ├───────────────┤          │
+│  │ YES tokens    │      │ YES tokens    │      │ YES tokens    │          │
+│  │ NO tokens     │      │ NO tokens     │      │ NO tokens     │          │
+│  │ MUSD balance  │      │ MUSD balance  │      │ MUSD balance  │          │
+│  └───────────────┘      └───────────────┘      └───────────────┘          │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+**HD Derivation Paths:**
+```
+Binary Markets:   m/44'/145'/0'/0/{index}
+Linked Markets:   m/44'/145'/1'/0/{index}
+
+Examples:
+  m/44'/145'/0'/0/0  → Binary Market #1 wallet
+  m/44'/145'/0'/0/1  → Binary Market #2 wallet
+  m/44'/145'/1'/0/0  → Linked Submarket #1 wallet
+  m/44'/145'/1'/0/1  → Linked Submarket #2 wallet
+```
+
+**Benefits:**
+- **No UTXO Contention**: Each market has isolated UTXOs, eliminating race conditions
+- **Horizontal Scalability**: Can support thousands of concurrent markets
+- **Failure Isolation**: Issues in one market don't affect others
+- **Security**: No single wallet holds ALL collateral
+- **Audit Trail**: Per-market transaction history
+
+**Key Components:**
+
+| File | Purpose |
+|------|---------|
+| `src/coordinator/walletDerivation.ts` | HD wallet derivation from master seed |
+| `src/coordinator/state.ts` | MarketManager registry + LinkedGroupCoordinator registry |
+| `src/db/index.ts` | Derivation counter collection for atomic index allocation |
+
+**Database Fields (per market):**
+```javascript
+{
+  walletDerivationIndex: number,    // HD derivation index
+  walletDerivationType: 'binary' | 'linked',  // Which account path
+  publicKeyHash: string,            // Wallet's PKH (for covenant validation)
+}
+```
+
+**Environment Configuration:**
+```bash
+# Master seed for HD wallet derivation (256-bit hex)
+# Generate with: openssl rand -hex 32
+COORDINATOR_MASTER_SEED=<your-seed>
+
+# Enable per-market wallets (default: true when seed is set)
+USE_MARKET_MANAGERS=true
+```
+
+**Frontend Integration:**
+
+The frontend uses `market.walletPublicKeyHash` when creating BuyOrder/SellOrder covenants:
+
+```typescript
+// TradeForm.tsx
+const result = await lockBuyOrder({
+  tokenAmount,
+  pricePerToken,
+  makerPublicKey,
+  tokenCategory,
+  coordinatorPkh: market.walletPublicKeyHash, // Per-market PKH
+});
+```
+
+This ensures covenants are created with the correct `coordinatorPkh` parameter, allowing the market-specific wallet to fill orders.
 
 ---
 
@@ -318,15 +417,23 @@ bch-prediction-market/
 │   │   ├── OrderCovenant.ts         # Covenant orders + atomic swaps
 │   │   └── types.ts                 # TypeScript interfaces
 │   ├── config/
-│   │   └── musd.ts                  # MUSD configuration
+│   │   ├── musd.ts                  # MUSD configuration
+│   │   └── coordinator.ts           # Coordinator PKH config
 │   ├── coordinator/
-│   │   └── server.ts                # Coordinator API (instant creation)
+│   │   ├── server.ts                # Coordinator API (instant creation)
+│   │   ├── state.ts                 # Market registries (managerRegistry, linkedGroupRegistry)
+│   │   ├── types.ts                 # StoredMarket, LinkedMarkets interfaces
+│   │   ├── walletDerivation.ts      # HD wallet derivation from master seed
+│   │   └── routes/
+│   │       ├── markets.ts           # Binary market routes
+│   │       ├── marketActions.ts     # Distribution, resolution, redemption
+│   │       └── linkedMarkets.ts     # Linked market routes
 │   ├── orderbook/
 │   │   ├── server.ts                # Order book API (cross-book matching)
 │   │   ├── OrderBook.ts             # Matching engine
 │   │   └── settlement.ts            # Trade settlement
 │   ├── db/
-│   │   └── index.ts                 # MongoDB module
+│   │   └── index.ts                 # MongoDB module (markets, orders, derivationCounters)
 │   └── utils/
 │       └── outcomeColors.ts         # Color assignment for multi-outcome markets
 ├── scripts/
@@ -334,6 +441,8 @@ bch-prediction-market/
 │   ├── test-instant-market.ts       # Test instant market creation
 │   ├── check-coordinator-utxos.ts   # Check coordinator wallet
 │   └── common.ts                    # Wallet utilities
+├── docs/
+│   └── market-manager-refactor-plan.md  # MarketManager architecture plan
 └── CURRENT_STATE.md                 # This file
 ```
 
@@ -440,6 +549,13 @@ npm run mint:tmusd
 - [x] **Multi-outcome redemption panel** with outcome selector tabs
 - [x] **Electrum provider reliability** with singleton pattern and retry logic
 - [x] **Resolved market indicators** showing winning outcome badge inline with title
+- [x] **Market Manager Architecture** - per-market HD wallets for UTXO isolation
+  - HD derivation from master seed (BIP-44 paths)
+  - Auto-funding of new market wallets from coordinator
+  - Per-market `walletPublicKeyHash` for covenant validation
+  - Database persistence of derivation indices
+  - Frontend integration passing market-specific PKH to covenants
+- [x] **Fresh market price display** - markets without trades show "—" instead of 50%
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -709,9 +825,136 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 - `src/coordinator/server.ts` - All token/MUSD operations
 - `src/sdk/MarketFactory.ts` - Market creation and token distribution
 
+### In-Memory Only Market State (Data Loss on Restart)
+
+**Issue:** Several `StoredMarket` fields are only maintained in the in-memory `marketRegistry` and NOT persisted to MongoDB. On server restart, these fields are lost or reset to default values.
+
+**Affected Fields:**
+
+| Field | Purpose | Impact of Loss |
+|-------|---------|----------------|
+| `tokenAddress` | CashTokens-aware contract address | Low - derivable from `contractAddress` |
+| `genesisTxid` | Token genesis transaction ID | Low - same as `yesCategoryTxid` |
+| `totalSupply` | Total pre-minted supply (1B) | Low - constant value |
+| `yesCirculating` | YES tokens distributed to users | **Medium** - lost distribution count |
+| `noCirculating` | NO tokens distributed to users | **Medium** - lost distribution count |
+| `musdCollateral` | MUSD collected from distributions | **Medium** - lost collateral tracking |
+| `yesMintedSupply` | Legacy: total minted YES | Low - legacy field |
+| `noMintedSupply` | Legacy: total minted NO | Low - legacy field |
+
+**Example Scenario:**
+```
+1. Market created: totalSupply=1B, yesCirculating=0, noCirculating=0
+2. User buys 1000 YES tokens → yesCirculating=1000
+3. User buys 500 NO tokens → noCirculating=500
+4. Server restarts
+5. Market loaded from DB: yesCirculating=undefined, noCirculating=undefined
+   → Lost tracking of 1500 distributed tokens!
+```
+
+**Current Behavior:**
+- On restart, markets load from DB with `undefined` for these fields
+- Distribution operations don't track cumulative totals
+- No validation that coordinator has sufficient tokens to distribute
+
+**Why This Isn't Critical (Yet):**
+1. **Token balances are on-chain** - The blockchain is the source of truth for who holds what tokens
+2. **Pre-minted supply is huge** - 1 billion tokens per type, unlikely to exhaust
+3. **Collateral is on-chain** - MUSD balances tracked by CashToken protocol, not memory
+4. **Market Manager architecture helps** - Per-market wallets isolate token pools
+
+**When This Will Matter:**
+- High-volume markets approaching token supply limits
+- Audit/reporting requiring distribution history
+- Coordinator balance validation before distributions
+- Multi-coordinator setups needing synchronized state
+
+**Potential Future Solutions:**
+
+1. **Persist all fields to DB**
+   - Update `createMarket`/`activateMarket` to store supply fields
+   - Increment counters on each distribution
+   - Medium complexity, good for audit trail
+
+2. **Derive from blockchain**
+   - Query coordinator wallet token balances on startup
+   - Calculate circulating = totalSupply - currentBalance
+   - Low complexity, always accurate, but slow startup
+
+3. **Hybrid approach**
+   - Persist to DB for fast loading
+   - Periodic reconciliation against blockchain
+   - Best accuracy with good performance
+
+**Files involved:**
+- `src/coordinator/types.ts` - `StoredMarket` interface (lines 54-64)
+- `src/coordinator/state.ts` - `marketRegistry` in-memory Map
+- `src/coordinator/server.ts` - Market loading from DB (lines 351-380)
+- `src/db/index.ts` - `MarketDoc` interface (missing these fields)
+
 ---
 
 ## Recent Changes
+
+### January 21, 2026: Market Manager Architecture & Fresh Market Prices
+
+**Major: Market Manager Architecture Implementation**
+
+The coordinator has been refactored from a single global wallet to a **per-market wallet** architecture using HD (Hierarchical Deterministic) key derivation. Each market (binary or linked submarket) now has its own isolated wallet.
+
+**Key Changes:**
+
+1. **HD Wallet Derivation** (`src/coordinator/walletDerivation.ts`)
+   - Derive per-market wallets from master seed using BIP-44 paths
+   - Binary markets: `m/44'/145'/0'/0/{index}`
+   - Linked submarkets: `m/44'/145'/1'/0/{index}`
+   - Atomic derivation index allocation via MongoDB counter collection
+
+2. **Per-Market Token Isolation**
+   - Each market's tokens held in its own wallet
+   - No UTXO contention between markets
+   - Market-specific `walletPublicKeyHash` for covenant validation
+
+3. **Auto-Funding New Market Wallets**
+   - Coordinator automatically sends BCH from its main wallet to new market wallets
+   - Ensures each market wallet has funds for transaction fees
+
+4. **Frontend Integration**
+   - `TradeForm.tsx` passes `market.walletPublicKeyHash` to covenants
+   - Ensures BuyOrder/SellOrder covenants use correct coordinator PKH parameter
+
+**Bug Fix: Fresh Market Price Display**
+
+Markets without trades now correctly display "—" instead of "50%/50%".
+
+**Root Cause:**
+- `dbActivateMarket` was called with hardcoded `0.5, 0.5` prices for new markets
+- `useMarkets.ts` was falling back to `0.5` when API returned null prices
+
+**Fix:**
+- Made `yesPrice`/`noPrice` parameters optional with null defaults in `activateMarket`
+- Removed `?? 0.5` fallbacks in `useMarkets.ts` and `coordinatorApi.ts`
+- Fresh markets now show "—" until first trade sets actual prices
+
+**Files Changed:**
+- `src/coordinator/walletDerivation.ts` - NEW: HD derivation utilities
+- `src/coordinator/state.ts` - Updated: MarketManager registry
+- `src/coordinator/types.ts` - Updated: Added wallet derivation fields
+- `src/coordinator/routes/markets.ts` - Updated: Use MarketManager, pass status to DB
+- `src/coordinator/routes/marketActions.ts` - Updated: Use per-market wallets
+- `src/coordinator/routes/linkedMarkets.ts` - Updated: Use per-submarket wallets
+- `src/coordinator/server.ts` - Updated: Load wallet derivation fields on startup
+- `src/db/index.ts` - Updated: Accept null prices, status parameter
+- `src/hooks/useMarkets.ts` - Updated: Preserve null prices
+- `src/services/coordinatorApi.ts` - Updated: Accept null prices in transform
+- `types.ts` - Updated: walletPublicKeyHash field
+- `.env.example` - Updated: COORDINATOR_MASTER_SEED documentation
+
+**Documentation Updated:**
+- `docs/market-manager-refactor-plan.md` - Added Implementation Status section
+- `CURRENT_STATE.md` - Added Market Manager Architecture section
+
+---
 
 ### January 7-8, 2026: Multi-Outcome Redemption & UI Polish
 
@@ -1218,4 +1461,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: January 8, 2026*
+*Report generated: January 21, 2026*

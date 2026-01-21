@@ -18,12 +18,23 @@ import { serve } from '@hono/node-server';
 import { coordinator, oracle } from '../../scripts/common.js';
 
 // Import from modularized files
-import type { StoredMarket, StoredEvent } from './types.js';
+import type { StoredMarket, StoredEvent, LinkedMarkets } from './types.js';
 import {
   getMarketRegistry,
   getEventRegistry,
+  getLinkedMarketsRegistry,
+  registerMarketManager,
+  registerLinkedGroupCoordinator,
+  getMarketManager,
+  getMarketManagerCount,
+  getLinkedGroupCoordinatorCount,
 } from './state.js';
 import { reverseBytesHex, registerWithOrderBook } from './utils.js';
+
+// MarketManager infrastructure
+import { deriveWallet, isMasterSeedConfigured } from './walletDerivation.js';
+import { MarketManager, createActiveMarketState } from './MarketManager.js';
+import { LinkedGroupCoordinator, createLinkedGroupConfig } from './LinkedGroupCoordinator.js';
 
 // Route modules
 import { healthRoutes } from './routes/health.js';
@@ -36,7 +47,12 @@ import { faucetRoutes } from './routes/faucet.js';
 import { redemptionRoutes } from './routes/redemptions.js';
 
 // Database
-import { getAllMarketsFromDb, getAllEvents as dbGetAllEvents } from '../db/index.js';
+import {
+  getAllMarketsFromDb,
+  getAllEvents as dbGetAllEvents,
+  getMarketsWithDerivation,
+  type Market as DbMarket,
+} from '../db/index.js';
 
 const app = new Hono();
 
@@ -46,6 +62,7 @@ app.use('*', cors());
 // Get state registries for DB loading
 const marketRegistry = getMarketRegistry();
 const eventRegistry = getEventRegistry();
+const linkedMarketsRegistry = getLinkedMarketsRegistry();
 
 // Mount health routes (/, /config, /coordinator)
 app.route('/', healthRoutes);
@@ -90,6 +107,225 @@ serve({
 });
 
 console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
+
+// =============================================================================
+// MarketManager Loading Functions
+// =============================================================================
+
+/**
+ * Load MarketManagers for markets with derivation info
+ *
+ * Creates MarketManager instances for markets that have wallet derivation
+ * information stored in the database.
+ */
+async function loadMarketManagers(): Promise<void> {
+  // Skip if master seed is not configured
+  if (!isMasterSeedConfigured()) {
+    console.log('[MarketManager] Master seed not configured, skipping MarketManager loading');
+    return;
+  }
+
+  const marketsWithDerivation = await getMarketsWithDerivation();
+  if (marketsWithDerivation.length === 0) {
+    console.log('[MarketManager] No markets with derivation info found');
+    return;
+  }
+
+  console.log(`[MarketManager] Loading ${marketsWithDerivation.length} market managers...`);
+
+  for (const market of marketsWithDerivation) {
+    try {
+      // Skip if already registered
+      if (getMarketManager(market.id)) {
+        continue;
+      }
+
+      // Validate derivation info
+      if (
+        market.wallet_derivation_index === null ||
+        market.wallet_derivation_type === null
+      ) {
+        console.warn(`[MarketManager] Market ${market.id} has incomplete derivation info, skipping`);
+        continue;
+      }
+
+      // Derive wallet from seed
+      const wallet = deriveWallet(
+        market.wallet_derivation_type,
+        market.wallet_derivation_index
+      );
+
+      // Verify public key hash matches if stored
+      if (market.public_key_hash && market.public_key_hash !== wallet.publicKeyHashHex) {
+        console.error(
+          `[MarketManager] Public key hash mismatch for market ${market.id}: ` +
+            `stored=${market.public_key_hash}, derived=${wallet.publicKeyHashHex}`
+        );
+        continue;
+      }
+
+      // Determine market status
+      const status: 'pending' | 'active' | 'resolved' =
+        market.outcome !== null ? 'resolved' : market.status;
+
+      // Create initial state
+      const initialState = createActiveMarketState({
+        contractAddress: market.contract_address || '',
+        yesCategory: market.yes_category || '',
+        noCategory: market.no_category || '',
+        genesisTxid: market.yes_category || '', // YES category is the genesis txid
+        linkedGroupId: market.group_id || undefined,
+        linkedOutcomeIndex: market.outcome_index ?? undefined,
+      });
+
+      // Update state with actual status
+      initialState.status = status;
+      if (market.outcome !== null) {
+        initialState.outcome = market.outcome === 1 ? 'yes' : 'no';
+      }
+
+      // Create MarketManager
+      const manager = new MarketManager(
+        market.id,
+        wallet,
+        market.wallet_derivation_index,
+        market.wallet_derivation_type,
+        initialState
+      );
+
+      // Register
+      registerMarketManager(manager);
+    } catch (err) {
+      console.error(`[MarketManager] Failed to load manager for market ${market.id}:`, err);
+    }
+  }
+
+  console.log(`[MarketManager] Loaded ${getMarketManagerCount()} market managers`);
+}
+
+/**
+ * Load LinkedGroupCoordinators for linked market groups
+ *
+ * Reconstructs LinkedGroupCoordinator instances by grouping markets
+ * that belong to the same linked group.
+ */
+async function loadLinkedGroupCoordinators(): Promise<void> {
+  // Skip if master seed is not configured
+  if (!isMasterSeedConfigured()) {
+    return;
+  }
+
+  // Group markets by group_id
+  const marketsWithDerivation = await getMarketsWithDerivation();
+  const groupedMarkets = new Map<string, DbMarket[]>();
+
+  for (const market of marketsWithDerivation) {
+    if (market.is_part_of_group && market.group_id) {
+      const group = groupedMarkets.get(market.group_id) || [];
+      group.push(market);
+      groupedMarkets.set(market.group_id, group);
+    }
+  }
+
+  if (groupedMarkets.size === 0) {
+    console.log('[LinkedGroupCoordinator] No linked market groups found');
+    return;
+  }
+
+  console.log(`[LinkedGroupCoordinator] Loading ${groupedMarkets.size} group coordinators...`);
+
+  for (const [groupId, markets] of groupedMarkets) {
+    try {
+      // Sort markets by outcome_index
+      markets.sort((a, b) => (a.outcome_index ?? 0) - (b.outcome_index ?? 0));
+
+      // Get group metadata from first market
+      const firstMarket = markets[0];
+      const outcomeNames = markets.map((m) => m.outcome_name || `Outcome ${m.outcome_index}`);
+      const submarketIds = markets.map((m) => m.id);
+
+      // Determine group status
+      const allResolved = markets.every((m) => m.outcome !== null);
+      const anyResolved = markets.some((m) => m.outcome !== null);
+      const status: 'pending' | 'active' | 'resolved' = allResolved
+        ? 'resolved'
+        : anyResolved
+          ? 'active' // Partially resolved - treat as active
+          : firstMarket.status;
+
+      // Find winning outcome if resolved
+      let winningOutcomeIndex: number | undefined;
+      if (allResolved) {
+        const winnerIndex = markets.findIndex((m) => m.outcome === 1);
+        if (winnerIndex >= 0) {
+          winningOutcomeIndex = winnerIndex;
+        }
+      }
+
+      // Create config
+      const config = createLinkedGroupConfig({
+        name: firstMarket.group_name || groupId,
+        description: firstMarket.description || '',
+        outcomes: outcomeNames,
+        marketIds: submarketIds,
+        oraclePk: Buffer.from(oracle.publicKey).toString('hex'),
+        minResolutionBlock: 0,
+        status,
+        winningOutcomeIndex,
+        category: firstMarket.category || undefined,
+        subcategory: firstMarket.subcategory || undefined,
+        resolutionDate: firstMarket.resolution_date
+          ? new Date(firstMarket.resolution_date).toISOString()
+          : undefined,
+        resolutionCriteria: firstMarket.resolution_criteria || undefined,
+      });
+
+      // Create coordinator
+      const coordinator = new LinkedGroupCoordinator(groupId, config);
+
+      // Attach MarketManagers
+      for (let i = 0; i < submarketIds.length; i++) {
+        const manager = getMarketManager(submarketIds[i]);
+        if (manager) {
+          coordinator.attachManager(i, manager);
+        } else {
+          console.warn(
+            `[LinkedGroupCoordinator] Missing MarketManager for submarket ${submarketIds[i]} ` +
+              `in group ${groupId}`
+          );
+        }
+      }
+
+      // Register coordinator
+      registerLinkedGroupCoordinator(coordinator);
+
+      // Also store in linkedMarketsRegistry for backward compatibility
+      const linkedMarkets: LinkedMarkets = {
+        id: groupId,
+        name: firstMarket.group_name || groupId,
+        description: firstMarket.description || '',
+        outcomes: outcomeNames,
+        marketIds: submarketIds,
+        oraclePk: Buffer.from(oracle.publicKey).toString('hex'),
+        minResolutionBlock: 0,
+        status,
+        createdAt: new Date(firstMarket.created_at).toISOString(),
+        category: firstMarket.category || undefined,
+        subcategory: firstMarket.subcategory || undefined,
+        resolutionDate: firstMarket.resolution_date
+          ? new Date(firstMarket.resolution_date).toISOString()
+          : undefined,
+        resolutionCriteria: firstMarket.resolution_criteria || undefined,
+        winningOutcomeIndex,
+      };
+      linkedMarketsRegistry.set(groupId, linkedMarkets);
+    } catch (err) {
+      console.error(`[LinkedGroupCoordinator] Failed to load coordinator for group ${groupId}:`, err);
+    }
+  }
+
+  console.log(`[LinkedGroupCoordinator] Loaded ${getLinkedGroupCoordinatorCount()} group coordinators`);
+}
 
 // Load markets and events from database on startup
 (async () => {
@@ -139,6 +375,10 @@ console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
         description: market.description || undefined,
         resolutionDate: market.resolution_date ? new Date(market.resolution_date).toISOString() : undefined,
         resolutionCriteria: market.resolution_criteria || undefined,
+        // Wallet derivation fields (for MarketManager architecture)
+        walletDerivationIndex: market.wallet_derivation_index ?? undefined,
+        walletDerivationType: market.wallet_derivation_type ?? undefined,
+        walletPublicKeyHash: market.public_key_hash ?? undefined,
       };
       marketRegistry.set(market.id, storedMarket);
     }
@@ -166,6 +406,12 @@ console.log(`\n✅ Coordinator API running at http://localhost:${PORT}`);
       eventRegistry.set(event.id, storedEvent);
     }
     console.log(`[DB] Loaded ${dbEvents.length} events from database`);
+
+    // Load MarketManagers for markets with derivation info (new architecture)
+    await loadMarketManagers();
+
+    // Load LinkedGroupCoordinators for linked market groups
+    await loadLinkedGroupCoordinators();
   } catch (err) {
     console.warn('[DB] Failed to load from database:', err);
   }

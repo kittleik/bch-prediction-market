@@ -49,7 +49,7 @@ export function useMarkets(autoFetch = true): UseMarketsResult {
       // Fetch price/volume data for each market in parallel
       const priceData = new Map<
         string,
-        { probYes: number; probNo: number; volume?: number; liquidity?: number }
+        { probYes: number | null; probNo: number | null; volume?: number; liquidity?: number }
       >();
 
       await Promise.all(
@@ -61,9 +61,10 @@ export function useMarkets(autoFetch = true): UseMarketsResult {
             ]);
 
             if (price) {
+              // Preserve null for markets without trades (don't default to 0.5)
               priceData.set(market.id, {
-                probYes: price.yesPrice ?? 0.5,
-                probNo: price.noPrice ?? 0.5,
+                probYes: price.yesPrice,
+                probNo: price.noPrice,
                 volume: volume?.totalVolume ?? 0,
                 liquidity: 0, // Could be calculated from order book depth
               });

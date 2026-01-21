@@ -44,6 +44,8 @@ export interface StoredMarket {
   groupName?: string;
   totalOutcomes?: number;
   linkedOutcomeIndex?: number;  // Which outcome this market represents (0-based)
+  // MarketManager fields
+  walletPublicKeyHash?: string;  // Market-specific coordinator PKH (for MarketManager architecture)
 }
 
 export interface ResolveMarketRequest {
@@ -592,8 +594,8 @@ export async function getUserRedemptions(
 export function transformStoredMarketToMarket(
   stored: StoredMarket,
   options?: {
-    probYes?: number;
-    probNo?: number;
+    probYes?: number | null;
+    probNo?: number | null;
     volume?: number;
     liquidity?: number;
   },
@@ -637,7 +639,7 @@ export function transformStoredMarketToMarket(
  */
 export function transformStoredMarketsToMarkets(
   storedMarkets: StoredMarket[],
-  priceData?: Map<string, { probYes: number; probNo: number; volume?: number; liquidity?: number }>,
+  priceData?: Map<string, { probYes: number | null; probNo: number | null; volume?: number; liquidity?: number }>,
 ): Market[] {
   return storedMarkets.map((stored) => {
     const prices = priceData?.get(stored.id);

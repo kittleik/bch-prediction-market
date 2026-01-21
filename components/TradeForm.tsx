@@ -696,13 +696,15 @@ const TradeForm: React.FC<TradeFormProps> = ({
       if (mode === 'buy') {
         // BuyOrder: Lock MUSD to buy tokens
         console.log('[TradeForm] Locking MUSD in BuyOrder covenant...');
+        console.log('[TradeForm] Market walletPublicKeyHash:', market.walletPublicKeyHash || 'not set (using global)');
         const result = await lockBuyOrder({
           tokenAmount,
           pricePerToken: priceValue,
           makerPublicKey: signedOrder.makerPk,
           tokenCategory,
+          coordinatorPkh: market.walletPublicKeyHash, // Use market-specific PKH if available
         });
-        
+
         if (result) {
           setActiveLockResult(result);
           console.log('[TradeForm] BuyOrder MUSD locked successfully:', result);
@@ -710,13 +712,15 @@ const TradeForm: React.FC<TradeFormProps> = ({
       } else {
         // SellOrder: Lock tokens to sell for MUSD
         console.log('[TradeForm] Locking tokens in SellOrder covenant...');
+        console.log('[TradeForm] Market walletPublicKeyHash:', market.walletPublicKeyHash || 'not set (using global)');
         const result = await lockSellOrder({
           tokenAmount,
           pricePerToken: priceValue,
           makerPublicKey: signedOrder.makerPk,
           tokenCategory,
+          coordinatorPkh: market.walletPublicKeyHash, // Use market-specific PKH if available
         });
-        
+
         if (result) {
           setActiveLockResult(result);
           console.log('[TradeForm] SellOrder tokens locked successfully:', result);

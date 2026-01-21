@@ -13,14 +13,68 @@ import {
   SignatureTemplate,
   Contract,
 } from 'cashscript';
-import { coordinator, oracle, hexToBin } from '../../../scripts/common.js';
+import { coordinator, oracle, hexToBin, type Wallet } from '../../../scripts/common.js';
 import { getMusdCategoryBytes } from '../../config/musd.js';
 import { TOTAL_TOKEN_SUPPLY } from '../../sdk/types.js';
 import type { StoredMarket } from '../types.js';
-import { getMarketRegistry, getProvider } from '../state.js';
+import {
+  getMarketRegistry,
+  getProvider,
+  registerMarketManager,
+} from '../state.js';
 import { registerWithOrderBook } from '../utils.js';
 import { isValidCategory, isValidSubcategory, isValidCompetition, getCompetitionName, MARKET_CATEGORIES } from '../../constants/categories.js';
 import ConditionalTokensArtifact from '../../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
+
+// MarketManager infrastructure
+import { deriveWallet, isMasterSeedConfigured } from '../walletDerivation.js';
+import { MarketManager, createActiveMarketState } from '../MarketManager.js';
+import {
+  getNextDerivationIndex,
+  createMarket as dbCreateMarket,
+  activateMarket as dbActivateMarket,
+} from '../../db/index.js';
+
+// Feature flag for new MarketManager architecture
+const USE_MARKET_MANAGERS = process.env.USE_MARKET_MANAGERS === 'true';
+
+// Auto-funding amount for new market wallets (50,000 sats covers genesis + buffer)
+const MARKET_WALLET_FUNDING_AMOUNT = 50000n;
+
+/**
+ * Fund a derived wallet from the global coordinator
+ * Used when MarketManager architecture is enabled to bootstrap new wallets
+ */
+async function fundMarketWallet(targetWallet: Wallet, amount: bigint): Promise<string> {
+  console.log(`[Coordinator] Auto-funding market wallet: ${targetWallet.address}`);
+  console.log(`[Coordinator] Amount: ${amount} sats`);
+
+  // Get coordinator UTXOs
+  const coordinatorUtxos = await provider.getUtxos(coordinator.address);
+  const fundingUtxo = coordinatorUtxos.find(u => !u.token && u.satoshis >= amount + 1000n);
+
+  if (!fundingUtxo) {
+    throw new Error(`Global coordinator needs BCH for auto-funding (need ${amount + 1000n} sats)`);
+  }
+
+  const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+
+  const tx = new TransactionBuilder({ provider })
+    .addInput(fundingUtxo, sigTemplate.unlockP2PKH())
+    .addOutput({ to: targetWallet.address, amount });
+
+  // Change back to coordinator
+  const change = fundingUtxo.satoshis - amount - 500n;
+  if (change > 546n) {
+    tx.addOutput({ to: coordinator.address, amount: change });
+  }
+
+  const result = await tx.send();
+  const txid = typeof result === 'string' ? result : result.txid;
+
+  console.log(`[Coordinator] Funded wallet with ${amount} sats, txid: ${txid}`);
+  return txid;
+}
 
 export const marketRoutes = new Hono();
 
@@ -135,24 +189,60 @@ marketRoutes.post('/', async (c) => {
     // Generate unique market ID
     const marketId = `market_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
-    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    // Determine which wallet to use
+    let marketWallet: Wallet;
+    let derivationIndex: number | undefined;
+    let useMarketManager = false;
+
+    if (USE_MARKET_MANAGERS && isMasterSeedConfigured()) {
+      // New architecture: derive a unique wallet for this market
+      derivationIndex = await getNextDerivationIndex('binary');
+      marketWallet = deriveWallet('binary', derivationIndex);
+      useMarketManager = true;
+      console.log(`[Coordinator] Using MarketManager: binary/${derivationIndex}`);
+      console.log(`[Coordinator] Market wallet: ${marketWallet.address}`);
+
+      // Auto-fund the new wallet if it doesn't have enough BCH
+      const existingUtxos = await provider.getUtxos(marketWallet.address);
+      const existingBalance = existingUtxos.reduce((sum, u) => sum + (u.token ? 0n : u.satoshis), 0n);
+      console.log(`[Coordinator] Market wallet balance: ${existingBalance} sats`);
+
+      if (existingBalance < MARKET_WALLET_FUNDING_AMOUNT) {
+        console.log(`[Coordinator] Wallet needs funding (has ${existingBalance}, need ${MARKET_WALLET_FUNDING_AMOUNT})`);
+        try {
+          await fundMarketWallet(marketWallet, MARKET_WALLET_FUNDING_AMOUNT);
+          // Wait for funding tx to propagate
+          console.log('[Coordinator] Waiting for funding tx propagation...');
+          await new Promise(r => setTimeout(r, 3000));
+        } catch (fundErr) {
+          console.error('[Coordinator] Auto-funding failed:', fundErr);
+          return c.json({ error: `Failed to auto-fund market wallet: ${fundErr}` }, 500);
+        }
+      }
+    } else {
+      // Legacy: use global coordinator wallet
+      marketWallet = coordinator;
+      console.log('[Coordinator] Using legacy global coordinator wallet');
+    }
+
+    const sigTemplate = new SignatureTemplate(marketWallet.privateKey);
 
     // Step 1: Create pre-genesis UTXO for YES category
     console.log('[Coordinator] Creating pre-genesis UTXO for YES...');
-    const utxos1 = await provider.getUtxos(coordinator.address);
+    const utxos1 = await provider.getUtxos(marketWallet.address);
     const fundingUtxo1 = utxos1.find(u => !u.token && u.satoshis >= 5000n);
 
     if (!fundingUtxo1) {
-      return c.json({ error: 'Coordinator needs BCH for pre-genesis' }, 500);
+      return c.json({ error: 'Market wallet needs BCH for pre-genesis (auto-funding may have failed)' }, 500);
     }
 
     const yesPreGenesisTx = new TransactionBuilder({ provider })
       .addInput(fundingUtxo1, sigTemplate.unlockP2PKH())
-      .addOutput({ to: coordinator.address, amount: 1000n });
+      .addOutput({ to: marketWallet.address, amount: 1000n });
 
     const yesChange = fundingUtxo1.satoshis - 1500n;
     if (yesChange > 546n) {
-      yesPreGenesisTx.addOutput({ to: coordinator.address, amount: yesChange });
+      yesPreGenesisTx.addOutput({ to: marketWallet.address, amount: yesChange });
     }
 
     const yesPreGenesisResult = await yesPreGenesisTx.send();
@@ -164,20 +254,21 @@ marketRoutes.post('/', async (c) => {
 
     // Step 2: Create pre-genesis UTXO for NO category
     console.log('[Coordinator] Creating pre-genesis UTXO for NO...');
-    const utxos2 = await provider.getUtxos(coordinator.address);
-    const fundingUtxo2 = utxos2.find(u => !u.token && u.satoshis >= 5000n && u.txid !== yesPreGenesisTxid);
+    const utxos2 = await provider.getUtxos(marketWallet.address);
+    // Exclude the YES pre-genesis UTXO (vout 0), but allow the change output (vout 1+)
+    const fundingUtxo2 = utxos2.find(u => !u.token && u.satoshis >= 5000n && !(u.txid === yesPreGenesisTxid && u.vout === 0));
 
     if (!fundingUtxo2) {
-      return c.json({ error: 'Coordinator needs more BCH for pre-genesis' }, 500);
+      return c.json({ error: 'Market wallet needs more BCH for pre-genesis' }, 500);
     }
 
     const noPreGenesisTx = new TransactionBuilder({ provider })
       .addInput(fundingUtxo2, sigTemplate.unlockP2PKH())
-      .addOutput({ to: coordinator.address, amount: 1000n });
+      .addOutput({ to: marketWallet.address, amount: 1000n });
 
     const noChange = fundingUtxo2.satoshis - 1500n;
     if (noChange > 546n) {
-      noPreGenesisTx.addOutput({ to: coordinator.address, amount: noChange });
+      noPreGenesisTx.addOutput({ to: marketWallet.address, amount: noChange });
     }
 
     const noPreGenesisResult = await noPreGenesisTx.send();
@@ -195,7 +286,7 @@ marketRoutes.post('/', async (c) => {
     console.log('[Coordinator] Fetching UTXOs for genesis...');
     let allUtxos;
     try {
-      allUtxos = await provider.getUtxos(coordinator.address);
+      allUtxos = await provider.getUtxos(marketWallet.address);
       console.log(`[Coordinator] Got ${allUtxos.length} UTXOs`);
     } catch (err) {
       console.error('[Coordinator] getUtxos failed:', err);
@@ -283,18 +374,18 @@ marketRoutes.post('/', async (c) => {
           },
         },
       })
-      // Output 1: All YES tokens to coordinator
+      // Output 1: All YES tokens to market wallet
       .addOutput({
-        to: coordinator.tokenAddress,
+        to: marketWallet.tokenAddress,
         amount: 1000n,
         token: {
           category: yesPreGenesisTxid,
           amount: TOTAL_TOKEN_SUPPLY,
         },
       })
-      // Output 2: All NO tokens to coordinator
+      // Output 2: All NO tokens to market wallet
       .addOutput({
-        to: coordinator.tokenAddress,
+        to: marketWallet.tokenAddress,
         amount: 1000n,
         token: {
           category: noPreGenesisTxid,
@@ -309,7 +400,7 @@ marketRoutes.post('/', async (c) => {
     const changeAmount = inputTotal - outputTotal - fee;
 
     if (changeAmount > 546n) {
-      tx = tx.addOutput({ to: coordinator.address, amount: changeAmount });
+      tx = tx.addOutput({ to: marketWallet.address, amount: changeAmount });
     }
 
     // Send genesis transaction
@@ -359,12 +450,67 @@ marketRoutes.post('/', async (c) => {
       yesCirculating: '0',
       noCirculating: '0',
       musdCollateral: '0',
+      // Wallet derivation fields (if using MarketManager)
+      walletDerivationIndex: derivationIndex,
+      walletDerivationType: useMarketManager ? 'binary' : undefined,
+      walletPublicKeyHash: useMarketManager ? marketWallet.publicKeyHashHex : undefined,
     };
 
     marketRegistry.set(storedMarket.id, storedMarket);
 
+    // Create and register MarketManager if using new architecture
+    if (useMarketManager && derivationIndex !== undefined) {
+      const marketState = createActiveMarketState({
+        contractAddress: contract.address,
+        yesCategory: yesCategoryHex,
+        noCategory: noCategoryHex,
+        genesisTxid,
+      });
+
+      const manager = new MarketManager(
+        marketId,
+        marketWallet,
+        derivationIndex,
+        'binary',
+        marketState
+      );
+
+      registerMarketManager(manager);
+      console.log(`[Coordinator] Registered MarketManager for ${marketId}`);
+
+      // Store in database with derivation info and active status
+      try {
+        await dbCreateMarket(marketId, question, {
+          category,
+          subcategory,
+          description,
+          resolutionDate: parsedResolutionDate ? new Date(parsedResolutionDate).getTime() : undefined,
+          resolutionCriteria,
+          status: 'active',
+          walletDerivationIndex: derivationIndex,
+          walletDerivationType: 'binary',
+          publicKeyHash: marketWallet.publicKeyHashHex,
+        });
+        // Set the token categories and contract address
+        // Note: DB stores txid format (big-endian) for compatibility with frontend wallet lookups
+        // Pass null for prices - fresh markets have no trades yet
+        await dbActivateMarket(
+          marketId,
+          yesPreGenesisTxid,
+          noPreGenesisTxid,
+          contract.address
+          // yesPrice and noPrice default to null for fresh markets
+        );
+      } catch (dbErr) {
+        console.warn('[Coordinator] Failed to store market in DB:', dbErr);
+      }
+    }
+
     console.log(`[Coordinator] Market created: ${storedMarket.id}`);
     console.log(`[Coordinator] Status: ACTIVE (ready to trade immediately)`);
+    if (useMarketManager) {
+      console.log(`[Coordinator] Architecture: MarketManager (binary/${derivationIndex})`);
+    }
 
     // Register with order book server
     const orderBookRegistered = await registerWithOrderBook(storedMarket);

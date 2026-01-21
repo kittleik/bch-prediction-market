@@ -56,6 +56,8 @@ export interface CovenantLockParams {
 export interface ActiveOrderLockParams extends CovenantLockParams {
   /** Token category (YES or NO token category) */
   tokenCategory: string;
+  /** Market-specific coordinator PKH (for MarketManager architecture) */
+  coordinatorPkh?: string;
 }
 
 /** Result from MintingOrder lock (pending markets) */
@@ -350,31 +352,38 @@ export function useCovenantLocking(): CovenantLockingState {
   // Lock MUSD in a BuyOrder covenant (Active Markets)
   // ==========================================================================
   const lockBuyOrder = useCallback(async (params: ActiveOrderLockParams): Promise<BuyOrderLockResult | null> => {
-    const { tokenAmount, pricePerToken, makerPublicKey, tokenCategory } = params;
-    
+    const { tokenAmount, pricePerToken, makerPublicKey, tokenCategory, coordinatorPkh: marketCoordinatorPkh } = params;
+
     if (!wallet.isConnected || !wallet.addresses[0]) {
       setLockError('Wallet not connected');
       return null;
     }
-    
+
     const address = wallet.addresses[0].address;
     const tokenAddress = wallet.addresses[0].tokenAddress || toTokenAddress(address);
-    
+
     setIsLocking(true);
     setLockStep('building');
     setLockError(null);
     setLockResult(null);
-    
+
     try {
       const musdRequired = calculateMusdForBuyOrder(tokenAmount, pricePerToken);
       console.log(`[CovenantLocking] Locking ${formatMusd(musdRequired)} MUSD in BuyOrder`);
 
-      // Fetch coordinator config and UTXOs in parallel
+      // Fetch UTXOs (and coordinator config only if no market-specific PKH provided)
       const [musdUtxos, bchUtxos, coordConfig] = await Promise.all([
         getUserMusdUtxos(provider, tokenAddress),
         getUserBchUtxos(provider, address),
-        getCoordinatorConfig(),
+        marketCoordinatorPkh ? Promise.resolve(null) : getCoordinatorConfig(),
       ]);
+
+      // Use market-specific PKH if provided, otherwise fall back to global config
+      const effectiveCoordinatorPkh = marketCoordinatorPkh ?? coordConfig?.coordinatorPkh;
+      if (!effectiveCoordinatorPkh) {
+        throw new Error('Could not determine coordinator PKH');
+      }
+      console.log(`[CovenantLocking] Using coordinatorPkh: ${effectiveCoordinatorPkh} (market-specific: ${!!marketCoordinatorPkh})`);
 
       const musdUtxo = findBestMusdUtxo(musdUtxos, musdRequired);
       if (!musdUtxo) {
@@ -395,7 +404,7 @@ export function useCovenantLocking(): CovenantLockingState {
         makerTokenAddress: tokenAddress,
         musdUtxo,
         feeUtxo,
-        coordinatorPkh: coordConfig.coordinatorPkh,
+        coordinatorPkh: effectiveCoordinatorPkh,
       });
       
       setLockStep('signing');
@@ -437,30 +446,37 @@ export function useCovenantLocking(): CovenantLockingState {
   // Lock tokens in a SellOrder covenant (Active Markets)
   // ==========================================================================
   const lockSellOrder = useCallback(async (params: ActiveOrderLockParams): Promise<SellOrderLockResult | null> => {
-    const { tokenAmount, pricePerToken, makerPublicKey, tokenCategory } = params;
-    
+    const { tokenAmount, pricePerToken, makerPublicKey, tokenCategory, coordinatorPkh: marketCoordinatorPkh } = params;
+
     if (!wallet.isConnected || !wallet.addresses[0]) {
       setLockError('Wallet not connected');
       return null;
     }
-    
+
     const address = wallet.addresses[0].address;
     const tokenAddress = wallet.addresses[0].tokenAddress || toTokenAddress(address);
-    
+
     setIsLocking(true);
     setLockStep('building');
     setLockError(null);
     setLockResult(null);
-    
+
     try {
       console.log(`[CovenantLocking] Locking ${formatTokens(tokenAmount)} tokens in SellOrder`);
 
-      // Fetch coordinator config and UTXOs in parallel
+      // Fetch UTXOs (and coordinator config only if no market-specific PKH provided)
       const [tokenUtxos, bchUtxos, coordConfig] = await Promise.all([
         getUserTokenUtxos(provider, tokenAddress, tokenCategory),
         getUserBchUtxos(provider, address),
-        getCoordinatorConfig(),
+        marketCoordinatorPkh ? Promise.resolve(null) : getCoordinatorConfig(),
       ]);
+
+      // Use market-specific PKH if provided, otherwise fall back to global config
+      const effectiveCoordinatorPkh = marketCoordinatorPkh ?? coordConfig?.coordinatorPkh;
+      if (!effectiveCoordinatorPkh) {
+        throw new Error('Could not determine coordinator PKH');
+      }
+      console.log(`[CovenantLocking] Using coordinatorPkh: ${effectiveCoordinatorPkh} (market-specific: ${!!marketCoordinatorPkh})`);
 
       const tokenUtxo = findBestTokenUtxo(tokenUtxos, tokenAmount);
       if (!tokenUtxo) {
@@ -481,7 +497,7 @@ export function useCovenantLocking(): CovenantLockingState {
         makerTokenAddress: tokenAddress,
         tokenUtxo,
         feeUtxo,
-        coordinatorPkh: coordConfig.coordinatorPkh,
+        coordinatorPkh: effectiveCoordinatorPkh,
       });
       
       setLockStep('signing');

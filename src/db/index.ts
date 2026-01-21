@@ -12,6 +12,13 @@ let tradesCollection: Collection<TradeDoc>;
 let ordersCollection: Collection<OrderDoc>;
 let eventsCollection: Collection<EventDoc>;
 let redemptionsCollection: Collection<RedemptionDoc>;
+let derivationCountersCollection: Collection<DerivationCounterDoc>;
+
+// Derivation counter document type (for MarketManager wallet indices)
+interface DerivationCounterDoc {
+  _id: 'binary' | 'linked';  // Counter type
+  nextIndex: number;         // Next available derivation index
+}
 
 // Types (keeping same interface for compatibility)
 export interface Market {
@@ -44,6 +51,10 @@ export interface Market {
   group_id: string | null;          // ID of the linked market group
   group_name: string | null;        // Human-readable group name
   total_outcomes: number | null;    // How many markets in the group
+  // Wallet derivation fields (for MarketManager architecture)
+  wallet_derivation_index: number | null;  // HD derivation index
+  wallet_derivation_type: 'binary' | 'linked' | null;  // Market type for derivation path
+  public_key_hash: string | null;          // Wallet's public key hash (for verification)
 }
 
 /**
@@ -140,6 +151,10 @@ interface MarketDoc {
   groupId: string | null;
   groupName: string | null;
   totalOutcomes: number | null;
+  // Wallet derivation fields (for MarketManager architecture)
+  walletDerivationIndex: number | null;
+  walletDerivationType: 'binary' | 'linked' | null;
+  publicKeyHash: string | null;
 }
 
 interface EventDoc {
@@ -253,6 +268,10 @@ function docToMarket(doc: MarketDoc): Market {
     group_id: doc.groupId ?? null,
     group_name: doc.groupName ?? null,
     total_outcomes: doc.totalOutcomes ?? null,
+    // Wallet derivation fields
+    wallet_derivation_index: doc.walletDerivationIndex ?? null,
+    wallet_derivation_type: doc.walletDerivationType ?? null,
+    public_key_hash: doc.publicKeyHash ?? null,
   };
 }
 
@@ -351,6 +370,7 @@ async function initDb(): Promise<void> {
     ordersCollection = db.collection('orders');
     eventsCollection = db.collection('events');
     redemptionsCollection = db.collection('redemptions');
+    derivationCountersCollection = db.collection('derivationCounters');
 
     // Create indexes
     await marketsCollection.createIndex({ createdAt: -1 });
@@ -360,6 +380,8 @@ async function initDb(): Promise<void> {
     await marketsCollection.createIndex({ resolutionDate: 1 });
     await marketsCollection.createIndex({ groupId: 1 });
     await marketsCollection.createIndex({ isPartOfGroup: 1 });
+    await marketsCollection.createIndex({ walletDerivationIndex: 1 });
+    await marketsCollection.createIndex({ walletDerivationType: 1 });
     await tradesCollection.createIndex({ marketId: 1 });
     await tradesCollection.createIndex({ createdAt: -1 });
     await ordersCollection.createIndex({ marketId: 1 });
@@ -407,6 +429,12 @@ export async function createMarket(
     groupId?: string;
     groupName?: string;
     totalOutcomes?: number;
+    // Market status (default: 'pending', use 'active' for instant markets)
+    status?: 'pending' | 'active';
+    // Wallet derivation fields (for MarketManager architecture)
+    walletDerivationIndex?: number;
+    walletDerivationType?: 'binary' | 'linked';
+    publicKeyHash?: string;
   }
 ): Promise<Market> {
   await ensureDb();
@@ -415,7 +443,7 @@ export async function createMarket(
   const doc: MarketDoc = {
     _id: id,
     question,
-    status: 'pending',
+    status: options?.status ?? 'pending',
     yesCategory: null,
     noCategory: null,
     contractAddress: null,
@@ -441,6 +469,10 @@ export async function createMarket(
     groupId: options?.groupId ?? null,
     groupName: options?.groupName ?? null,
     totalOutcomes: options?.totalOutcomes ?? null,
+    // Wallet derivation fields (null for legacy markets)
+    walletDerivationIndex: options?.walletDerivationIndex ?? null,
+    walletDerivationType: options?.walletDerivationType ?? null,
+    publicKeyHash: options?.publicKeyHash ?? null,
   };
 
   await marketsCollection.insertOne(doc);
@@ -471,11 +503,11 @@ export async function activateMarket(
   yesCategory: string,
   noCategory: string,
   contractAddress: string,
-  yesPrice: number,
-  noPrice: number
+  yesPrice: number | null = null,
+  noPrice: number | null = null
 ): Promise<Market | null> {
   await ensureDb();
-  
+
   const now = Date.now();
   await marketsCollection.updateOne(
     { _id: id },
@@ -491,8 +523,9 @@ export async function activateMarket(
       },
     }
   );
-  
-  console.log(`[DB] Activated market: ${id} (YES: $${yesPrice.toFixed(2)}, NO: $${noPrice.toFixed(2)})`);
+
+  const priceStr = yesPrice !== null ? `YES: $${yesPrice.toFixed(2)}, NO: $${noPrice?.toFixed(2)}` : 'no initial price';
+  console.log(`[DB] Activated market: ${id} (${priceStr})`);
   return getMarket(id);
 }
 
@@ -1617,6 +1650,157 @@ export async function getRedemptionsByMarket(
     .toArray() as (RedemptionDoc & { _id: ObjectId })[];
 
   return docs.map(docToRedemption);
+}
+
+// =============================================================================
+// Derivation Counter Functions (for MarketManager wallet indices)
+// =============================================================================
+
+/**
+ * Get and increment the next available derivation index for a market type
+ * Uses atomic findOneAndUpdate to prevent race conditions
+ *
+ * @param type - 'binary' for standalone markets, 'linked' for linked submarkets
+ * @returns The next available index (0-based)
+ */
+export async function getNextDerivationIndex(type: 'binary' | 'linked'): Promise<number> {
+  await ensureDb();
+
+  const result = await derivationCountersCollection.findOneAndUpdate(
+    { _id: type },
+    { $inc: { nextIndex: 1 } },
+    { upsert: true, returnDocument: 'after' }
+  );
+
+  // The result contains the AFTER state, so subtract 1 to get the index we're using
+  const index = (result?.nextIndex ?? 1) - 1;
+  console.log(`[DB] Allocated derivation index: ${type}/${index}`);
+  return index;
+}
+
+/**
+ * Allocate multiple derivation indices at once (for linked markets)
+ * More efficient than calling getNextDerivationIndex N times
+ *
+ * @param type - Market type ('binary' or 'linked')
+ * @param count - Number of indices to allocate
+ * @returns Array of allocated indices
+ */
+export async function allocateDerivationIndices(
+  type: 'binary' | 'linked',
+  count: number
+): Promise<number[]> {
+  await ensureDb();
+
+  if (count <= 0) {
+    return [];
+  }
+
+  const result = await derivationCountersCollection.findOneAndUpdate(
+    { _id: type },
+    { $inc: { nextIndex: count } },
+    { upsert: true, returnDocument: 'after' }
+  );
+
+  const lastIndex = (result?.nextIndex ?? count) - 1;
+  const firstIndex = lastIndex - count + 1;
+
+  const indices = Array.from({ length: count }, (_, i) => firstIndex + i);
+  console.log(`[DB] Allocated ${count} derivation indices: ${type}/${firstIndex}-${lastIndex}`);
+  return indices;
+}
+
+/**
+ * Get the current state of derivation counters (for debugging/monitoring)
+ */
+export async function getDerivationCounterState(): Promise<{
+  binary: number;
+  linked: number;
+}> {
+  await ensureDb();
+
+  const binaryDoc = await derivationCountersCollection.findOne({ _id: 'binary' });
+  const linkedDoc = await derivationCountersCollection.findOne({ _id: 'linked' });
+
+  return {
+    binary: binaryDoc?.nextIndex ?? 0,
+    linked: linkedDoc?.nextIndex ?? 0,
+  };
+}
+
+/**
+ * Set derivation counter to a specific value (for migration scripts)
+ * WARNING: Only use this during initial migration!
+ */
+export async function setDerivationCounter(type: 'binary' | 'linked', value: number): Promise<void> {
+  await ensureDb();
+
+  await derivationCountersCollection.updateOne(
+    { _id: type },
+    { $set: { nextIndex: value } },
+    { upsert: true }
+  );
+
+  console.log(`[DB] Set derivation counter: ${type} = ${value}`);
+}
+
+/**
+ * Update a market with derivation info
+ */
+export async function updateMarketDerivationInfo(
+  marketId: string,
+  derivationInfo: {
+    walletDerivationIndex: number;
+    walletDerivationType: 'binary' | 'linked';
+    publicKeyHash: string;
+  }
+): Promise<Market | null> {
+  await ensureDb();
+
+  await marketsCollection.updateOne(
+    { _id: marketId },
+    {
+      $set: {
+        walletDerivationIndex: derivationInfo.walletDerivationIndex,
+        walletDerivationType: derivationInfo.walletDerivationType,
+        publicKeyHash: derivationInfo.publicKeyHash,
+      },
+    }
+  );
+
+  console.log(
+    `[DB] Updated market ${marketId} with derivation info: ` +
+      `${derivationInfo.walletDerivationType}/${derivationInfo.walletDerivationIndex}`
+  );
+  return getMarket(marketId);
+}
+
+/**
+ * Get all markets with derivation info (for loading MarketManagers on startup)
+ */
+export async function getMarketsWithDerivation(): Promise<Market[]> {
+  await ensureDb();
+
+  const docs = await marketsCollection
+    .find({ walletDerivationIndex: { $ne: null } })
+    .sort({ createdAt: -1 })
+    .toArray() as MarketDoc[];
+
+  return docs.map(docToMarket);
+}
+
+/**
+ * Get all markets without derivation info (legacy markets)
+ */
+export async function getMarketsWithoutDerivation(): Promise<Market[]> {
+  await ensureDb();
+
+  const docs = await marketsCollection
+    .find({ walletDerivationIndex: null })
+    .sort({ createdAt: -1 })
+    .toArray() as MarketDoc[];
+
+  return docs.map(docToMarket);
 }
 
 // Initialize on module load
