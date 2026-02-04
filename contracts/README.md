@@ -165,11 +165,41 @@ Oracle resolves the market with signed outcome.
 
 ---
 
+## Trading Fees
+
+All trades enforce maker/taker fees directly in the smart contracts. Fees are collected as MUSD to a global fee wallet.
+
+| Fee Type | Rate | Basis |
+|----------|------|-------|
+| **Maker fee** | 0.5% (50 bps) | Order placed first (provides liquidity) |
+| **Taker fee** | 1.5% (150 bps) | Order that matched (removes liquidity) |
+| **Redemption** | FREE | Winners receive full $1.00 per share |
+
+**Fee Flow:**
+```
+Order Creation (BuyOrder):
+├── User locks: Trade Value + 0.5% Maker Fee
+└── Example: $6.00 trade → locks $6.03 MUSD
+
+Fill Transaction:
+├── Input: Covenant with $6.03 MUSD
+├── Output 1: Tokens to buyer
+├── Output 2: MUSD to market wallet (minus taker fee)
+├── Output 3: Fees to fee wallet ($0.03 maker + $0.09 taker)
+└── Total fees: 2% combined
+```
+
+**Configuration:**
+- Fee rates: `src/config/fees.ts`
+- Fee wallet: `src/config/feeWallet.ts`
+
+---
+
 ## Covenant-Locked Orders (MUSD Version)
 
 ### BuyOrder.cash
 
-Locks **MUSD** in a covenant that accepts outcome tokens at a specified price. Enables trustless limit buy orders with **price improvement** support.
+Locks **MUSD** in a covenant that accepts outcome tokens at a specified price. Enables trustless limit buy orders with **price improvement** support and on-chain fee enforcement.
 
 ```solidity
 contract BuyOrder(
@@ -178,7 +208,10 @@ contract BuyOrder(
     int pricePerShare,       // Price in PRICE_SCALE format (100,000,000 = $1.00)
     bytes20 makerTokenPkh,   // Where to send outcome tokens when filled
     bytes32 musdCategory,    // MUSD stablecoin token category
-    bytes20 coordinatorPkh   // Coordinator's pubkey hash (for coordinatorCancel)
+    bytes20 coordinatorPkh,  // Coordinator's pubkey hash (for coordinatorCancel)
+    bytes20 feeRecipientPkh, // Fee wallet pubkey hash
+    int makerFeeBps,         // Maker fee in basis points (50 = 0.5%)
+    int takerFeeBps          // Taker fee in basis points (150 = 1.5%)
 )
 ```
 
@@ -195,25 +228,18 @@ Anyone can fill by providing outcome tokens. If `effectivePrice < pricePerShare`
 - Input 1: Filler's outcome tokens
 - Input 2+: BCH for fees/dust
 
-**Outputs (partial fill, no refund):**
-- Output 0: Covenant continues with remaining MUSD
+**Outputs (partial fill):**
+- Output 0: Covenant continues with remaining MUSD (minus maker fee)
 - Output 1: Outcome tokens to maker
-- Output 2: MUSD to filler
+- Output 2: MUSD to filler (minus taker fee)
+- Output 3: **Fees to fee wallet (maker + taker)**
+- Output 4: (optional) Refund MUSD to maker (price improvement)
 
-**Outputs (partial fill, with price improvement refund):**
-- Output 0: Covenant continues with remaining MUSD
-- Output 1: Outcome tokens to maker
-- Output 2: MUSD to filler (at effective price)
-- Output 3: Refund MUSD to maker (price improvement)
-
-**Outputs (full fill, no refund):**
+**Outputs (full fill):**
 - Output 0: Outcome tokens to maker
-- Output 1: MUSD to filler
-
-**Outputs (full fill, with price improvement refund):**
-- Output 0: Outcome tokens to maker
-- Output 1: MUSD to filler (at effective price)
-- Output 2: Refund MUSD to maker (price improvement)
+- Output 1: MUSD to filler (minus taker fee)
+- Output 2: **Fees to fee wallet (maker + taker)**
+- Output 3: (optional) Refund MUSD to maker (price improvement)
 
 #### `atomicFill(int fillAmount, int effectivePrice, bytes25 sellerLockingBytecode)`
 For covenant-to-covenant atomic swaps. Supports price improvement refunds.
@@ -237,7 +263,7 @@ Coordinator can cancel on behalf of maker. Funds always return to maker (enforce
 
 ### SellOrder.cash
 
-Locks **outcome tokens** in a covenant that accepts MUSD at a specified price. Enables trustless limit sell orders.
+Locks **outcome tokens** in a covenant that accepts MUSD at a specified price. Enables trustless limit sell orders with on-chain fee enforcement.
 
 ```solidity
 contract SellOrder(
@@ -245,7 +271,11 @@ contract SellOrder(
     bytes32 tokenCategory,   // Outcome token category being sold
     int pricePerShare,       // Price in PRICE_SCALE format (100,000,000 = $1.00)
     bytes20 makerMusdPkh,    // Where to send MUSD when filled
-    bytes32 musdCategory     // MUSD stablecoin token category
+    bytes32 musdCategory,    // MUSD stablecoin token category
+    bytes20 coordinatorPkh,  // Coordinator's pubkey hash (for coordinatorCancel)
+    bytes20 feeRecipientPkh, // Fee wallet pubkey hash
+    int makerFeeBps,         // Maker fee in basis points (50 = 0.5%)
+    int takerFeeBps          // Taker fee in basis points (150 = 1.5%)
 )
 ```
 
@@ -461,4 +491,4 @@ artifacts/
 
 ---
 
-*Last Updated: January 19, 2026*
+*Last Updated: February 4, 2026*

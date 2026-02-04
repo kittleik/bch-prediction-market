@@ -21,6 +21,8 @@ import { ElectrumNetworkProvider, Utxo, Contract } from 'cashscript';
 import BuyOrderArtifact from '../../artifacts/BuyOrder.json';
 import SellOrderArtifact from '../../artifacts/SellOrder.json';
 import { getMusdCategory } from './frontendMintingOrderService';
+import { getFeeWalletPkhBytes } from '../config/feeWallet';
+import { TRADING_FEES, calculateMakerFee } from '../config/fees';
 import type { WcTransactionObject } from '../wallet/walletconnect';
 
 // =============================================================================
@@ -184,11 +186,17 @@ const TX_FEE = 3000n;
 // =============================================================================
 
 /**
- * Calculate MUSD required for a buy order
+ * Calculate MUSD required for a buy order (including maker fee)
+ *
+ * The contract requires: tradeValue + makerFee to be locked
+ * This ensures the covenant has sufficient MUSD for the trade + fee output
  */
 export function calculateMusdForBuyOrder(tokenAmount: bigint, pricePerToken: bigint): bigint {
-  // (tokenAmount * pricePerToken * ONE_MUSD) / (TOKEN_SCALE * PRICE_SCALE)
-  return (tokenAmount * pricePerToken * ONE_MUSD) / (TOKEN_SCALE * PRICE_SCALE);
+  // Calculate base trade value
+  const tradeValue = (tokenAmount * pricePerToken * ONE_MUSD) / (TOKEN_SCALE * PRICE_SCALE);
+  // Add maker fee (0.5%) to the locked amount
+  const makerFee = calculateMakerFee(tradeValue);
+  return tradeValue + makerFee;
 }
 
 /**
@@ -239,6 +247,8 @@ function createP2PKHLockingBytecode(pkh: Uint8Array): Uint8Array {
  *
  * Returns both the P2SH32 locking bytecode (for outputs) and the redeemScript
  * (for sighash computation when signing).
+ *
+ * BuyOrder contract has 9 parameters including fee configuration.
  */
 function createBuyOrderCovenant(
   provider: ElectrumNetworkProvider,
@@ -249,9 +259,20 @@ function createBuyOrderCovenant(
   musdCategoryBytes: Uint8Array,
   coordinatorPkh: Uint8Array,
 ): { address: string; tokenAddress: string; lockingBytecode: Uint8Array; redeemScript: Uint8Array } {
+  const feeRecipientPkh = getFeeWalletPkhBytes();
   const contract = new Contract(
     BuyOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategoryBytes, coordinatorPkh],
+    [
+      makerPkh,
+      tokenCategory,
+      pricePerToken,
+      makerTokenPkh,
+      musdCategoryBytes,
+      coordinatorPkh,
+      feeRecipientPkh,
+      BigInt(TRADING_FEES.makerFeeBps),
+      BigInt(TRADING_FEES.takerFeeBps),
+    ],
     { provider },
   );
 
@@ -277,6 +298,8 @@ function createBuyOrderCovenant(
  *
  * Returns both the P2SH32 locking bytecode (for outputs) and the redeemScript
  * (for sighash computation when signing).
+ *
+ * SellOrder contract has 9 parameters including fee configuration.
  */
 function createSellOrderCovenant(
   provider: ElectrumNetworkProvider,
@@ -287,9 +310,20 @@ function createSellOrderCovenant(
   musdCategoryBytes: Uint8Array,
   coordinatorPkh: Uint8Array,
 ): { address: string; tokenAddress: string; lockingBytecode: Uint8Array; redeemScript: Uint8Array } {
+  const feeRecipientPkh = getFeeWalletPkhBytes();
   const contract = new Contract(
     SellOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategoryBytes, coordinatorPkh],
+    [
+      makerPkh,
+      tokenCategory,
+      pricePerToken,
+      makerMusdPkh,
+      musdCategoryBytes,
+      coordinatorPkh,
+      feeRecipientPkh,
+      BigInt(TRADING_FEES.makerFeeBps),
+      BigInt(TRADING_FEES.takerFeeBps),
+    ],
     { provider },
   );
 

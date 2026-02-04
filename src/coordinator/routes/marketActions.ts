@@ -52,6 +52,8 @@ import {
   resolveMarket as dbResolveMarket,
   recordTrade,
 } from '../../db/index.js';
+import { calculateRedemptionFee, REDEMPTION_FEE, TRADING_FEES, calculateMakerFee, calculateTakerFee } from '../../config/fees.js';
+import { getFeeWalletPkhBytes, getFeeWalletTokenAddress } from '../../config/feeWallet.js';
 
 export const marketActionRoutes = new Hono();
 
@@ -102,11 +104,11 @@ async function notifyOrderbookPartialFill(
 marketActionRoutes.get('/fee-utxos', async (c) => {
   try {
     const bchUtxos = await provider.getUtxos(coordinator.address);
-    const feeUtxos = bchUtxos.filter(u => u.satoshis >= 7000n && !u.token);
+    const feeUtxos = bchUtxos.filter(u => u.satoshis >= 10000n && !u.token);
 
     return c.json({
       available: feeUtxos.length,
-      minSatoshis: 7000,
+      minSatoshis: 10000,
       totalSatoshis: feeUtxos.reduce((sum, u) => sum + u.satoshis, 0n).toString(),
     });
   } catch (error: any) {
@@ -848,9 +850,20 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const musdCategoryBytes = getMusdCategoryBytes();
       const walletPkhBytes = wallet.publicKeyHash;
 
+      const feeRecipientPkhBytes = getFeeWalletPkhBytes();
       const buyOrderContract = new Contract(
         BuyOrderArtifact,
-        [makerPkhBytes, tokenCategoryBytes, pricePerToken, makerTokenPkhBytes, musdCategoryBytes, walletPkhBytes],
+        [
+          makerPkhBytes,
+          tokenCategoryBytes,
+          pricePerToken,
+          makerTokenPkhBytes,
+          musdCategoryBytes,
+          walletPkhBytes,
+          feeRecipientPkhBytes,
+          BigInt(TRADING_FEES.makerFeeBps),
+          BigInt(TRADING_FEES.takerFeeBps),
+        ],
         { provider },
       );
 
@@ -1000,9 +1013,20 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const improvementAmount = limitMusdAmount - effectiveMusdAmount;
         const hasImprovement = improvementAmount > 0n;
 
-        // Remaining MUSD for covenant continuation (based on limit price)
-        const remainingMusd = covenantMusd - limitMusdAmount;
+        // Calculate trading fees (maker fee from order, taker fee from filler)
+        const yesMakerFee = calculateMakerFee(limitMusdAmount);
+        const yesTakerFee = calculateTakerFee(effectiveMusdAmount);
+        const yesTotalFees = yesMakerFee + yesTakerFee;
+
+        // Remaining MUSD for covenant continuation
+        // Must deduct both the trade value AND the maker fee for this fill
+        const remainingMusd = covenantMusd - limitMusdAmount - yesMakerFee;
         const isPartialFill = remainingMusd > 0n;
+
+        // MUSD to market wallet = effective amount - taker fee
+        // The taker fee comes from the MUSD the seller would receive
+        const marketWalletMusd = effectiveMusdAmount - yesTakerFee;
+        const feeWalletTokenAddr = getFeeWalletTokenAddress();
 
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
         console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
@@ -1015,11 +1039,15 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         }
         console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
+        console.log(`[Coordinator]   💸 Maker fee (0.5%): ${formatMusd(yesMakerFee)} MUSD`);
+        console.log(`[Coordinator]   💸 Taker fee (1.5%): ${formatMusd(yesTakerFee)} MUSD`);
+        console.log(`[Coordinator]   💸 Total fees: ${formatMusd(yesTotalFees)} MUSD → ${feeWalletTokenAddr}`);
 
         // Get BCH for fees
-        // Worst case: 5 outputs × 1000 sats + 1500 fee = 6500 sats, use 7000 for margin
+        // Worst case: 6 outputs × 1000 sats + 2000 fee = 8000 sats, use 10000 for margin
+        // With fee output added, transactions are larger and need more BCH
         const bchUtxos = await provider.getUtxos(wallet.address);
-        const feeUtxo = bchUtxos.find(u => u.satoshis >= 7000n && !u.token);
+        const feeUtxo = bchUtxos.find(u => u.satoshis >= 10000n && !u.token);
 
         if (!feeUtxo) {
           return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
@@ -1071,17 +1099,26 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 2: MUSD to market wallet (effective amount)
+            // Output 2: MUSD to market wallet (effective - taker fee)
             .addOutput({
               to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory,
-                amount: effectiveMusdAmount,
+                amount: marketWalletMusd,
+              },
+            })
+            // Output 3: Fees to fee wallet (maker + taker)
+            .addOutput({
+              to: feeWalletTokenAddr,
+              amount: 1000n,
+              token: {
+                category: musdCategory,
+                amount: yesTotalFees,
               },
             });
 
-          // Output 3: Price improvement to maker (if any)
+          // Output 4: Price improvement to maker (if any)
           if (hasImprovement) {
             fillTx = fillTx.addOutput({
               to: yesMakerAddr,
@@ -1104,17 +1141,26 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 1: MUSD to market wallet (effective amount)
+            // Output 1: MUSD to market wallet (effective - taker fee)
             .addOutput({
               to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory,
-                amount: effectiveMusdAmount,
+                amount: marketWalletMusd,
+              },
+            })
+            // Output 2: Fees to fee wallet (maker + taker)
+            .addOutput({
+              to: feeWalletTokenAddr,
+              amount: 1000n,
+              token: {
+                category: musdCategory,
+                amount: yesTotalFees,
               },
             });
 
-          // Output 2: Price improvement to maker (if any)
+          // Output 3: Price improvement to maker (if any)
           if (hasImprovement) {
             fillTx = fillTx.addOutput({
               to: yesMakerAddr,
@@ -1142,9 +1188,12 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         // Calculate BCH change manually (no automatic change in TransactionBuilder)
         const totalBchIn = covenantUtxo.satoshis + yesTokenUtxo.satoshis + feeUtxo.satoshis;
-        const numOutputs = isPartialFill ? (yesTokenChange > 0n ? 4 : 3) : (yesTokenChange > 0n ? 3 : 2);
+        // Count outputs: base outputs + fee output + optional improvement + optional token change
+        let numOutputs = isPartialFill ? 4 : 3;  // Base: partial=covenant+tokens+musd+fees, full=tokens+musd+fees
+        if (hasImprovement) numOutputs++;        // Price improvement output
+        if (yesTokenChange > 0n) numOutputs++;   // Token change output
         const bchInOutputs = BigInt(numOutputs) * 1000n;
-        const estimatedFee = 1500n;
+        const estimatedFee = 2000n;
         const bchChange = totalBchIn - bchInOutputs - estimatedFee;
 
         // Validate BCH is sufficient
@@ -1243,9 +1292,20 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       const noMusdCategoryBytes = getMusdCategoryBytes();
       const noWalletPkhBytes = wallet.publicKeyHash;
 
+      const noFeeRecipientPkhBytes = getFeeWalletPkhBytes();
       const buyOrderContract = new Contract(
         BuyOrderArtifact,
-        [noMakerPkhBytes, noTokenCategoryBytes, noPricePerToken, noMakerTokenPkhBytes, noMusdCategoryBytes, noWalletPkhBytes],
+        [
+          noMakerPkhBytes,
+          noTokenCategoryBytes,
+          noPricePerToken,
+          noMakerTokenPkhBytes,
+          noMusdCategoryBytes,
+          noWalletPkhBytes,
+          noFeeRecipientPkhBytes,
+          BigInt(TRADING_FEES.makerFeeBps),
+          BigInt(TRADING_FEES.takerFeeBps),
+        ],
         { provider },
       );
 
@@ -1389,9 +1449,20 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const noImprovementAmount = noLimitMusdAmount - noEffectiveMusdAmount;
         const noHasImprovement = noImprovementAmount > 0n;
 
-        // Remaining MUSD for covenant continuation (based on limit price)
-        const remainingMusd = covenantMusd - noLimitMusdAmount;
+        // Calculate trading fees (maker fee from order, taker fee from filler)
+        const noMakerFee = calculateMakerFee(noLimitMusdAmount);
+        const noTakerFee = calculateTakerFee(noEffectiveMusdAmount);
+        const noTotalFees = noMakerFee + noTakerFee;
+
+        // Remaining MUSD for covenant continuation
+        // Must deduct both the trade value AND the maker fee for this fill
+        const remainingMusd = covenantMusd - noLimitMusdAmount - noMakerFee;
         const isPartialFill = remainingMusd > 0n;
+
+        // MUSD to market wallet = effective amount - taker fee
+        // The taker fee comes from the MUSD the seller would receive
+        const noMarketWalletMusd = noEffectiveMusdAmount - noTakerFee;
+        const feeWalletTokenAddr2 = getFeeWalletTokenAddress();
 
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
         console.log(`[Coordinator]   Fill amount: ${tokenAmount} tokens`);
@@ -1404,6 +1475,9 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         }
         console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
+        console.log(`[Coordinator]   💸 Maker fee (0.5%): ${formatMusd(noMakerFee)} MUSD`);
+        console.log(`[Coordinator]   💸 Taker fee (1.5%): ${formatMusd(noTakerFee)} MUSD`);
+        console.log(`[Coordinator]   💸 Total fees: ${formatMusd(noTotalFees)} MUSD → ${feeWalletTokenAddr2}`);
 
         // Refresh NO token UTXO (might have changed after YES tx)
         const walletTokens3 = await provider.getUtxos(wallet.tokenAddress);
@@ -1424,9 +1498,10 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         }
 
         // Get BCH for fees
-        // Worst case: 5 outputs × 1000 sats + 1500 fee = 6500 sats, use 7000 for margin
+        // Worst case: 6 outputs × 1000 sats + 2000 fee = 8000 sats, use 10000 for margin
+        // With fee output added, transactions are larger and need more BCH
         const bchUtxos2 = await provider.getUtxos(wallet.address);
-        const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 7000n && !u.token);
+        const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 10000n && !u.token);
 
         if (!feeUtxo2) {
           return c.json({
@@ -1480,17 +1555,26 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 2: MUSD to market wallet (effective amount)
+            // Output 2: MUSD to market wallet (effective - taker fee)
             .addOutput({
               to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory2,
-                amount: noEffectiveMusdAmount,
+                amount: noMarketWalletMusd,
+              },
+            })
+            // Output 3: Fees to fee wallet (maker + taker)
+            .addOutput({
+              to: feeWalletTokenAddr2,
+              amount: 1000n,
+              token: {
+                category: musdCategory2,
+                amount: noTotalFees,
               },
             });
 
-          // Output 3: Price improvement to maker (if any)
+          // Output 4: Price improvement to maker (if any)
           if (noHasImprovement) {
             fillTx2 = fillTx2.addOutput({
               to: noMakerAddr,
@@ -1512,17 +1596,26 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: tokenAmount,
               },
             })
-            // Output 1: MUSD to market wallet (effective amount)
+            // Output 1: MUSD to market wallet (effective - taker fee)
             .addOutput({
               to: wallet.tokenAddress,
               amount: 1000n,
               token: {
                 category: musdCategory2,
-                amount: noEffectiveMusdAmount,
+                amount: noMarketWalletMusd,
+              },
+            })
+            // Output 2: Fees to fee wallet (maker + taker)
+            .addOutput({
+              to: feeWalletTokenAddr2,
+              amount: 1000n,
+              token: {
+                category: musdCategory2,
+                amount: noTotalFees,
               },
             });
 
-          // Output 2: Price improvement to maker (if any)
+          // Output 3: Price improvement to maker (if any)
           if (noHasImprovement) {
             fillTx2 = fillTx2.addOutput({
               to: noMakerAddr,
@@ -1550,11 +1643,12 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
 
         // Calculate BCH change manually (account for extra improvement output if present)
         const totalBchIn = covenantUtxo.satoshis + noTokenUtxo2.satoshis + feeUtxo2.satoshis;
-        let numOutputs = isPartialFill ? 3 : 2; // Base outputs
+        // Count outputs: base outputs + fee output + optional improvement + optional token change
+        let numOutputs = isPartialFill ? 4 : 3; // Base: partial=covenant+tokens+musd+fees, full=tokens+musd+fees
         if (noHasImprovement) numOutputs++; // Improvement output
         if (noTokenChange > 0n) numOutputs++; // Token change output
         const bchInOutputs = BigInt(numOutputs) * 1000n;
-        const estimatedFee = 1500n;
+        const estimatedFee = 2000n;
         const bchChange = totalBchIn - bchInOutputs - estimatedFee;
 
         // Validate BCH is sufficient
@@ -2214,11 +2308,14 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
 
     const redeemAmount = BigInt(amount);  // Raw token units being redeemed
 
-    // Calculate MUSD payout: 1 share = $1 MUSD
-    // TOKEN_SCALE = 100,000 (1 share = 100,000 raw token units)
-    // MUSD has 6 decimals (1 MUSD = 1,000,000 raw units)
-    // So: musdPayout = redeemAmount * 10 (or equivalently: redeemAmount * MUSD_SCALE / TOKEN_SCALE)
-    const musdPayoutAmount = redeemAmount * 10n;
+    // Calculate flat redemption fee (5% of gross payout)
+    const { grossPayout, feeAmount, netPayout } = calculateRedemptionFee(redeemAmount);
+    const musdPayoutAmount = netPayout;
+
+    console.log(`[Coordinator] Redemption fee calculation:`);
+    console.log(`  Gross payout: ${formatMusd(grossPayout)}`);
+    console.log(`  Fee (${REDEMPTION_FEE.rate * 100}%): ${formatMusd(feeAmount)}`);
+    console.log(`  Net payout: ${formatMusd(musdPayoutAmount)}`)
 
     // Get the market-specific wallet (or fallback to global coordinator)
     const wallet = getMarketWallet(id);
@@ -2332,20 +2429,32 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     }
 
     // Generate WalletConnect transaction object
+    const userPrompt = feeAmount > 0n
+      ? `Redeem ${formatMusd(musdPayoutAmount)} MUSD (${formatMusd(feeAmount)} fee)`
+      : `Redeem ${formatMusd(musdPayoutAmount)} MUSD from prediction market`;
+
     const wcTransactionObj = tx.generateWcTransactionObject({
       broadcast: true,
-      userPrompt: `Redeem ${formatMusd(redeemAmount)} MUSD from prediction market`,
+      userPrompt,
     });
 
     console.log(`[Coordinator] Transaction prepared for user signing`);
 
     // Return the transaction object (use stringify for BigInt serialization)
+    // Include fee info for frontend display
     return c.json({
       success: true,
       marketId: id,
       wcTransactionObject: JSON.parse(stringify(wcTransactionObj)),
       musdAmount: musdPayoutAmount.toString(),
       userAddress: userTokenAddr,
+      // Flat redemption fee info
+      feeInfo: {
+        grossPayout: grossPayout.toString(),
+        feeAmount: feeAmount.toString(),
+        feeRate: REDEMPTION_FEE.rate,
+        netPayout: musdPayoutAmount.toString(),
+      },
     });
 
   } catch (error: any) {

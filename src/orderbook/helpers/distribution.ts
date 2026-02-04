@@ -2,26 +2,52 @@
  * Distribution Helper
  *
  * Handles cross-book distribution for pre-minted token markets.
+ *
+ * Fee Model:
+ * - Maker fee: 0.5% (50 bps) - paid by order that was placed first
+ * - Taker fee: 1.5% (150 bps) - paid by order that matched immediately
+ * - Fees are collected on-chain via covenant fee output
+ * - Redemption is FREE (winners receive full $1.00 per share)
  */
 
 import { MintingMatch } from '../OrderBook.js';
 import { COORDINATOR_URL } from '../state.js';
 import { type DbMintingMatch, getMarket } from '../../db/index.js';
+import { calculateMakerFee, calculateTakerFee } from '../../config/fees.js';
 
 /**
  * Execute a distribution match via the coordinator
  *
  * This distributes pre-minted YES + NO tokens from coordinator to buyers.
  * The coordinator holds 1B of each token type and transfers on match.
+ *
+ * Fee Model:
+ * - Maker fee: 0.5% - paid by order placed first (provides liquidity)
+ * - Taker fee: 1.5% - paid by order that matched (removes liquidity)
+ * - Fees enforced on-chain via covenant fee output
  */
 export async function executeDistribution(
   marketId: string,
   match: MintingMatch,
-): Promise<{ yesTxid: string; noTxid: string; yesRecipient: string; noRecipient: string }> {
+): Promise<DistributionResult> {
   console.log(`[Distribution] Executing cross-book distribution for market ${marketId}`);
   console.log(`[Distribution]   Match amount: ${match.matchAmount} tokens`);
   console.log(`[Distribution]   YES buyer: ${match.yesOrder.maker}`);
   console.log(`[Distribution]   NO buyer: ${match.noOrder.maker}`);
+
+  // Calculate fees based on maker/taker status
+  // The order placed first is the maker, the one that matched is the taker
+  const yesFee = match.yesMakerOrTaker === 'maker'
+    ? calculateMakerFee(match.yesMusdAmount)
+    : calculateTakerFee(match.yesMusdAmount);
+  const noFee = match.noMakerOrTaker === 'maker'
+    ? calculateMakerFee(match.noMusdAmount)
+    : calculateTakerFee(match.noMusdAmount);
+  const totalFees = yesFee + noFee;
+
+  console.log(`[Distribution]   YES MUSD: ${match.yesMusdAmount} (${match.yesMakerOrTaker} fee: ${yesFee})`);
+  console.log(`[Distribution]   NO MUSD:  ${match.noMusdAmount} (${match.noMakerOrTaker} fee: ${noFee})`);
+  console.log(`[Distribution]   Total fees: ${totalFees} raw MUSD`);
 
   // Build covenant info if orders have covenants locked
   // Include orderId so coordinator can notify orderbook after partial fills
@@ -53,7 +79,7 @@ export async function executeDistribution(
     console.log(`[Distribution]   NO covenant: ${noCovenant.lockTxid}:${noCovenant.lockVout}`);
   }
 
-  // Call coordinator's distribute endpoint
+  // Call coordinator's distribute endpoint with full amounts (no fee deduction)
   const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/distribute`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -79,16 +105,31 @@ export async function executeDistribution(
   console.log(`[Distribution] Distributed ${match.matchAmount} token pairs`);
   console.log(`[Distribution]   YES TX: ${result.yesTxid}`);
   console.log(`[Distribution]   NO TX: ${result.noTxid}`);
-  if (result.musdCollected) {
-    console.log(`[Distribution]   MUSD collected: ${result.musdCollected}`);
-  }
+  console.log(`[Distribution]   MUSD collected: ${Number(match.yesMusdAmount + match.noMusdAmount) / 1_000_000}`);
 
   return {
     yesTxid: result.yesTxid,
     noTxid: result.noTxid,
     yesRecipient: match.yesOrder.maker,
     noRecipient: match.noOrder.maker,
+    yesFee,
+    noFee,
+    totalFees,
   };
+}
+
+/** Distribution result including fee information */
+export interface DistributionResult {
+  yesTxid: string;
+  noTxid: string;
+  yesRecipient: string;
+  noRecipient: string;
+  /** Fee charged to YES buyer (in MUSD raw units) */
+  yesFee: bigint;
+  /** Fee charged to NO buyer (in MUSD raw units) */
+  noFee: bigint;
+  /** Total fees collected (in MUSD raw units) */
+  totalFees: bigint;
 }
 
 /**
@@ -96,17 +137,35 @@ export async function executeDistribution(
  *
  * This version accepts DbMintingMatch which uses database Order objects
  * with snake_case fields. This is the preferred method for database-first matching.
+ *
+ * Fee Model:
+ * - Maker fee: 0.5% - paid by order placed first (provides liquidity)
+ * - Taker fee: 1.5% - paid by order that matched (removes liquidity)
+ * - Fees enforced on-chain via covenant fee output
  */
 export async function executeDistributionFromDb(
   marketId: string,
   match: DbMintingMatch,
-): Promise<{ yesTxid: string; noTxid: string; yesRecipient: string; noRecipient: string }> {
+): Promise<DistributionResult> {
   console.log(`[Distribution] Executing cross-book distribution for market ${marketId} (DB-based)`);
   console.log(`[Distribution]   Match amount: ${match.matchAmount} tokens`);
   console.log(`[Distribution]   YES order: ${match.yesOrder.id} (filled: ${match.yesOrder.filled_amount}/${match.yesOrder.amount})`);
   console.log(`[Distribution]   NO order:  ${match.noOrder.id} (filled: ${match.noOrder.filled_amount}/${match.noOrder.amount})`);
   console.log(`[Distribution]   YES buyer: ${match.yesOrder.maker}`);
   console.log(`[Distribution]   NO buyer: ${match.noOrder.maker}`);
+
+  // Calculate fees based on maker/taker status
+  const yesFee = match.yesMakerOrTaker === 'maker'
+    ? calculateMakerFee(match.yesMusdAmount)
+    : calculateTakerFee(match.yesMusdAmount);
+  const noFee = match.noMakerOrTaker === 'maker'
+    ? calculateMakerFee(match.noMusdAmount)
+    : calculateTakerFee(match.noMusdAmount);
+  const totalFees = yesFee + noFee;
+
+  console.log(`[Distribution]   YES MUSD: ${match.yesMusdAmount} (${match.yesMakerOrTaker} fee: ${yesFee})`);
+  console.log(`[Distribution]   NO MUSD:  ${match.noMusdAmount} (${match.noMakerOrTaker} fee: ${noFee})`);
+  console.log(`[Distribution]   Total fees: ${totalFees} raw MUSD`);
 
   // Fetch market to get token categories as fallback for old orders
   const market = await getMarket(marketId);
@@ -144,7 +203,7 @@ export async function executeDistributionFromDb(
     console.log(`[Distribution]   NO covenant: ${noCovenant.lockTxid}:${noCovenant.lockVout}`);
   }
 
-  // Call coordinator's distribute endpoint
+  // Call coordinator's distribute endpoint with full amounts (no fee deduction)
   const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/distribute`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -170,14 +229,15 @@ export async function executeDistributionFromDb(
   console.log(`[Distribution] Distributed ${match.matchAmount} token pairs`);
   console.log(`[Distribution]   YES TX: ${result.yesTxid}`);
   console.log(`[Distribution]   NO TX: ${result.noTxid}`);
-  if (result.musdCollected) {
-    console.log(`[Distribution]   MUSD collected: ${result.musdCollected}`);
-  }
+  console.log(`[Distribution]   MUSD collected: ${Number(match.yesMusdAmount + match.noMusdAmount) / 1_000_000}`);
 
   return {
     yesTxid: result.yesTxid,
     noTxid: result.noTxid,
     yesRecipient: match.yesOrder.maker,
     noRecipient: match.noOrder.maker,
+    yesFee,
+    noFee,
+    totalFees,
   };
 }

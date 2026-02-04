@@ -1,29 +1,38 @@
 pragma cashscript ^0.12.0;
 
 /**
- * SellOrder Covenant - Trustless Limit Sell Order (MUSD Version)
- * 
+ * SellOrder Covenant - Trustless Limit Sell Order (MUSD Version) with Trading Fees
+ *
  * Locks outcome tokens in a covenant that can be:
  * 1. Filled by anyone providing MUSD stablecoin
  * 2. Cancelled by the maker to reclaim tokens
- * 
+ *
  * This enables trustless order books where sell orders are backed
  * by actual locked tokens, not just signatures.
- * 
+ *
+ * Fee Model:
+ *   - Maker fee: 0.5% (50 bps) - deducted from MUSD maker (seller) receives
+ *   - Taker fee: 1.5% (150 bps) - taker (buyer) must provide extra MUSD
+ *   - Fees are sent to the global fee wallet as an additional output
+ *
  * Parameters:
  *   - makerPkh: Hash of maker's public key (for cancel authorization)
  *   - tokenCategory: Outcome token category being sold (YES or NO token)
  *   - pricePerShare: Price per share in PRICE_SCALE (100,000,000 = $1.00)
  *   - makerMusdPkh: Where to send MUSD when filled
  *   - musdCategory: MUSD stablecoin token category
+ *   - coordinatorPkh: Coordinator's pubkey hash (for coordinatorCancel)
+ *   - feeRecipientPkh: Where to send trading fees (global fee wallet)
+ *   - makerFeeBps: Maker fee in basis points (50 = 0.5%)
+ *   - takerFeeBps: Taker fee in basis points (150 = 1.5%)
  *
  * MUSD calculation: (fillAmount * pricePerShare) / 10,000,000
- * This preserves full precision for decimal prices like $0.55
+ * Fee calculation: (musdAmount * feeBps) / 10,000
  *
- * Tokens locked = total amount being sold (set at creation time)
- * 
- * Note: BCH is still required for dust outputs (~800 sats per token output)
- * 
+ * Maker (seller) receives: tradeValue - makerFee
+ * Taker (buyer) must provide: tradeValue + takerFee
+ * Fee output: makerFee + takerFee
+ *
  * Partial fills are supported - covenant recreates with remaining tokens.
  */
 contract SellOrder(
@@ -32,27 +41,34 @@ contract SellOrder(
     int pricePerShare,       // Price per share in PRICE_SCALE (100M = $1.00)
     bytes20 makerMusdPkh,    // Maker's MUSD address (p2pkh hash)
     bytes32 musdCategory,    // MUSD stablecoin token category
-    bytes20 coordinatorPkh   // Coordinator's pubkey hash (for coordinatorCancel)
+    bytes20 coordinatorPkh,  // Coordinator's pubkey hash (for coordinatorCancel)
+    bytes20 feeRecipientPkh, // Fee wallet pubkey hash (for trading fees)
+    int makerFeeBps,         // Maker fee in basis points (50 = 0.5%)
+    int takerFeeBps          // Taker fee in basis points (150 = 1.5%)
 ) {
     /**
      * Fill the sell order by providing MUSD
-     * 
+     *
      * Anyone can call this to buy outcome tokens from the order maker.
-     * The filler provides MUSD, receives outcome tokens.
-     * 
+     * The filler (taker/buyer) provides MUSD plus taker fee, receives tokens.
+     * The maker (seller) receives MUSD minus maker fee.
+     * Combined fees go to the fee recipient.
+     *
      * Input 0: This covenant (outcome tokens locked)
-     * Input 1: Filler's MUSD tokens
+     * Input 1: Filler's MUSD tokens (must include taker fee)
      * Input 2+: BCH for fees/dust (optional)
-     * 
+     *
      * For full fill:
-     *   Output 0: MUSD to maker (seller)
-     *   Output 1: Outcome tokens to filler (buyer)
-     * 
+     *   Output 0: MUSD to maker (tradeValue - makerFee)
+     *   Output 1: Outcome tokens to filler
+     *   Output 2: MUSD fees to fee wallet (makerFee + takerFee)
+     *
      * For partial fill:
      *   Output 0: Covenant continues with remaining tokens
-     *   Output 1: MUSD to maker
+     *   Output 1: MUSD to maker (tradeValue - makerFee)
      *   Output 2: Outcome tokens to filler
-     * 
+     *   Output 3: MUSD fees to fee wallet (makerFee + takerFee)
+     *
      * @param fillAmount - Amount of outcome tokens to buy
      */
     function fill(int fillAmount) {
@@ -62,12 +78,20 @@ contract SellOrder(
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
 
-        // Calculate MUSD amount for this fill
-        // Formula: (fillAmount * pricePerShare) / 10,000,000
-        // Where: fillAmount is in raw tokens, pricePerShare is in PRICE_SCALE
-        // Divisor = (TOKEN_SCALE * PRICE_SCALE) / MUSD_SCALE = 10,000,000
-        int musdAmount = (fillAmount * pricePerShare) / 10000000;
-        
+        // Calculate MUSD amount for this fill (trade value)
+        int tradeMusd = (fillAmount * pricePerShare) / 10000000;
+
+        // Calculate fees for this fill
+        int makerFeeForFill = (tradeMusd * makerFeeBps) / 10000;
+        int takerFeeForFill = (tradeMusd * takerFeeBps) / 10000;
+        int totalFeesForFill = makerFeeForFill + takerFeeForFill;
+
+        // Maker (seller) receives trade value minus maker fee
+        int makerReceives = tradeMusd - makerFeeForFill;
+
+        // Taker (buyer) must provide trade value plus taker fee
+        int takerMustProvide = tradeMusd + takerFeeForFill;
+
         // Verify covenant has the outcome tokens
         require(
             tx.inputs[0].tokenCategory == tokenCategory,
@@ -75,28 +99,30 @@ contract SellOrder(
         );
         int covenantTokens = tx.inputs[0].tokenAmount;
         require(covenantTokens >= fillAmount, "Insufficient tokens in order");
-        
-        // Input 1 must provide sufficient MUSD
+
+        // Input 1 must provide sufficient MUSD (trade value + taker fee)
         require(
             tx.inputs[1].tokenCategory == musdCategory,
             "Filler must provide MUSD"
         );
         require(
-            tx.inputs[1].tokenAmount >= musdAmount,
+            tx.inputs[1].tokenAmount >= takerMustProvide,
             "Insufficient MUSD provided"
         );
-        
+
         // Calculate remaining tokens after fill
         int remainingTokens = covenantTokens - fillAmount;
-        
-        // Build maker's P2PKH locking bytecode for MUSD payment
+
+        // Build locking bytecodes
         bytes25 makerMusdLockingBytecode = 0x76a914 + makerMusdPkh + 0x88ac;
-        
+        bytes25 feeLockingBytecode = 0x76a914 + feeRecipientPkh + 0x88ac;
+
         // Minimum dust for token outputs
         int minDust = 800;
-        
+
         if (remainingTokens > 0) {
             // PARTIAL FILL: Covenant continues with remaining tokens
+
             // Output 0: Covenant continues with remaining tokens
             require(
                 tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode,
@@ -114,8 +140,8 @@ contract SellOrder(
                 tx.outputs[0].value >= minDust,
                 "Covenant dust required"
             );
-            
-            // Output 1: MUSD to maker (seller)
+
+            // Output 1: MUSD to maker (trade value minus maker fee)
             require(
                 tx.outputs[1].lockingBytecode == makerMusdLockingBytecode,
                 "MUSD to maker"
@@ -125,14 +151,14 @@ contract SellOrder(
                 "Maker MUSD category"
             );
             require(
-                tx.outputs[1].tokenAmount >= musdAmount,
-                "MUSD amount incorrect"
+                tx.outputs[1].tokenAmount >= makerReceives,
+                "MUSD to maker incorrect"
             );
             require(
                 tx.outputs[1].value >= minDust,
                 "Maker dust required"
             );
-            
+
             // Output 2: Outcome tokens to filler (buyer)
             require(
                 tx.outputs[2].lockingBytecode == tx.inputs[1].lockingBytecode,
@@ -150,11 +176,30 @@ contract SellOrder(
                 tx.outputs[2].value >= minDust,
                 "Filler dust required"
             );
-            
+
+            // Output 3: Fees to fee wallet (maker + taker fees)
+            require(
+                tx.outputs[3].lockingBytecode == feeLockingBytecode,
+                "Fees to fee wallet"
+            );
+            require(
+                tx.outputs[3].tokenCategory == musdCategory,
+                "Fee MUSD category"
+            );
+            require(
+                tx.outputs[3].tokenAmount >= totalFeesForFill,
+                "Fee amount incorrect"
+            );
+            require(
+                tx.outputs[3].value >= minDust,
+                "Fee dust required"
+            );
+
             console.log(fillAmount);
         } else {
             // FULL FILL: Covenant consumed entirely
-            // Output 0: MUSD to maker (seller)
+
+            // Output 0: MUSD to maker (trade value minus maker fee)
             require(
                 tx.outputs[0].lockingBytecode == makerMusdLockingBytecode,
                 "MUSD to maker"
@@ -164,14 +209,14 @@ contract SellOrder(
                 "Maker MUSD category"
             );
             require(
-                tx.outputs[0].tokenAmount >= musdAmount,
-                "MUSD amount incorrect"
+                tx.outputs[0].tokenAmount >= makerReceives,
+                "MUSD to maker incorrect"
             );
             require(
                 tx.outputs[0].value >= minDust,
                 "Maker dust required"
             );
-            
+
             // Output 1: Outcome tokens to filler (buyer)
             require(
                 tx.outputs[1].lockingBytecode == tx.inputs[1].lockingBytecode,
@@ -189,26 +234,45 @@ contract SellOrder(
                 tx.outputs[1].value >= minDust,
                 "Filler dust required"
             );
-            
+
+            // Output 2: Fees to fee wallet (maker + taker fees)
+            require(
+                tx.outputs[2].lockingBytecode == feeLockingBytecode,
+                "Fees to fee wallet"
+            );
+            require(
+                tx.outputs[2].tokenCategory == musdCategory,
+                "Fee MUSD category"
+            );
+            require(
+                tx.outputs[2].tokenAmount >= totalFeesForFill,
+                "Fee amount incorrect"
+            );
+            require(
+                tx.outputs[2].value >= minDust,
+                "Fee dust required"
+            );
+
             console.log(fillAmount);
         }
     }
-    
+
     /**
      * Atomic fill for covenant-to-covenant swaps
-     * 
+     *
      * Used when matching SellOrder (input 0) with BuyOrder (input 1) directly.
      * Unlike regular fill(), the buyer address is passed as parameter since
      * input 1 is a covenant, not a P2PKH wallet.
-     * 
+     *
      * Input 0: This SellOrder covenant (outcome tokens locked)
      * Input 1: BuyOrder covenant (MUSD locked)
-     * 
-     * Output 0: MUSD to seller (this maker)
-     * Output 1: Outcome tokens to buyer (BuyOrder's maker)
-     * 
+     *
+     * Output 0: MUSD to seller (tradeValue - makerFee)
+     * Output 1: Outcome tokens to buyer
+     * Output 2: MUSD fees to fee wallet (makerFee + takerFee)
+     *
      * Only supports full fills - partial atomic swaps not implemented.
-     * 
+     *
      * @param fillAmount - Amount of tokens to swap (must equal covenant balance)
      * @param buyerLockingBytecode - P2PKH locking bytecode of buyer (25 bytes)
      */
@@ -219,36 +283,47 @@ contract SellOrder(
         // Validate fill amount
         require(fillAmount > 0, "Fill must be positive");
 
-        // Calculate MUSD amount for this fill (same formula as fill())
-        int musdAmount = (fillAmount * pricePerShare) / 10000000;
-        
+        // Calculate MUSD amount for this fill
+        int tradeMusd = (fillAmount * pricePerShare) / 10000000;
+
+        // Calculate fees
+        int makerFeeForFill = (tradeMusd * makerFeeBps) / 10000;
+        int takerFeeForFill = (tradeMusd * takerFeeBps) / 10000;
+        int totalFeesForFill = makerFeeForFill + takerFeeForFill;
+
+        // Maker (seller) receives trade value minus maker fee
+        int makerReceives = tradeMusd - makerFeeForFill;
+
         // Verify covenant has the outcome tokens
         require(
             tx.inputs[0].tokenCategory == tokenCategory,
             "Covenant token mismatch"
         );
         int covenantTokens = tx.inputs[0].tokenAmount;
-        
+
         // Atomic swaps only support full fills
         require(covenantTokens == fillAmount, "Atomic swap requires full fill");
-        
+
         // Input 1 (BuyOrder covenant) must provide sufficient MUSD
+        // BuyOrder provides trade value + taker fee (from buyer's perspective)
+        int requiredMusd = tradeMusd + takerFeeForFill;
         require(
             tx.inputs[1].tokenCategory == musdCategory,
             "BuyOrder must hold MUSD"
         );
         require(
-            tx.inputs[1].tokenAmount >= musdAmount,
+            tx.inputs[1].tokenAmount >= requiredMusd,
             "Insufficient MUSD in BuyOrder"
         );
-        
-        // Build maker's P2PKH locking bytecode for MUSD payment
+
+        // Build locking bytecodes
         bytes25 makerMusdLockingBytecode = 0x76a914 + makerMusdPkh + 0x88ac;
-        
+        bytes25 feeLockingBytecode = 0x76a914 + feeRecipientPkh + 0x88ac;
+
         // Minimum dust for token outputs
         int minDust = 800;
-        
-        // Output 0: MUSD to seller (this maker)
+
+        // Output 0: MUSD to seller (trade value minus maker fee)
         require(
             tx.outputs[0].lockingBytecode == makerMusdLockingBytecode,
             "MUSD to seller"
@@ -258,14 +333,14 @@ contract SellOrder(
             "Seller MUSD category"
         );
         require(
-            tx.outputs[0].tokenAmount >= musdAmount,
-            "MUSD amount incorrect"
+            tx.outputs[0].tokenAmount >= makerReceives,
+            "MUSD to seller incorrect"
         );
         require(
             tx.outputs[0].value >= minDust,
             "Seller dust required"
         );
-        
+
         // Output 1: Outcome tokens to buyer (passed as parameter)
         require(
             tx.outputs[1].lockingBytecode == buyerLockingBytecode,
@@ -283,31 +358,49 @@ contract SellOrder(
             tx.outputs[1].value >= minDust,
             "Buyer dust required"
         );
-        
+
+        // Output 2: Fees to fee wallet (maker + taker fees)
+        require(
+            tx.outputs[2].lockingBytecode == feeLockingBytecode,
+            "Fees to fee wallet"
+        );
+        require(
+            tx.outputs[2].tokenCategory == musdCategory,
+            "Fee MUSD category"
+        );
+        require(
+            tx.outputs[2].tokenAmount >= totalFeesForFill,
+            "Fee amount incorrect"
+        );
+        require(
+            tx.outputs[2].value >= minDust,
+            "Fee dust required"
+        );
+
         console.log(fillAmount);
     }
-    
+
     /**
      * Cancel the order and reclaim tokens
-     * 
+     *
      * Only the maker can cancel. Requires signature proof.
-     * 
+     *
      * Input 0: This covenant (with outcome tokens)
      * Output 0: Outcome tokens returned to maker
-     * 
+     *
      * @param makerPk - Maker's public key (must hash to makerPkh)
      * @param makerSig - Signature over the transaction
      */
     function cancel(pubkey makerPk, sig makerSig) {
         // Verify maker identity
         require(hash160(makerPk) == makerPkh, "Not maker");
-        
+
         // Verify signature
         require(checkSig(makerSig, makerPk), "Invalid signature");
-        
+
         // Build maker's P2PKH locking bytecode for token return
         bytes25 makerTokenLockingBytecode = 0x76a914 + makerPkh + 0x88ac;
-        
+
         // Output 0: Outcome tokens returned to maker
         require(
             tx.outputs[0].lockingBytecode == makerTokenLockingBytecode,
@@ -325,7 +418,7 @@ contract SellOrder(
             tx.outputs[0].value >= 800,
             "Dust required"
         );
-        
+
         // Only one output allowed
         require(tx.outputs.length == 1, "Single output only");
     }
