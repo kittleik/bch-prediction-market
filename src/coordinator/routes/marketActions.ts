@@ -2458,17 +2458,32 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     // Get the market-specific wallet (or fallback to global coordinator)
     const wallet = getMarketWallet(id);
 
-    // Get wallet's MUSD for payout
+    // Get wallet's MUSD for payout (may need multiple UTXOs if fragmented from fills)
     const walletTokenUtxos = await provider.getUtxos(wallet.tokenAddress);
-    const musdUtxo = walletTokenUtxos.find(u =>
+    const allMusdUtxos = walletTokenUtxos.filter(u =>
       u.token?.category === MUSD_CATEGORY_TXID &&
-      BigInt(u.token?.amount || 0) >= musdPayoutAmount
+      BigInt(u.token?.amount || 0) > 0n
     );
 
-    if (!musdUtxo) {
+    // Collect enough MUSD UTXOs to cover the payout (largest first for efficiency)
+    const sortedMusdUtxos = allMusdUtxos.sort((a, b) => {
+      const aAmt = BigInt(a.token?.amount || 0);
+      const bAmt = BigInt(b.token?.amount || 0);
+      return bAmt > aAmt ? 1 : bAmt < aAmt ? -1 : 0;
+    });
+
+    const selectedMusdUtxos: typeof sortedMusdUtxos = [];
+    let totalMusdAvailable = 0n;
+    for (const utxo of sortedMusdUtxos) {
+      selectedMusdUtxos.push(utxo);
+      totalMusdAvailable += BigInt(utxo.token?.amount || 0);
+      if (totalMusdAvailable >= musdPayoutAmount) break;
+    }
+
+    if (totalMusdAvailable < musdPayoutAmount) {
       return c.json({
         error: 'Insufficient MUSD',
-        message: `Market wallet needs at least ${formatMusd(musdPayoutAmount)} MUSD for payout`,
+        message: `Market wallet has ${formatMusd(totalMusdAvailable)} MUSD across ${allMusdUtxos.length} UTXOs, needs ${formatMusd(musdPayoutAmount)} for payout`,
       }, 500);
     }
 
@@ -2482,7 +2497,10 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     console.log(`[Coordinator] Building transaction...`);
     console.log(`  Contract UTXO: ${contractUtxo.txid}:${contractUtxo.vout}`);
     console.log(`  Token UTXO: ${tokenUtxo.txid}:${tokenUtxo.vout}`);
-    console.log(`  MUSD UTXO: ${musdUtxo.txid}:${musdUtxo.vout}`);
+    console.log(`  MUSD UTXOs: ${selectedMusdUtxos.length} (total: ${formatMusd(totalMusdAvailable)})`);
+    for (const mu of selectedMusdUtxos) {
+      console.log(`    ${mu.txid}:${mu.vout} = ${formatMusd(BigInt(mu.token?.amount || 0))}`);
+    }
     console.log(`  Fee UTXO: ${feeUtxo.txid}:${feeUtxo.vout}`);
 
     // Build transaction with placeholder for user's signature
@@ -2490,9 +2508,9 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     const userPlaceholder = placeholderP2PKHUnlocker(userTokenAddr);
 
     const tokenAmount = BigInt(tokenUtxo.token?.amount || 0);
-    const musdUtxoAmount = BigInt(musdUtxo.token?.amount || 0);
     const hasTokenChange = tokenAmount > redeemAmount;
-    const hasMusdChange = musdUtxoAmount > musdPayoutAmount;
+    const musdChange = totalMusdAvailable - musdPayoutAmount;
+    const hasMusdChange = musdChange > 0n;
 
     const tx = new TransactionBuilder({
       provider,
@@ -2501,34 +2519,38 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
       // Input 0: Contract UTXO (state NFT) - covenant unlock
       .addInput(contractUtxo, contract.unlock.redeem(redeemAmount))
       // Input 1: User's tokens - PLACEHOLDER (user signs this in wallet)
-      .addInput(tokenUtxo, userPlaceholder)
-      // Input 2: Market wallet's MUSD (escrow) - wallet signs
-      .addInput(musdUtxo, walletSig.unlockP2PKH())
-      // Input 3: Market wallet BCH for fees - wallet signs
-      .addInput(feeUtxo, walletSig.unlockP2PKH())
+      .addInput(tokenUtxo, userPlaceholder);
 
-      // Output 0: Contract continues (state NFT)
-      .addOutput({
-        to: contract.tokenAddress,
-        amount: 1000n,
-        token: {
-          category: contractUtxo.token!.category,
-          amount: 0n,
-          nft: {
-            capability: 'mutable',
-            commitment: contractUtxo.token!.nft!.commitment || '',
-          },
+    // Inputs 2..N: Market wallet's MUSD (escrow) - may be multiple UTXOs
+    for (const musdUtxo of selectedMusdUtxos) {
+      tx.addInput(musdUtxo, walletSig.unlockP2PKH());
+    }
+
+    // Input N+1: Market wallet BCH for fees - wallet signs
+    tx.addInput(feeUtxo, walletSig.unlockP2PKH());
+
+    // Output 0: Contract continues (state NFT)
+    tx.addOutput({
+      to: contract.tokenAddress,
+      amount: 1000n,
+      token: {
+        category: contractUtxo.token!.category,
+        amount: 0n,
+        nft: {
+          capability: 'mutable',
+          commitment: contractUtxo.token!.nft!.commitment || '',
         },
-      })
-      // Output 1: MUSD to user (must match input 1's lockingBytecode per contract)
-      .addOutput({
-        to: userTokenAddr,
-        amount: 800n,
-        token: {
-          category: MUSD_CATEGORY_TXID,
-          amount: musdPayoutAmount,
-        },
-      });
+      },
+    });
+    // Output 1: MUSD to user (must match input 1's lockingBytecode per contract)
+    tx.addOutput({
+      to: userTokenAddr,
+      amount: 800n,
+      token: {
+        category: MUSD_CATEGORY_TXID,
+        amount: musdPayoutAmount,
+      },
+    });
 
     // Handle token change (if partial redemption)
     if (hasTokenChange) {
@@ -2549,13 +2571,16 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
         amount: 1000n,
         token: {
           category: MUSD_CATEGORY_TXID,
-          amount: musdUtxoAmount - musdPayoutAmount,
+          amount: musdChange,
         },
       });
     }
 
     // Calculate BCH change
-    const totalInputBch = feeUtxo.satoshis + contractUtxo.satoshis + tokenUtxo.satoshis + musdUtxo.satoshis;
+    let totalInputBch = feeUtxo.satoshis + contractUtxo.satoshis + tokenUtxo.satoshis;
+    for (const musdUtxo of selectedMusdUtxos) {
+      totalInputBch += musdUtxo.satoshis;
+    }
     let totalOutputBch = 1000n + 800n;
     if (hasTokenChange) totalOutputBch += 1000n;
     if (hasMusdChange) totalOutputBch += 1000n;
@@ -2599,6 +2624,153 @@ marketActionRoutes.post('/:id/prepare-redemption', async (c) => {
     console.error('[Coordinator] Prepare redemption failed:', error);
     return c.json({
       error: 'Failed to prepare redemption transaction',
+      message: error.message,
+    }, 500);
+  }
+});
+
+// =============================================================================
+// TOKEN CONSOLIDATION (for batch redemption)
+// =============================================================================
+
+/**
+ * Prepare a token consolidation transaction for user signing via WalletConnect
+ *
+ * When a user holds winning tokens across multiple UTXOs, they must consolidate
+ * into a single UTXO before redemption (the contract only checks tx.inputs[1]).
+ * The coordinator provides BCH for miner fees. User signs all token inputs.
+ *
+ * Body: {
+ *   userAddress: string,                               // User's token address
+ *   tokenUtxos: Array<{txid: string, vout: number, amount: string}>  // All winning token UTXOs
+ * }
+ *
+ * Returns: WcTransactionObject for signTransaction via WalletConnect
+ */
+marketActionRoutes.post('/:id/prepare-consolidation', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const { userAddress, tokenUtxos } = body;
+
+    // Validate inputs
+    if (!userAddress || !tokenUtxos || !Array.isArray(tokenUtxos) || tokenUtxos.length < 2) {
+      return c.json({
+        error: 'Missing required fields',
+        required: ['userAddress', 'tokenUtxos (array with at least 2 UTXOs)'],
+      }, 400);
+    }
+
+    const storedMarket = marketRegistry.get(id);
+    if (!storedMarket) {
+      return c.json({ error: 'Market not found' }, 404);
+    }
+
+    if (storedMarket.outcome === undefined) {
+      return c.json({
+        error: 'Market not resolved',
+        message: 'Market must be resolved before redemption',
+      }, 400);
+    }
+
+    console.log(`\n[Coordinator] Preparing token consolidation for market ${id}...`);
+    console.log(`  User: ${userAddress}`);
+    console.log(`  Token UTXOs: ${tokenUtxos.length}`);
+
+    // Determine winning token category
+    const winningOutcome = storedMarket.outcome;
+    const winningCategory = winningOutcome === 'yes'
+      ? storedMarket.yesCategoryTxid
+      : storedMarket.noCategoryTxid;
+
+    if (!winningCategory) {
+      return c.json({ error: 'Winning token category not found' }, 500);
+    }
+
+    // Verify all UTXOs exist and belong to the user
+    const userTokenAddr = toTokenAddress(userAddress);
+    const allUserUtxos = await provider.getUtxos(userTokenAddr);
+
+    const verifiedUtxos = [];
+    let totalTokenAmount = 0n;
+
+    for (const claimed of tokenUtxos) {
+      const found = allUserUtxos.find(u =>
+        u.txid === claimed.txid &&
+        u.vout === claimed.vout &&
+        u.token?.category === winningCategory
+      );
+      if (!found) {
+        return c.json({
+          error: `Token UTXO not found: ${claimed.txid}:${claimed.vout}`,
+          message: 'Could not verify token UTXO in user wallet',
+        }, 400);
+      }
+      verifiedUtxos.push(found);
+      totalTokenAmount += BigInt(found.token!.amount);
+    }
+
+    console.log(`  Total tokens: ${totalTokenAmount}`);
+    console.log(`  Winning category: ${winningCategory}`);
+
+    // Get market wallet for BCH fee
+    const wallet = getMarketWallet(id);
+    const walletSig = new SignatureTemplate(wallet.privateKey);
+    const walletBchUtxos = await provider.getUtxos(wallet.address);
+    const feeUtxo = walletBchUtxos.find(u => u.satoshis >= 3000n && !u.token);
+
+    if (!feeUtxo) {
+      return c.json({ error: 'Market wallet needs BCH for consolidation fee' }, 500);
+    }
+
+    // Build consolidation TX
+    const userPlaceholder = placeholderP2PKHUnlocker(userTokenAddr);
+    const tx = new TransactionBuilder({ provider });
+
+    // Add all user token UTXOs as inputs (user signs via WalletConnect)
+    for (const utxo of verifiedUtxos) {
+      tx.addInput(utxo, userPlaceholder);
+    }
+
+    // Add market wallet BCH for miner fee (coordinator signs)
+    tx.addInput(feeUtxo, walletSig.unlockP2PKH());
+
+    // Output 0: Consolidated tokens to user
+    tx.addOutput({
+      to: userTokenAddr,
+      amount: 1000n,
+      token: { category: winningCategory, amount: totalTokenAmount },
+    });
+
+    // BCH change back to market wallet
+    // Total input BCH: sum of token UTXO dust + feeUtxo
+    const tokenInputBch = verifiedUtxos.reduce((sum, u) => sum + u.satoshis, 0n);
+    const totalInputBch = tokenInputBch + feeUtxo.satoshis;
+    const minerFee = 500n + BigInt(verifiedUtxos.length) * 200n; // scale fee with input count
+    const bchChange = totalInputBch - 1000n - minerFee;
+
+    if (bchChange > 546n) {
+      tx.addOutput({ to: wallet.address, amount: bchChange });
+    }
+
+    const wcTransactionObj = tx.generateWcTransactionObject({
+      broadcast: true,
+      userPrompt: `Consolidate ${tokenUtxos.length} token UTXOs for redemption`,
+    });
+
+    console.log(`[Coordinator] Consolidation TX prepared for user signing`);
+
+    return c.json({
+      success: true,
+      wcTransactionObject: JSON.parse(stringify(wcTransactionObj)),
+      consolidatedAmount: totalTokenAmount.toString(),
+      utxoCount: tokenUtxos.length,
+    });
+
+  } catch (error: any) {
+    console.error('[Coordinator] Prepare consolidation failed:', error);
+    return c.json({
+      error: 'Failed to prepare consolidation transaction',
       message: error.message,
     }, 500);
   }

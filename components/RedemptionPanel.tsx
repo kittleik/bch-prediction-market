@@ -255,7 +255,10 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
   const MUSD_SCALE = 1_000_000n;
   const musdToReceive = (winningAmount * MUSD_SCALE) / TOKEN_SCALE;
 
-  // Handle redemption - user signs via WalletConnect
+  // Redemption step tracking for UI
+  const [redeemStep, setRedeemStep] = useState<string>('');
+
+  // Handle redemption - consolidate if needed, then redeem via WalletConnect
   const handleRedeem = async () => {
     if (!winningUtxos.length || !tokenAddress) return;
 
@@ -263,66 +266,114 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
     setRedeemError(null);
     setRedeemSuccess(null);
     setFeeInfo(null);
+    setRedeemStep('');
 
     try {
-      const txids: string[] = [];
-      let totalMusdReceived = 0n;
+      let redeemTxid: string;
+      let redeemVout = 0;
+      let redeemAmount = winningAmount;
+      const needsConsolidation = winningUtxos.length > 1;
 
-      // Redeem each UTXO sequentially (user signs each in wallet)
-      for (let i = 0; i < winningUtxos.length; i++) {
-        const utxo = winningUtxos[i];
-        console.log(`[RedemptionPanel] Preparing UTXO ${i + 1}/${winningUtxos.length}: ${utxo.txid}:${utxo.vout}`);
+      // Step 1: Consolidate multiple UTXOs into one (if needed)
+      if (needsConsolidation) {
+        console.log(`[RedemptionPanel] Consolidating ${winningUtxos.length} UTXOs...`);
+        setRedeemStep(`Consolidating ${winningUtxos.length} token UTXOs (1/2)...`);
 
-        // Step 1: Get the prepared transaction from coordinator
-        const prepareResponse = await fetch(`${COORDINATOR_URL}/markets/${selectedMarket.id}/prepare-redemption`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            userAddress: tokenAddress,
-            tokenUtxoTxid: utxo.txid,
-            tokenUtxoVout: utxo.vout,
-            amount: utxo.amount.toString(),
-          }),
-        });
+        const consolidateRes = await fetch(
+          `${COORDINATOR_URL}/markets/${selectedMarket.id}/prepare-consolidation`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userAddress: tokenAddress,
+              tokenUtxos: winningUtxos.map(u => ({
+                txid: u.txid, vout: u.vout, amount: u.amount.toString(),
+              })),
+            }),
+          }
+        );
+        const consolidateData = await consolidateRes.json();
 
-        const prepareData = await prepareResponse.json();
-
-        if (!prepareResponse.ok) {
-          throw new Error(prepareData.error || prepareData.message || `Failed to prepare redemption for UTXO ${i + 1}`);
+        if (!consolidateRes.ok) {
+          throw new Error(consolidateData.error || consolidateData.message || 'Failed to prepare consolidation');
         }
 
-        console.log(`[RedemptionPanel] Got WcTransactionObject, requesting wallet signature...`);
+        setRedeemStep('Sign consolidation in wallet (1/2)...');
+        const consolidateResult = await signTransaction(
+          consolidateData.wcTransactionObject as WcTransactionObject
+        );
 
-        // Capture fee info if available (Kalshi model)
-        if (prepareData.feeInfo) {
-          setFeeInfo(prepareData.feeInfo);
-          console.log(`[RedemptionPanel] Fee info:`, prepareData.feeInfo);
+        if (!consolidateResult) {
+          throw new Error('Consolidation transaction was rejected');
         }
 
-        // Step 2: Send to wallet for user signature via WalletConnect
-        const wcTxObj = prepareData.wcTransactionObject as WcTransactionObject;
-        const signResult = await signTransaction(wcTxObj);
+        console.log(`[RedemptionPanel] Consolidated: ${consolidateResult.signedTransactionHash}`);
+        redeemTxid = consolidateResult.signedTransactionHash;
+        redeemAmount = BigInt(consolidateData.consolidatedAmount);
 
-        if (!signResult) {
-          throw new Error('Transaction was rejected or signing failed');
-        }
+        // Wait for mempool propagation
+        setRedeemStep('Waiting for network confirmation...');
+        await new Promise(r => setTimeout(r, 3000));
+      } else {
+        redeemTxid = winningUtxos[0].txid;
+        redeemVout = winningUtxos[0].vout;
+        redeemAmount = winningUtxos[0].amount;
+      }
 
-        console.log(`[RedemptionPanel] Transaction signed and broadcast: ${signResult.signedTransactionHash}`);
+      // Step 2: Redeem consolidated UTXO (with retry for mempool propagation)
+      setRedeemStep(needsConsolidation ? 'Preparing redemption (2/2)...' : 'Preparing redemption...');
+      let redeemData: any;
 
-        txids.push(signResult.signedTransactionHash);
-        totalMusdReceived += BigInt(prepareData.musdAmount || '0');
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const redeemRes = await fetch(
+          `${COORDINATOR_URL}/markets/${selectedMarket.id}/prepare-redemption`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userAddress: tokenAddress,
+              tokenUtxoTxid: redeemTxid,
+              tokenUtxoVout: redeemVout,
+              amount: redeemAmount.toString(),
+            }),
+          }
+        );
+        redeemData = await redeemRes.json();
 
-        // Small delay between transactions to let network propagate
-        if (i < winningUtxos.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, 2000));
+        if (redeemRes.ok) break;
+
+        // Retry if UTXO not visible yet (mempool propagation delay)
+        if (attempt < 2 && redeemData.error?.includes('not found')) {
+          console.log(`[RedemptionPanel] Consolidated UTXO not visible yet, retrying in 3s... (attempt ${attempt + 1}/3)`);
+          setRedeemStep('Waiting for token UTXO to appear...');
+          await new Promise(r => setTimeout(r, 3000));
+        } else {
+          throw new Error(redeemData.error || redeemData.message || 'Failed to prepare redemption');
         }
       }
 
-      const successData = {
-        txid: txids[txids.length - 1],
+      // Capture fee info if available
+      if (redeemData.feeInfo) {
+        setFeeInfo(redeemData.feeInfo);
+        console.log(`[RedemptionPanel] Fee info:`, redeemData.feeInfo);
+      }
+
+      setRedeemStep(needsConsolidation ? 'Sign redemption in wallet (2/2)...' : 'Sign redemption in wallet...');
+      const redeemResult = await signTransaction(
+        redeemData.wcTransactionObject as WcTransactionObject
+      );
+
+      if (!redeemResult) {
+        throw new Error('Redemption transaction was rejected');
+      }
+
+      console.log(`[RedemptionPanel] Redeemed: ${redeemResult.signedTransactionHash}`);
+
+      const totalMusdReceived = redeemData.musdAmount || '0';
+      setRedeemSuccess({
+        txid: redeemResult.signedTransactionHash,
         musdReceived: totalMusdReceived.toString(),
-      };
-      setRedeemSuccess(successData);
+      });
 
       // Save to server (with localStorage backup)
       if (tokenAddress) {
@@ -332,9 +383,8 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
           isYesWinner ? 'yes' : 'no',
           winningAmount.toString(),
           totalMusdReceived.toString(),
-          txids[txids.length - 1],
+          redeemResult.signedTransactionHash,
         );
-        // Update local state with the new record
         setPastRedemption({
           id: '',
           market_id: selectedMarket.id,
@@ -342,7 +392,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
           token_type: isYesWinner ? 'yes' : 'no',
           amount: winningAmount.toString(),
           musd_received: totalMusdReceived.toString(),
-          txid: txids[txids.length - 1],
+          txid: redeemResult.signedTransactionHash,
           created_at: Date.now(),
         });
       }
@@ -356,6 +406,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
       setTimeout(fetchHoldings, 2000);
     } finally {
       setIsRedeeming(false);
+      setRedeemStep('');
     }
   };
 
@@ -644,7 +695,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                   {isRedeeming ? (
                     <>
                       <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      Awaiting wallet signature...
+                      {redeemStep || 'Awaiting wallet signature...'}
                     </>
                   ) : (
                     <>
@@ -664,7 +715,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
 
                 {winningUtxos.length > 1 && (
                   <p className="mt-2 text-xs text-slate-500 text-center">
-                    Will redeem all {winningUtxos.length} token UTXOs sequentially.
+                    {winningUtxos.length} token UTXOs will be consolidated first (2 signatures total).
                   </p>
                 )}
               </div>

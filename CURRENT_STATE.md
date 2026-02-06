@@ -305,6 +305,7 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 | POST | `/markets/:id/resolve` | Resolve market (oracle) |
 | POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD (coordinator-only) |
 | POST | `/markets/:id/prepare-redemption` | Prepare redemption TX for user signing via WalletConnect |
+| POST | `/markets/:id/prepare-consolidation` | Consolidate multiple token UTXOs into one (for batch redemption) |
 
 #### Linked Markets (Multi-Outcome)
 
@@ -584,6 +585,11 @@ npm run mint:tmusd
   - Detects when remaining MUSD is too small for even 1 more share + fee
   - Sweeps via `coordinatorCancel()` using unconfirmed TX chaining
   - Contract enforces funds go to buyer (coordinator can't redirect)
+- [x] **Batch Redemption** — Consolidate + redeem in 2 signatures regardless of UTXO count
+  - Token consolidation endpoint merges N winning token UTXOs into 1 (user signs once)
+  - Multi-MUSD-UTXO support: redemption TX gathers fragmented MUSD from market wallet
+  - Retry logic for mempool propagation between consolidation and redemption
+  - Single UTXO path unchanged (1 signature, no consolidation step)
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -722,44 +728,23 @@ Miner fee: 39,700 sats (everything else burned!)
 
 ### Multi-UTXO Redemption (One Signature Per UTXO)
 
-**Issue:** When a user redeems winning tokens after market resolution, they must sign a separate transaction for each token UTXO in their wallet. If a user made 4 separate purchases during trading, they have 4 UTXOs and must approve 4 WalletConnect transactions in their wallet (e.g., Cashonize).
+**Status: ✅ RESOLVED** (February 2026) — Implemented consolidate-then-redeem flow.
 
-**Example:**
-```
-User purchases during trading:
-  - Buy 10 YES @ $0.60 → UTXO #1 (10 shares)
-  - Buy 5 YES @ $0.55  → UTXO #2 (5 shares)
-  - Buy 20 YES @ $0.70 → UTXO #3 (20 shares)
-  - Buy 15 YES @ $0.65 → UTXO #4 (15 shares)
+**Previous Issue:** When a user held winning tokens across multiple UTXOs (e.g., 4 purchases = 4 UTXOs), sequential per-UTXO redemptions would fail because the market wallet's MUSD change from one redemption wasn't visible for the next.
 
-Market resolves: YES wins!
+**How It Was Fixed:**
+1. `POST /markets/:id/prepare-consolidation` — New endpoint merges N token UTXOs into 1 (user signs once)
+2. `POST /markets/:id/prepare-redemption` — Now gathers multiple MUSD UTXOs from market wallet (was single-UTXO lookup)
+3. Frontend detects multi-UTXO scenario and runs consolidation first, then redemption (2 signatures total)
+4. Retry logic handles mempool propagation delay between consolidation and redemption TXs
 
-Redemption: User must sign 4 separate transactions in wallet
-  - Sign #1: Redeem UTXO #1 → 10 MUSD
-  - Sign #2: Redeem UTXO #2 → 5 MUSD
-  - Sign #3: Redeem UTXO #3 → 20 MUSD
-  - Sign #4: Redeem UTXO #4 → 15 MUSD
-```
-
-**Why This Happens:**
-- Each token UTXO is a separate on-chain entity
-- The redemption transaction requires the user to sign their token input
-- CashScript/WalletConnect builds transactions per-input
-- Batching multiple user inputs into one transaction would require more complex coordination
-
-**UX Impact:**
-- Minor friction for casual users (1-3 purchases)
-- Significant friction for active traders (10+ purchases)
-- Each signature requires wallet interaction (tap/click in Cashonize)
-
-**Potential Future Optimizations:**
-1. **Consolidation before redemption** - Pre-combine token UTXOs into single UTXO (costs 1 tx fee)
-2. **Batch redemption transaction** - Build single tx with multiple user inputs (requires wallet support for multi-input signing)
-3. **Automatic UTXO consolidation** - Coordinator could offer a "consolidate tokens" feature
+**Two bugs were fixed:**
+- **Token fragmentation**: Contract's `redeem()` only checks `tx.inputs[1]`, so multiple token UTXOs can't be in one TX → solved by consolidating tokens first
+- **MUSD fragmentation**: Each fill creates a separate MUSD UTXO in market wallet; no single one large enough → solved by gathering multiple MUSD UTXOs as TX inputs
 
 **Files involved:**
-- `components/RedemptionPanel.tsx` - Sequential UTXO redemption loop (lines 120-161)
-- `src/coordinator/server.ts` - `POST /markets/:id/prepare-redemption` endpoint
+- `components/RedemptionPanel.tsx` — Consolidate-then-redeem flow with step-by-step UI
+- `src/coordinator/routes/marketActions.ts` — `prepare-consolidation` endpoint + multi-MUSD-UTXO redemption
 
 ### Single Coordinator Wallet Scalability (Future)
 
@@ -942,6 +927,51 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 6, 2026: Batch Redemption (Consolidate + Redeem)
+
+**Fix: Multi-UTXO Redemption Failure (Critical)**
+
+When a user held winning tokens across multiple UTXOs (e.g., 4 separate purchases), the per-UTXO sequential redemption failed on the second call because the Electrum provider hadn't indexed the MUSD change from the first redemption. Two separate issues were identified and fixed:
+
+**1. Token Consolidation** — New `POST /markets/:id/prepare-consolidation` endpoint
+- Merges N winning token UTXOs into 1 via a pure P2PKH transaction
+- User signs all token inputs via WalletConnect; coordinator provides BCH for miner fee
+- No covenant involvement — just a standard token merge
+- Output: single consolidated UTXO at user's token address
+
+**2. Multi-MUSD-UTXO Redemption** — Fixed `prepare-redemption` endpoint
+- Each cross-book minting fill creates a separate MUSD UTXO in the market wallet
+- Old code used `.find()` for a single UTXO large enough — failed when MUSD was fragmented
+- New code collects all MUSD UTXOs, sorts largest-first, accumulates until payout is covered
+- Adds multiple MUSD inputs to the redemption TX (contract allows unrestricted inputs beyond position 1)
+
+**Frontend Flow:**
+```
+User clicks "Redeem" with 4 winning token UTXOs:
+  │
+  ├─ Step 1: Consolidate (1 signature)
+  │   └─ 4 token UTXOs → 1 merged UTXO
+  │
+  ├─ Wait 3s for mempool propagation
+  │
+  └─ Step 2: Redeem (1 signature)
+      └─ Gathers 8 MUSD UTXOs from market wallet → pays out to user
+```
+- If only 1 UTXO: skips consolidation, direct redemption (1 signature)
+- Retry logic (3 attempts, 3s apart) for mempool propagation of consolidated UTXO
+
+**Chipnet Verification:**
+- Market with 25 shares across 4 fills (4 token UTXOs, 8 MUSD UTXOs after first partial redemption)
+- Consolidation TX merged 3 remaining token UTXOs into 1
+- Redemption TX gathered all 8 MUSD UTXOs (totaling 20 MUSD) for payout
+- 2 wallet signatures total, both broadcast successfully
+
+**Files Changed:**
+- `src/coordinator/routes/marketActions.ts` — New `prepare-consolidation` endpoint (~120 lines), multi-MUSD-UTXO gathering in `prepare-redemption`
+- `components/RedemptionPanel.tsx` — Consolidate-then-redeem flow with step-by-step UI progress
+
+---
 
 ### February 6, 2026: Multi-Fill Improvements (Price Priority, Auto-Refill, Dust Sweep)
 
