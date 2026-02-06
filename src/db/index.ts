@@ -1325,8 +1325,16 @@ export async function findCrossBookMatches(marketId: string): Promise<DbMintingM
     }
   }
 
-  // Sort by matchAmount descending (prioritize larger fills)
-  matches.sort((a, b) => Number(b.matchAmount - a.matchAmount));
+  // Price-time priority: best execution first (highest surplus = most price improvement for taker)
+  // Tiebreaker: earlier maker (resting order) gets matched first (FIFO)
+  matches.sort((a, b) => {
+    const surplusA = Number(a.yesPrice + a.noPrice - PRICE_SCALE);
+    const surplusB = Number(b.yesPrice + b.noPrice - PRICE_SCALE);
+    if (surplusA !== surplusB) return surplusB - surplusA;
+    const makerTimeA = Math.min(a.yesOrder.created_at, a.noOrder.created_at);
+    const makerTimeB = Math.min(b.yesOrder.created_at, b.noOrder.created_at);
+    return makerTimeA - makerTimeB;
+  });
 
   console.log(`[DB] findCrossBookMatches: found ${matches.length} potential match(es)`);
 

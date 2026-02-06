@@ -572,17 +572,27 @@ npm run mint:tmusd
   - Intent reserves orderbook slot before covenant lock
   - 5-minute TTL with automatic cleanup
   - Server-side MUSD calculation for guaranteed correctness
+- [x] **Price-Time Priority Matching** — Industry-standard cross-book matching order
+  - Best price for taker matched first (highest surplus = most price improvement)
+  - FIFO tiebreaker among equal surplus (rewards early liquidity provision)
+  - Replaced previous liquidity-priority (largest fill first) sort
+- [x] **BCH Auto-Refill for Market Wallets** — Prevents silent fill failures
+  - Auto-refill from global coordinator when market wallet BCH drops below 10,000 sats
+  - Pre-flight check uses market-specific wallet (not global coordinator)
+  - Sequential fill processing with BCH change reuse between fills
+- [x] **Dust MUSD Sweep** — Returns unfillable covenant dust to buyer
+  - Detects when remaining MUSD is too small for even 1 more share + fee
+  - Sweeps via `coordinatorCancel()` using unconfirmed TX chaining
+  - Contract enforces funds go to buyer (coordinator can't redirect)
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
 - [ ] Trade history UI
 - [ ] Production deployment
 - [ ] Progressive elimination for linked markets (see below)
-- [ ] Automatic UTXO management for coordinator
-  - Auto-split large UTXOs into fee-sized chunks (7000+ sats each)
+- [ ] Advanced UTXO management for coordinator
+  - Auto-split large UTXOs into fee-sized chunks for dust sweep efficiency
   - Auto-consolidate dust UTXOs during low activity
-  - Low-balance alerts when fee UTXOs run low
-  - Consistent error handling (YES/NO fills should fail the same way)
 
 ---
 
@@ -932,6 +942,57 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 6, 2026: Multi-Fill Improvements (Price Priority, Auto-Refill, Dust Sweep)
+
+**Improvement: Price-Time Priority Matching**
+
+Cross-book matching now uses industry-standard **price-time priority** instead of liquidity-priority (largest fill first). The taker sweeps from best available price to worst, maximizing price improvement on early fills.
+
+```
+Before: $0.60 → $0.55 → $0.65 (largest amount first)
+After:  $0.65 → $0.60 → $0.55 (best price first)
+```
+
+Sort changed from `matchAmount descending` to `price surplus descending + FIFO tiebreaker`. Higher surplus = maker posted a more aggressive price = taker gets better effective price. Among equal surplus, the earlier maker matches first (rewards early liquidity).
+
+**Fix: BCH Auto-Refill for Market Wallets (Critical)**
+
+Market wallets have limited BCH (~15,000 sats after market creation). Each fill TX consumes ~5,000-6,000 sats. After 6+ fills, wallets would silently fail. Now:
+- Auto-refill (50,000 sats) from global coordinator when BCH drops below 10,000 sats
+- Pre-flight check uses market-specific wallet (was checking global coordinator)
+- Pre-flight only requires 1 fee UTXO (fills are sequential with BCH change reuse)
+- Exported `fundMarketWallet()` for reuse across routes
+
+**Fix: Dust MUSD Sweep to Buyer (Moderate)**
+
+After price-improved fills, small MUSD "dust" remains in covenants (too little for even 1 more share). The `sweepDustCovenant()` helper detects unfillable dust and returns it to the buyer via the contract's `coordinatorCancel()` function:
+- Uses unconfirmed TX chaining (spends continuation covenant immediately after fill)
+- Contract enforces funds go to `makerPkh` (buyer) — coordinator can't redirect
+- Uses global coordinator BCH for sweep fee (not market wallet)
+- Falls back to standard partial fill notification if sweep fails
+
+**Chipnet Verification (4 distributions, 8 on-chain TXs):**
+
+| Distribution | YES | NO Effective | Surplus | Shares |
+|-------------|-----|-------------|---------|--------|
+| 1st | $0.65 (maker) | $0.35 (taker) | $0.10 | 5 |
+| 2nd | $0.60 (maker) | $0.40 (taker) | $0.05 | 10 |
+| 3rd | $0.55 (maker) | $0.45 (taker) | $0.00 | 5 |
+| 4th | $0.55 (taker) | $0.45 (maker) | $0.00 | 5 |
+
+- Total: 25 shares, $25 MUSD collateral, $0.2325 fees collected
+- BCH auto-refill triggered on 4th distribution (market wallet at 8,000 sats)
+- Dust sweep triggered on 4th distribution (37,500 MUSD returned to buyer)
+- All on-chain values verified — zero discrepancies
+
+**Files Changed:**
+- `src/db/index.ts` — Price-time priority sort in `findCrossBookMatches()`
+- `src/coordinator/routes/marketActions.ts` — Auto-refill, fee-utxos endpoint, `sweepDustCovenant()` helper, dust detection at both YES/NO fill sites
+- `src/coordinator/routes/markets.ts` — Exported `fundMarketWallet()`
+- `src/orderbook/routes/orders.ts` — Pass marketId to pre-flight check, simplified threshold
+
+---
 
 ### February 6, 2026: Atomic Lock+Submit & Maker/Taker Fees
 

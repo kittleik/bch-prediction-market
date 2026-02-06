@@ -46,6 +46,7 @@ import {
   toTokenAddress,
   registerWithOrderBook,
 } from '../utils.js';
+import { fundMarketWallet } from './markets.js';
 import BuyOrderArtifact from '../../../artifacts/BuyOrder.json' with { type: 'json' };
 import ConditionalTokensArtifact from '../../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
 import {
@@ -91,6 +92,64 @@ async function notifyOrderbookPartialFill(
   }
 }
 
+/**
+ * Sweep dust MUSD from a partially-filled covenant back to the buyer.
+ *
+ * After price-improved fills, taker fees are computed on the effective (lower)
+ * price, leaving small MUSD dust in the covenant that can't buy another share.
+ * This uses coordinatorCancel to return that dust to the buyer.
+ *
+ * Uses global coordinator BCH for the sweep fee (contract requires exactly
+ * 1 output, so all input BCH becomes miner fee).
+ */
+async function sweepDustCovenant(
+  contract: Contract,
+  fillTxid: string,
+  remainingMusd: bigint,
+  buyerTokenAddr: string,
+  wallet: Wallet,
+): Promise<string | null> {
+  const dustUtxo = {
+    txid: fillTxid,
+    vout: 0,
+    satoshis: 1000n,
+    token: {
+      category: MUSD_CATEGORY_TXID,
+      amount: remainingMusd,
+    },
+  };
+
+  // Use global coordinator's smallest BCH UTXO for sweep fee
+  // (contract requires tx.outputs.length == 1, so no change — all BCH becomes miner fee)
+  const coordUtxos = await provider.getUtxos(coordinator.tokenAddress);
+  const sweepFeeUtxo = coordUtxos
+    .filter((u: any) => !u.token && u.satoshis >= 2000n)
+    .sort((a: any, b: any) => Number(a.satoshis - b.satoshis))[0];
+
+  if (!sweepFeeUtxo) {
+    console.error(`[Coordinator]   ⚠️ No BCH available for dust sweep`);
+    return null;
+  }
+
+  const walletSig = new SignatureTemplate(wallet.privateKey);
+  const coordSig = new SignatureTemplate(coordinator.privateKey);
+
+  const sweepBuilder = new TransactionBuilder({ provider });
+  sweepBuilder.addInput(dustUtxo, contract.unlock.coordinatorCancel(wallet.publicKey, walletSig));
+  sweepBuilder.addInput(sweepFeeUtxo, coordSig.unlockP2PKH());
+  sweepBuilder.addOutput({
+    to: buyerTokenAddr,
+    amount: 800n,
+    token: {
+      category: MUSD_CATEGORY_TXID,
+      amount: remainingMusd,
+    },
+  });
+
+  const txHex = await sweepBuilder.build();
+  return await provider.sendRawTransaction(txHex);
+}
+
 // =============================================================================
 // FEE UTXO STATUS
 // =============================================================================
@@ -103,7 +162,10 @@ async function notifyOrderbookPartialFill(
  */
 marketActionRoutes.get('/fee-utxos', async (c) => {
   try {
-    const bchUtxos = await provider.getUtxos(coordinator.address);
+    // Check market-specific wallet if marketId provided, otherwise global coordinator
+    const marketId = c.req.query('marketId');
+    const targetAddress = marketId ? getMarketWallet(marketId).address : coordinator.address;
+    const bchUtxos = await provider.getUtxos(targetAddress);
     const feeUtxos = bchUtxos.filter(u => u.satoshis >= 10000n && !u.token);
 
     return c.json({
@@ -1056,13 +1118,23 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
         console.log(`[Coordinator]   💸 YES is ${yesIsMaker ? 'MAKER' : 'TAKER'}: ${formatMusd(yesFee)} MUSD (${yesIsMaker ? '0.5%' : '1.5%'}) → ${feeWalletTokenAddr}`);
 
-        // Get BCH for fees
-        // Worst case: 6 outputs × 1000 sats + 2000 fee = 8000 sats, use 10000 for margin
-        // With fee output added, transactions are larger and need more BCH
+        // Get BCH for fees (auto-refill if needed)
         const bchUtxos = await provider.getUtxos(wallet.address);
-        const feeUtxo = bchUtxos.find(u => u.satoshis >= 10000n && !u.token);
+        let feeUtxo = bchUtxos.find(u => u.satoshis >= 10000n && !u.token);
 
         if (!feeUtxo) {
+          console.log(`[Coordinator] ⚠️ Market wallet low on BCH, auto-refilling...`);
+          try {
+            await fundMarketWallet(wallet, 50000n);
+            const refreshedUtxos = await provider.getUtxos(wallet.address);
+            feeUtxo = refreshedUtxos.find(u => u.satoshis >= 10000n && !u.token);
+          } catch (err) {
+            console.error('[Coordinator] BCH auto-refill failed:', err);
+          }
+        }
+
+        if (!feeUtxo) {
+          console.error(`[Coordinator] ❌ Market wallet needs BCH for fees — auto-refill failed`);
           return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
         }
 
@@ -1225,14 +1297,30 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         console.log(`[Coordinator] ✅ YES BuyOrder filled: ${yesTxid}`);
         console.log(`[Coordinator]   MUSD collected: ${formatMusd(effectiveMusdAmount)}`);
 
-        // Notify orderbook of partial fill so it can update covenant UTXO reference
+        // Handle partial fill notification or dust sweep
         if (isPartialFill && yesCovenant.orderId) {
-          await notifyOrderbookPartialFill(
-            yesCovenant.orderId,
-            yesTxid,
-            0, // Output 0 is the new covenant
-            tokenAmount.toString()
-          );
+          // Check if remaining MUSD is unfillable dust (< cost of 1 share + min fee)
+          const oneShareMusd = (100000n * pricePerToken) / 10000000n;
+          const oneShareWithFee = oneShareMusd + (oneShareMusd * BigInt(TRADING_FEES.makerFeeBps)) / 10000n;
+          const isDustPartialFill = remainingMusd < oneShareWithFee;
+
+          if (isDustPartialFill) {
+            console.log(`[Coordinator]   🧹 Dust partial fill: ${formatMusd(remainingMusd)} MUSD remaining — sweeping back to buyer`);
+            try {
+              const sweepTxid = await sweepDustCovenant(buyOrderContract, yesTxid, remainingMusd, yesBuyerTokenAddr, wallet);
+              if (sweepTxid) {
+                console.log(`[Coordinator]   🧹 Swept ${formatMusd(remainingMusd)} MUSD → buyer: ${sweepTxid}`);
+              } else {
+                // No BCH for sweep — fall back to partial fill notification
+                await notifyOrderbookPartialFill(yesCovenant.orderId, yesTxid, 0, tokenAmount.toString());
+              }
+            } catch (sweepErr: any) {
+              console.error(`[Coordinator]   ⚠️ Dust sweep failed: ${sweepErr.message}`);
+              await notifyOrderbookPartialFill(yesCovenant.orderId, yesTxid, 0, tokenAmount.toString());
+            }
+          } else {
+            await notifyOrderbookPartialFill(yesCovenant.orderId, yesTxid, 0, tokenAmount.toString());
+          }
         }
       }
     } else {
@@ -1520,13 +1608,23 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           });
         }
 
-        // Get BCH for fees
-        // Worst case: 6 outputs × 1000 sats + 2000 fee = 8000 sats, use 10000 for margin
-        // With fee output added, transactions are larger and need more BCH
+        // Get BCH for fees (auto-refill if needed)
         const bchUtxos2 = await provider.getUtxos(wallet.address);
-        const feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 10000n && !u.token);
+        let feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 10000n && !u.token);
 
         if (!feeUtxo2) {
+          console.log(`[Coordinator] ⚠️ Market wallet low on BCH for NO fill, auto-refilling...`);
+          try {
+            await fundMarketWallet(wallet, 50000n);
+            const refreshedUtxos2 = await provider.getUtxos(wallet.address);
+            feeUtxo2 = refreshedUtxos2.find(u => u.satoshis >= 10000n && !u.token);
+          } catch (err) {
+            console.error('[Coordinator] BCH auto-refill failed:', err);
+          }
+        }
+
+        if (!feeUtxo2) {
+          console.error(`[Coordinator] ❌ Market wallet needs BCH for NO fill — auto-refill failed`);
           return c.json({
             success: true,
             partial: true,
@@ -1690,14 +1788,30 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         console.log(`[Coordinator] ✅ NO BuyOrder filled: ${noTxid}`);
         console.log(`[Coordinator]   MUSD collected: ${formatMusd(noEffectiveMusdAmount)}`);
 
-        // Notify orderbook of partial fill so it can update covenant UTXO reference
+        // Handle partial fill notification or dust sweep
         if (isPartialFill && noCovenant.orderId) {
-          await notifyOrderbookPartialFill(
-            noCovenant.orderId,
-            noTxid,
-            0, // Output 0 is the new covenant
-            tokenAmount.toString()
-          );
+          // Check if remaining MUSD is unfillable dust (< cost of 1 share + min fee)
+          const noOneShareMusd = (100000n * noPricePerToken) / 10000000n;
+          const noOneShareWithFee = noOneShareMusd + (noOneShareMusd * BigInt(TRADING_FEES.makerFeeBps)) / 10000n;
+          const noIsDustPartialFill = remainingMusd < noOneShareWithFee;
+
+          if (noIsDustPartialFill) {
+            console.log(`[Coordinator]   🧹 Dust partial fill: ${formatMusd(remainingMusd)} MUSD remaining — sweeping back to buyer`);
+            try {
+              const sweepTxid = await sweepDustCovenant(buyOrderContract, noTxid, remainingMusd, noBuyerTokenAddr, wallet);
+              if (sweepTxid) {
+                console.log(`[Coordinator]   🧹 Swept ${formatMusd(remainingMusd)} MUSD → buyer: ${sweepTxid}`);
+              } else {
+                // No BCH for sweep — fall back to partial fill notification
+                await notifyOrderbookPartialFill(noCovenant.orderId, noTxid, 0, tokenAmount.toString());
+              }
+            } catch (sweepErr: any) {
+              console.error(`[Coordinator]   ⚠️ Dust sweep failed: ${sweepErr.message}`);
+              await notifyOrderbookPartialFill(noCovenant.orderId, noTxid, 0, tokenAmount.toString());
+            }
+          } else {
+            await notifyOrderbookPartialFill(noCovenant.orderId, noTxid, 0, tokenAmount.toString());
+          }
         }
       }
     } else {

@@ -608,15 +608,15 @@ async function runCrossBookMatching(
   // Pre-flight check: ensure coordinator has enough fee UTXOs before matching
   if (dbMintingMatches.length > 0) {
     try {
-      const feeCheckResponse = await fetch(`${COORDINATOR_URL}/markets/fee-utxos`);
+      const feeCheckResponse = await fetch(`${COORDINATOR_URL}/markets/fee-utxos?marketId=${encodeURIComponent(marketId)}`);
       const feeCheck = await feeCheckResponse.json() as { available: number; minSatoshis: number; totalSatoshis: string };
-      const requiredFeeUtxos = dbMintingMatches.length * 2;
-
-      if (feeCheck.available < requiredFeeUtxos) {
-        console.error(`[Orders] Pre-flight check failed: need ${requiredFeeUtxos} fee UTXOs, have ${feeCheck.available}`);
+      // Only need 1 fee UTXO to start — fills are sequential with BCH change reuse,
+      // and auto-refill handles replenishment when BCH runs low
+      if (feeCheck.available < 1) {
+        console.error(`[Orders] Pre-flight check failed: no fee UTXOs available in market wallet`);
         return [];
       }
-      console.log(`[Orders] Pre-flight check passed: ${feeCheck.available} fee UTXOs available for ${dbMintingMatches.length} matches`);
+      console.log(`[Orders] Pre-flight check passed: ${feeCheck.available} fee UTXOs available (${feeCheck.totalSatoshis} sats) for ${dbMintingMatches.length} matches`);
     } catch (err) {
       console.warn(`[Orders] Could not check fee UTXOs, proceeding anyway:`, err);
     }

@@ -45,7 +45,7 @@ const MARKET_WALLET_FUNDING_AMOUNT = 50000n;
  * Fund a derived wallet from the global coordinator
  * Used when MarketManager architecture is enabled to bootstrap new wallets
  */
-async function fundMarketWallet(targetWallet: Wallet, amount: bigint): Promise<string> {
+export async function fundMarketWallet(targetWallet: Wallet, amount: bigint): Promise<string> {
   console.log(`[Coordinator] Auto-funding market wallet: ${targetWallet.address}`);
   console.log(`[Coordinator] Amount: ${amount} sats`);
 
