@@ -28,6 +28,7 @@ import {
   generateOrderId,
   generateTradeId,
 } from './types.js';
+import { type MakerOrTaker, determineMakerOrTaker } from '../config/fees.js';
 
 /**
  * Event emitter callback types
@@ -573,13 +574,15 @@ export class MarketOrderBook {
         let effectiveYesPrice = yesOrder.price;
         let effectiveNoPrice = noOrder.price;
         let priceImprovement: { side: 'yes' | 'no'; amount: bigint } | undefined;
-        
+
+        // Get order timestamps for FIFO-based maker/taker determination
+        const yesTime = yesOrder.createdAt?.getTime() || Date.now();
+        const noTime = noOrder.createdAt?.getTime() || Date.now();
+
         if (priceSum > PRICE_SCALE) {
           // Price improvement goes to the later order (FIFO)
           const surplus = priceSum - PRICE_SCALE;
-          const yesTime = yesOrder.createdAt?.getTime() || Date.now();
-          const noTime = noOrder.createdAt?.getTime() || Date.now();
-          
+
           if (yesTime <= noTime) {
             // YES was first, NO gets improvement
             effectiveNoPrice = PRICE_SCALE - yesOrder.price;
@@ -598,7 +601,12 @@ export class MarketOrderBook {
         // = (amount × price) / 10,000,000
         const yesMusdAmount = (matchAmount * effectiveYesPrice) / 10_000_000n;
         const noMusdAmount = (matchAmount * effectiveNoPrice) / 10_000_000n;
-        
+
+        // Determine maker/taker based on FIFO (earlier order = maker)
+        // YES is maker if it came first or at same time (<=), NO is maker only if strictly earlier (<)
+        const yesMakerOrTaker = determineMakerOrTaker(yesTime, noTime);
+        const noMakerOrTaker: 'maker' | 'taker' = noTime < yesTime ? 'maker' : 'taker';
+
         matches.push({
           yesOrder,
           noOrder,
@@ -609,6 +617,8 @@ export class MarketOrderBook {
           effectiveNoPrice,
           yesMusdAmount,
           noMusdAmount,
+          yesMakerOrTaker,
+          noMakerOrTaker,
           priceImprovement,
         });
       }
@@ -662,6 +672,10 @@ export interface MintingMatch {
   yesMusdAmount: bigint;
   /** MUSD amount from NO buyer */
   noMusdAmount: bigint;
+  /** Maker/taker classification for YES buyer (FIFO: earlier = maker) */
+  yesMakerOrTaker: MakerOrTaker;
+  /** Maker/taker classification for NO buyer (FIFO: earlier = maker) */
+  noMakerOrTaker: MakerOrTaker;
   /** Price improvement details (FIFO - later order gets improvement) */
   priceImprovement?: {
     side: 'yes' | 'no';

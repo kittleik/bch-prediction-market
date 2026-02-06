@@ -58,6 +58,8 @@ export interface ActiveOrderLockParams extends CovenantLockParams {
   tokenCategory: string;
   /** Market-specific coordinator PKH (for MarketManager architecture) */
   coordinatorPkh?: string;
+  /** Fee type for BuyOrder: 'maker' (0.5%) or 'taker' (1.5%). Determined by pre-flight check. */
+  feeType?: 'maker' | 'taker';
 }
 
 /** Result from MintingOrder lock (pending markets) */
@@ -157,8 +159,10 @@ export interface CovenantLockingState {
   lockSellOrder: (params: ActiveOrderLockParams) => Promise<SellOrderLockResult | null>;
   /** Cancel an active order and reclaim funds */
   cancelActiveOrder: (result: BuyOrderLockResult | SellOrderLockResult) => Promise<boolean>;
-  /** Cancel an order from API data (used in My Orders tab) */
+  /** Cancel an order from API data via coordinator (legacy) */
   cancelOrderFromApi: (order: FillableOrder, tokenCategory: string) => Promise<{ success: boolean; txid?: string }>;
+  /** Cancel an order using user signing - preferred, user pays BCH fee (~800 sats), no coordinator involvement */
+  cancelOrderUserSigned: (order: FillableOrder, tokenCategory: string) => Promise<{ success: boolean; txid?: string }>;
 
   // === Utilities ===
   /** Refresh MUSD balance */
@@ -352,7 +356,7 @@ export function useCovenantLocking(): CovenantLockingState {
   // Lock MUSD in a BuyOrder covenant (Active Markets)
   // ==========================================================================
   const lockBuyOrder = useCallback(async (params: ActiveOrderLockParams): Promise<BuyOrderLockResult | null> => {
-    const { tokenAmount, pricePerToken, makerPublicKey, tokenCategory, coordinatorPkh: marketCoordinatorPkh } = params;
+    const { tokenAmount, pricePerToken, makerPublicKey, tokenCategory, coordinatorPkh: marketCoordinatorPkh, feeType = 'taker' } = params;
 
     if (!wallet.isConnected || !wallet.addresses[0]) {
       setLockError('Wallet not connected');
@@ -368,8 +372,8 @@ export function useCovenantLocking(): CovenantLockingState {
     setLockResult(null);
 
     try {
-      const musdRequired = calculateMusdForBuyOrder(tokenAmount, pricePerToken);
-      console.log(`[CovenantLocking] Locking ${formatMusd(musdRequired)} MUSD in BuyOrder`);
+      const musdRequired = calculateMusdForBuyOrder(tokenAmount, pricePerToken, feeType);
+      console.log(`[CovenantLocking] Locking ${formatMusd(musdRequired)} MUSD in BuyOrder (fee type: ${feeType})`);
 
       // Fetch UTXOs (and coordinator config only if no market-specific PKH provided)
       const [musdUtxos, bchUtxos, coordConfig] = await Promise.all([
@@ -405,6 +409,7 @@ export function useCovenantLocking(): CovenantLockingState {
         musdUtxo,
         feeUtxo,
         coordinatorPkh: effectiveCoordinatorPkh,
+        feeType,
       });
       
       setLockStep('signing');
@@ -750,6 +755,154 @@ export function useCovenantLocking(): CovenantLockingState {
     }
   }, [wallet, refreshMusdBalance]);
 
+  // ==========================================================================
+  // Cancel an order from API data using USER signing (no coordinator fees)
+  // This is the preferred method - user pays their own BCH tx fee (~800 sats)
+  // ==========================================================================
+  const cancelOrderUserSigned = useCallback(async (
+    order: FillableOrder,
+    tokenCategory: string
+  ): Promise<{ success: boolean; txid?: string }> => {
+    if (!wallet.isConnected || !wallet.addresses[0]) {
+      setLockError('Wallet not connected');
+      return { success: false };
+    }
+
+    const address = wallet.addresses[0].address;
+    const tokenAddress = wallet.addresses[0].tokenAddress || toTokenAddress(address);
+    const publicKey = wallet.addresses[0].publicKey;
+
+    if (!publicKey) {
+      setLockError('Public key not available - please reconnect wallet');
+      return { success: false };
+    }
+
+    setIsLocking(true);
+    setLockStep('building');
+    setLockError(null);
+
+    try {
+      console.log(`[CovenantLocking] User-signed cancel for ${order.covenantType} order: ${order.orderId}`);
+
+      // Verify the user is the maker
+      if (order.maker !== address && order.maker !== toTokenAddress(address)) {
+        throw new Error('You can only cancel your own orders');
+      }
+
+      // Derive makerPkh from the maker address
+      const makerLockingResult = cashAddressToLockingBytecode(order.maker);
+      if (typeof makerLockingResult === 'string') {
+        throw new Error(`Invalid maker address: ${makerLockingResult}`);
+      }
+      const makerPkh = binToHex(makerLockingResult.bytecode.slice(3, 23));
+
+      // Get MUSD category and coordinator config
+      const [musdCategoryTxid, coordConfig] = await Promise.all([
+        getMusdCategory(),
+        getCoordinatorConfig(),
+      ]);
+
+      // Helper to convert category from txid (BE) to bytes (LE) format
+      const reverseHex = (hex: string): string => hex.match(/../g)!.reverse().join('');
+
+      // Convert categories from BE txid to LE bytes format
+      const tokenCategoryLE = reverseHex(tokenCategory);
+      const musdCategoryLE = reverseHex(musdCategoryTxid);
+
+      // Build covenant params
+      const covenantParams = order.covenantType === 'buy'
+        ? {
+            makerPkh,
+            tokenCategory: tokenCategoryLE,
+            pricePerToken: order.price,
+            makerTokenPkh: makerPkh,
+            musdCategory: musdCategoryLE,
+            coordinatorPkh: coordConfig.coordinatorPkh,
+          }
+        : {
+            makerPkh,
+            tokenCategory: tokenCategoryLE,
+            pricePerToken: order.price,
+            makerMusdPkh: makerPkh,
+            musdCategory: musdCategoryLE,
+            coordinatorPkh: coordConfig.coordinatorPkh,
+          };
+
+      // Get the covenant UTXO
+      const covenantUtxos = await provider.getUtxos(order.covenantAddress);
+      const covenantUtxo = covenantUtxos.find(u => u.txid === order.lockTxid && u.vout === order.lockVout);
+
+      if (!covenantUtxo) {
+        throw new Error('Covenant UTXO not found - order may have been filled or already cancelled');
+      }
+
+      // Get fee UTXO from user's wallet
+      const bchUtxos = await getUserBchUtxos(provider, address);
+      const feeUtxo = findFeeUtxo(bchUtxos, MIN_FEE_BCH);
+      if (!feeUtxo) {
+        throw new Error(`Need BCH for transaction fees (at least ${MIN_FEE_BCH} sats)`);
+      }
+
+      console.log('[CovenantLocking] Building user-signed cancel transaction...');
+
+      const cancelTxData = await buildCancelActiveOrderTransaction(provider, {
+        covenantUtxo,
+        covenantType: order.covenantType,
+        makerPublicKey: publicKey,
+        makerAddress: address,
+        makerTokenAddress: tokenAddress,
+        covenantParams,
+        feeUtxo,
+      });
+
+      setLockStep('signing');
+      console.log('[CovenantLocking] Requesting wallet signature...');
+      const signResult = await wallet.signTransaction(cancelTxData.wcTransaction);
+
+      if (!signResult) {
+        throw new Error('Cancel transaction signing was rejected');
+      }
+
+      // Extract signature and rebuild with function selector
+      console.log('[CovenantLocking] Extracting signature and adding function selector...');
+      const modifiedTxHex = rebuildTxWithFunctionSelector(signResult.signedTransaction, 2); // 2 = cancel()
+
+      setLockStep('broadcasting');
+      console.log('[CovenantLocking] Broadcasting transaction...');
+
+      // Broadcast the modified transaction
+      const txid = await provider.sendRawTransaction(modifiedTxHex);
+      console.log('[CovenantLocking] Broadcast successful, txid:', txid);
+
+      setLockStep('confirming');
+
+      // Report cancellation to the order book server
+      try {
+        await recordCovenantCancel(order.orderId, txid);
+        console.log(`[CovenantLocking] Cancellation recorded on order book server`);
+      } catch (reportErr) {
+        console.warn('[CovenantLocking] Failed to record cancellation on server:', reportErr);
+        // Don't fail - the on-chain TX succeeded
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 2000));
+
+      setLockStep('done');
+      setLockResult(null);
+      refreshMusdBalance();
+
+      console.log(`[CovenantLocking] Order cancelled via user signing: ${txid}`);
+      return { success: true, txid };
+    } catch (err: any) {
+      console.error('[CovenantLocking] User-signed cancel failed:', err);
+      setLockStep('error');
+      setLockError(err.message || 'Failed to cancel order');
+      return { success: false };
+    } finally {
+      setIsLocking(false);
+    }
+  }, [wallet, provider, refreshMusdBalance]);
+
   return {
     isLocking,
     lockStep,
@@ -762,6 +915,7 @@ export function useCovenantLocking(): CovenantLockingState {
     lockSellOrder,
     cancelActiveOrder,
     cancelOrderFromApi,
+    cancelOrderUserSigned,  // Preferred: user pays BCH fee, no coordinator involvement
     refreshMusdBalance,
     resetLockState,
     getMusdRequired,

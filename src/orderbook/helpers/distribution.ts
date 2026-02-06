@@ -92,6 +92,9 @@ export async function executeDistribution(
       // Include covenant details for MUSD collection
       yesCovenant,
       noCovenant,
+      // Pass maker/taker status for single-fee calculation
+      yesMakerOrTaker: match.yesMakerOrTaker,
+      noMakerOrTaker: match.noMakerOrTaker,
     }),
   });
 
@@ -216,6 +219,9 @@ export async function executeDistributionFromDb(
       // Include covenant details for MUSD collection
       yesCovenant,
       noCovenant,
+      // Pass maker/taker status for single-fee calculation
+      yesMakerOrTaker: match.yesMakerOrTaker,
+      noMakerOrTaker: match.noMakerOrTaker,
     }),
   });
 

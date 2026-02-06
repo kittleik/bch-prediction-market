@@ -60,6 +60,8 @@ User B: BUY 100 NO  @ $0.40  ─┘
               └─────────────────────────────┘
 ```
 
+**Fee Collection:** Each distribution collects maker fees (0.5%) and taker fees (1.5%) as separate MUSD outputs to the fee wallet. Fee type is pre-determined by the orderbook's intent system before covenant locking.
+
 ## REST API
 
 ### Health & Info

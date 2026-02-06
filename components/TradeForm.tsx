@@ -13,7 +13,7 @@ import {
   type AnyLockResult,
 } from '../src/wallet';
 import { OrderSide, OrderTokenType, OrderType } from '../src/sdk/types';
-import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook, getMarketPrice } from '../src/services/orderBookApi';
+import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook, getMarketPrice, checkFeeType, createOrderIntent, confirmOrderIntent } from '../src/services/orderBookApi';
 import { 
   buildBuyOrderLockTx, 
   buildSellOrderLockTx, 
@@ -220,6 +220,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
   // Covenant state for secondary trading
   const [covenantInfo, setCovenantInfo] = useState<CovenantInfo | null>(null);
   const [isCreatingCovenant, setIsCreatingCovenant] = useState(false);
+  const [showFeeModal, setShowFeeModal] = useState(false);
   
   // Pending market covenant lock result (for order submission)
   const [pendingLockResult, setPendingLockResult] = useState<CovenantLockResult | null>(null);
@@ -659,26 +660,28 @@ const TradeForm: React.FC<TradeFormProps> = ({
     }
   };
   
-  // Handle covenant locking for active markets (BuyOrder or SellOrder)
-  const handleLockActiveOrder = async () => {
+  // Handle atomic lock+submit for active market limit orders (intent → lock → confirm)
+  const handlePlaceActiveOrder = async () => {
     if (!isConnected || !address) {
       setSubmitError('Please connect your wallet first');
       return;
     }
-    
-    // Get the token category based on outcome
+
     const tokenCategory = outcome === OutcomeType.YES ? yesTokenCategory : noTokenCategory;
     if (!tokenCategory) {
       setSubmitError('Token category not available');
       return;
     }
-    
+
+    setIsSubmitting(true);
+    setSubmitError(null);
+
     try {
-      // Calculate values
       const tokenAmount = BigInt(Math.floor(parseFloat(shares) * 100000)); // TOKEN_SCALE
       const priceValue = BigInt(Math.floor(parseFloat(limitPrice) * 100000000)); // PRICE_SCALE
-      
-      // Sign a message to get the public key
+
+      // Step 1: Sign to get public key
+      console.log('[TradeForm] Step 1: Creating and signing order...');
       const signedOrder = await createAndSignOrder({
         marketId: effectiveMarketId,
         tokenCategory,
@@ -688,65 +691,84 @@ const TradeForm: React.FC<TradeFormProps> = ({
         price: priceValue,
         orderType: OrderType.Limit,
       });
-      
+
       if (!signedOrder.makerPk) {
         throw new Error('Could not get public key from wallet');
       }
-      
+
+      // Step 2: Create intent (atomically determines fee type)
+      console.log('[TradeForm] Step 2: Creating order intent...');
+      const normalizedTokenType = outcome === OutcomeType.YES ? 'yes' : 'no';
+      const intent = await createOrderIntent({
+        marketId: effectiveMarketId,
+        side: mode === 'buy' ? 'buy' : 'sell',
+        tokenType: normalizedTokenType as 'yes' | 'no',
+        amount: tokenAmount.toString(),
+        price: priceValue.toString(),
+        maker: address,
+        makerPk: signedOrder.makerPk,
+      });
+      console.log(`[TradeForm] Intent created: ${intent.intentId} (feeType=${intent.feeType}, requiredMusd=${intent.requiredMusd})`);
+
+      // Step 3: Lock covenant with exact amount from intent
+      let lockResult: BuyOrderLockResult | SellOrderLockResult;
       if (mode === 'buy') {
-        // BuyOrder: Lock MUSD to buy tokens
-        console.log('[TradeForm] Locking MUSD in BuyOrder covenant...');
-        console.log('[TradeForm] Market walletPublicKeyHash:', market.walletPublicKeyHash || 'not set (using global)');
+        console.log(`[TradeForm] Step 3: Locking ${intent.requiredMusd} MUSD in BuyOrder covenant...`);
         const result = await lockBuyOrder({
           tokenAmount,
           pricePerToken: priceValue,
           makerPublicKey: signedOrder.makerPk,
           tokenCategory,
-          coordinatorPkh: market.walletPublicKeyHash, // Use market-specific PKH if available
+          coordinatorPkh: market.walletPublicKeyHash,
+          feeType: intent.feeType,
         });
-
-        if (result) {
-          setActiveLockResult(result);
-          console.log('[TradeForm] BuyOrder MUSD locked successfully:', result);
-        }
+        if (!result) throw new Error('Failed to lock MUSD in covenant');
+        lockResult = result;
+        console.log('[TradeForm] BuyOrder MUSD locked:', result.lockTxid);
       } else {
-        // SellOrder: Lock tokens to sell for MUSD
-        console.log('[TradeForm] Locking tokens in SellOrder covenant...');
-        console.log('[TradeForm] Market walletPublicKeyHash:', market.walletPublicKeyHash || 'not set (using global)');
+        console.log('[TradeForm] Step 3: Locking tokens in SellOrder covenant...');
         const result = await lockSellOrder({
           tokenAmount,
           pricePerToken: priceValue,
           makerPublicKey: signedOrder.makerPk,
           tokenCategory,
-          coordinatorPkh: market.walletPublicKeyHash, // Use market-specific PKH if available
+          coordinatorPkh: market.walletPublicKeyHash,
         });
+        if (!result) throw new Error('Failed to lock tokens in covenant');
+        lockResult = result;
+        console.log('[TradeForm] SellOrder tokens locked:', result.lockTxid);
+      }
 
-        if (result) {
-          setActiveLockResult(result);
-          console.log('[TradeForm] SellOrder tokens locked successfully:', result);
-        }
+      // Step 4: Confirm intent with covenant proof
+      console.log(`[TradeForm] Step 4: Confirming intent ${intent.intentId}...`);
+      const confirmation = await confirmOrderIntent(intent.intentId, {
+        lockTxid: lockResult.lockTxid,
+        lockVout: lockResult.lockVout,
+        covenantAddress: lockResult.covenantAddress,
+        covenantType: lockResult.covenantType as 'buy' | 'sell',
+        makerPkh: lockResult.covenantParams.makerPkh,
+        covenantTokenCategory: lockResult.covenantParams.tokenCategory,
+        signature: signedOrder.signature as string,
+        nonce: signedOrder.nonce.toString(),
+        expiry: Number(signedOrder.expiry),
+      });
+
+      console.log(`[TradeForm] Order placed successfully: ${confirmation.orderId} (status: ${confirmation.status})`);
+      if (confirmation.mintingMatches && confirmation.mintingMatches.length > 0) {
+        console.log(`[TradeForm] ${confirmation.mintingMatches.length} match(es) executed`);
       }
+
+      setSubmitSuccess(true);
+      setAmount('');
+      setLimitPrice('');
+      setShares('');
+      setActiveLockResult(null);
+      resetLockState();
     } catch (error: any) {
-      console.error('[TradeForm] Active order covenant locking failed:', error);
-      setSubmitError(error.message || `Failed to lock ${mode === 'buy' ? 'MUSD' : 'tokens'}`);
-    }
-  };
-  
-  // Handle canceling an active market covenant lock
-  const handleCancelActiveOrder = async () => {
-    if (!activeLockResult) {
-      return;
-    }
-    
-    try {
-      const success = await cancelActiveOrder(activeLockResult);
-      if (success) {
-        setActiveLockResult(null);
-        console.log('[TradeForm] Active order cancelled successfully');
-      }
-    } catch (error: any) {
-      console.error('[TradeForm] Failed to cancel active order:', error);
-      setSubmitError(error.message || 'Failed to cancel order');
+      console.error('[TradeForm] Atomic lock+submit failed:', error);
+      setSubmitError(error.message || `Failed to place ${mode} order`);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -1463,50 +1485,9 @@ const TradeForm: React.FC<TradeFormProps> = ({
           </div>
         )}
         
-        {/* Covenant Locking Status for Active Markets (BuyOrder/SellOrder) */}
-        {requiresCovenant && (
+        {/* Covenant Locking Progress for Active Markets (atomic lock+submit) */}
+        {requiresCovenant && (isLocking || lockError) && (
           <div className="mb-3">
-            {/* Show lock button if not locked yet */}
-            {!activeLockResult && !isLocking && limitPrice && shares && (
-              <div className="p-3 bg-slate-800/50 border border-slate-700 rounded-lg">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm text-white font-medium">Step 1: Lock {mode === 'buy' ? 'MUSD' : 'Tokens'}</p>
-                    <p className="text-xs text-slate-400 mt-1">
-                      {mode === 'buy' ? (
-                        <>Lock {formatMusd(getMusdRequired(
-                          BigInt(Math.floor(parseFloat(shares) * 100000)),
-                          BigInt(Math.floor(parseFloat(limitPrice) * 100000000))
-                        ))} MUSD in BuyOrder covenant</>
-                      ) : (
-                        <>Lock {formatTokens(BigInt(Math.floor(parseFloat(shares) * 100000)))} {outcome} tokens in SellOrder covenant</>
-                      )}
-                    </p>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={handleLockActiveOrder}
-                    disabled={mode === 'buy' && !hasSufficientMusd(
-                      BigInt(Math.floor(parseFloat(shares || '0') * 100000)),
-                      BigInt(Math.floor(parseFloat(limitPrice || '0') * 100000000))
-                    )}
-                  >
-                    <Lock size={14} className="mr-1" />
-                    Lock {mode === 'buy' ? 'MUSD' : 'Tokens'}
-                  </Button>
-                </div>
-                {mode === 'buy' && musdBalance !== null && !hasSufficientMusd(
-                  BigInt(Math.floor(parseFloat(shares || '0') * 100000)),
-                  BigInt(Math.floor(parseFloat(limitPrice || '0') * 100000000))
-                ) && (
-                  <p className="text-xs text-rose-400 mt-2">
-                    Insufficient MUSD. You have {formatMusd(musdBalance)} MUSD.
-                  </p>
-                )}
-              </div>
-            )}
-            
             {/* Show locking progress */}
             {isLocking && (
               <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg">
@@ -1521,7 +1502,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
                 </div>
               </div>
             )}
-            
+
             {/* Show lock error */}
             {lockError && !isLocking && (
               <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg">
@@ -1529,7 +1510,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
                   <AlertCircle size={14} className="text-rose-400 flex-shrink-0" />
                   <p className="text-xs text-rose-300">{lockError}</p>
                 </div>
-                <button 
+                <button
                   onClick={resetLockState}
                   className="text-xs text-rose-400 underline mt-2"
                 >
@@ -1537,76 +1518,97 @@ const TradeForm: React.FC<TradeFormProps> = ({
                 </button>
               </div>
             )}
-            
-            {/* Show locked status */}
-            {activeLockResult && (
-              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <Check size={16} className="text-emerald-400" />
-                    <div>
-                      <p className="text-sm text-emerald-300 font-medium">
-                        {activeLockResult.covenantType === 'buy' ? 'MUSD Locked' : 'Tokens Locked'}
-                      </p>
-                      <p className="text-xs text-emerald-400/80 mt-1">
-                        {activeLockResult.covenantType === 'buy' 
-                          ? `${formatMusd((activeLockResult as BuyOrderLockResult).musdLocked)} MUSD locked`
-                          : `${formatTokens((activeLockResult as SellOrderLockResult).tokensLocked)} tokens locked`
-                        } • Step 2: Submit order
-                      </p>
-                    </div>
-                  </div>
-                  <a
-                    href={`https://chipnet.chaingraph.cash/tx/${activeLockResult.lockTxid}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
-                  >
-                    View TX <ExternalLink size={10} />
-                  </a>
-                </div>
-                <div className="flex items-center justify-between pt-2 border-t border-emerald-500/20">
-                  <p className="text-xs text-emerald-400/60">
-                    Submit order below or cancel to reclaim {activeLockResult.covenantType === 'buy' ? 'MUSD' : 'tokens'}
-                  </p>
-                  <button
-                    onClick={handleCancelActiveOrder}
-                    className="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1"
-                  >
-                    <Unlock size={10} />
-                    Cancel Lock
-                  </button>
-                </div>
-              </div>
-            )}
+          </div>
+        )}
+
+        {/* Insufficient MUSD warning for active market buy orders */}
+        {requiresCovenant && mode === 'buy' && limitPrice && shares && musdBalance !== null && !hasSufficientMusd(
+          BigInt(Math.floor(parseFloat(shares || '0') * 100000)),
+          BigInt(Math.floor(parseFloat(limitPrice || '0') * 100000000))
+        ) && (
+          <div className="mb-3">
+            <p className="text-xs text-rose-400">
+              Insufficient MUSD. You have {formatMusd(musdBalance)} MUSD.
+            </p>
           </div>
         )}
 
         {/* Action Button */}
         <div className="mt-auto">
-          <Button 
-            fullWidth 
+          <Button
+            fullWidth
             size="lg"
             variant={!isConnected ? 'primary' : (outcome === OutcomeType.YES ? 'yes' : 'no')}
             disabled={
               isConnected && (
-                orderType === 'market' 
-                  ? (!amount || !canPlaceMarketOrder) 
-                  : (!limitPrice || !shares || 
+                orderType === 'market'
+                  ? (!amount || !canPlaceMarketOrder)
+                  : (!limitPrice || !shares ||
                      (requiresPendingCovenant && !pendingLockResult) ||
-                     (requiresCovenant && !activeLockResult))
+                     (requiresCovenant && mode === 'buy' && !hasSufficientMusd(
+                       BigInt(Math.floor(parseFloat(shares || '0') * 100000)),
+                       BigInt(Math.floor(parseFloat(limitPrice || '0') * 100000000))
+                     )))
               ) || isLoading || isLocking
             }
-            onClick={isConnected ? handleTrade : connect}
+            onClick={isConnected
+              ? (requiresCovenant ? handlePlaceActiveOrder : handleTrade)
+              : connect
+            }
           >
             {getButtonContent()}
           </Button>
-          <div className="flex items-center gap-1 justify-center mt-3 text-xs text-slate-500">
-            <Info size={12} />
-            <span>Fee: 0.0% (Introductory)</span>
+          <div className="w-full flex justify-center mt-3">
+            <button
+              onClick={() => setShowFeeModal(true)}
+              className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
+            >
+              <Info size={12} />
+              <span>Fees: 0.5% / 1.5%</span>
+            </button>
           </div>
         </div>
       </div>
+
+      {/* Fee Info Modal */}
+      {showFeeModal && (
+        <div
+          className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
+          onClick={() => setShowFeeModal(false)}
+        >
+          <div
+            className="bg-slate-800 border border-slate-700 rounded-xl max-w-sm w-full p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-white text-lg font-bold mb-4">Trading Fees</h3>
+
+            <div className="space-y-3 mb-5">
+              <div className="flex justify-between items-center">
+                <p className="text-white font-medium">Maker Fee</p>
+                <span className="text-bch-green font-bold">0.5%</span>
+              </div>
+
+              <div className="border-t border-slate-700" />
+
+              <div className="flex justify-between items-center">
+                <p className="text-white font-medium">Taker Fee</p>
+                <span className="text-bch-green font-bold">1.5%</span>
+              </div>
+            </div>
+
+            <p className="text-slate-400 text-xs mb-4">
+              Fees are enforced on-chain via smart contract. Redemption of winning shares is <span className="text-bch-green font-medium">FREE</span>.
+            </p>
+
+            <button
+              onClick={() => setShowFeeModal(false)}
+              className="w-full bg-slate-700 hover:bg-slate-600 text-white font-medium py-2 px-4 rounded-lg transition-colors"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

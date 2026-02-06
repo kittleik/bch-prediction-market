@@ -281,6 +281,11 @@ npx tsx scripts/check-coordinator-utxos.ts
 
 ## Changelog
 
+### v2.2.0 (February 6, 2026)
+- Atomic lock+submit flow (intent-based order placement)
+- Fixed feeType propagation in buildLockBuyOrderTransaction()
+- Maker/taker trading fees (0.5% / 1.5%) enforced on-chain
+
 ### v2.1.0 (December 28, 2025)
 - 🆕 Frontend redemption with WalletConnect user signing
 - 🆕 New `prepare-redemption` endpoint for user-signed redemptions

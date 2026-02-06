@@ -67,8 +67,8 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
   }
   const [liveHoldersWithMarket, setLiveHoldersWithMarket] = useState<LiveHolderEntry[]>([]);
 
-  // Order cancellation state
-  const { cancelOrderFromApi, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
+  // Order cancellation state (using user-signed cancel - no coordinator fees)
+  const { cancelOrderUserSigned, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [orderToCancel, setOrderToCancel] = useState<FillableOrder | null>(null);
 
@@ -122,9 +122,9 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     }
 
     setCancellingOrderId(order.orderId);
-    console.log('[MarketTabs] Starting cancel for order:', order.orderId, 'tokenCategory:', tokenCategory);
+    console.log('[MarketTabs] Starting user-signed cancel for order:', order.orderId, 'tokenCategory:', tokenCategory);
     try {
-      const result = await cancelOrderFromApi(order, tokenCategory);
+      const result = await cancelOrderUserSigned(order, tokenCategory);
       if (result.success) {
         console.log('[MarketTabs] Order cancelled successfully:', result.txid);
         // Remove the cancelled order from the list
@@ -138,7 +138,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     } finally {
       setCancellingOrderId(null);
     }
-  }, [cancelOrderFromApi, yesTokenCategory, noTokenCategory]);
+  }, [cancelOrderUserSigned, yesTokenCategory, noTokenCategory]);
 
   // Fetch user's active orders for this market (aggregates across all submarkets for multi-outcome)
   const fetchMyOrders = useCallback(async () => {

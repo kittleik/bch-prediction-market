@@ -100,7 +100,67 @@ function SettleButton({ wcTransactionObj }) {
 }
 ```
 
-### 5. Sign redemption transactions
+### 5. Place covenant orders (atomic lock+submit)
+
+The intent-based flow consolidates order placement into a single user action:
+
+```tsx
+import { useOrderSigning } from './src/wallet';
+import { useCovenantLocking } from './src/wallet/useCovenantLocking';
+import { createOrderIntent, confirmOrderIntent } from './src/services/orderBookApi';
+
+function TradeForm() {
+  const { createAndSignOrder } = useOrderSigning();
+  const { lockBuyOrder } = useCovenantLocking();
+
+  const handlePlaceOrder = async () => {
+    // 1. Sign order (get makerPk)
+    const signedOrder = await createAndSignOrder({
+      marketId: 'market-123',
+      tokenCategory: '0x...',
+      tokenType: OrderTokenType.Yes,
+      side: OrderSide.Buy,
+      amount: 100n,
+      price: 55000000n, // $0.55
+    });
+
+    // 2. Reserve slot on orderbook (determines fee type)
+    const intent = await createOrderIntent({
+      marketId: 'market-123',
+      side: 'buy',
+      tokenType: 'yes',
+      amount: '1000000',
+      price: '55000000',
+      maker: signedOrder.maker,
+      makerPk: signedOrder.makerPk,
+    });
+    // intent.feeType = 'maker' or 'taker' (guaranteed)
+    // intent.requiredMusd = exact MUSD to lock
+
+    // 3. Lock covenant with exact MUSD (user approves in wallet)
+    const lockResult = await lockBuyOrder({
+      tokenAmount: 1000000n,
+      pricePerToken: 55000000n,
+      feeType: intent.feeType, // ← guaranteed correct
+      makerPublicKey: signedOrder.makerPk,
+      tokenCategory: '0x...',
+    });
+
+    // 4. Confirm with covenant proof
+    const confirmation = await confirmOrderIntent(intent.intentId, {
+      lockTxid: lockResult.lockTxid,
+      lockVout: lockResult.lockVout,
+      covenantAddress: lockResult.covenantAddress,
+      signature: signedOrder.signature,
+      nonce: signedOrder.nonce.toString(),
+      expiry: Number(signedOrder.expiry),
+    });
+    // confirmation.mintingMatches contains any cross-book matches
+  };
+}
+```
+
+### 6. Sign redemption transactions
 
 After a market resolves, users can redeem winning tokens for MUSD by signing a transaction prepared by the coordinator:
 
@@ -186,6 +246,7 @@ src/wallet/
 ├── walletconnect.ts      # WalletConnect client setup
 ├── WalletContext.tsx     # React context for wallet state
 ├── useOrderSigning.ts    # Hook for signing orders
+├── useCovenantLocking.ts # Hook for covenant lock/cancel
 ├── useSettlement.ts      # Hook for signing settlements
 └── index.ts              # Module exports
 ```

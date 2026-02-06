@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** January 21, 2026
+**Last Updated:** February 6, 2026
 **Status:** 🚧 In Development - Core functionality working on Chipnet
 **Network:** Chipnet (testnet)
 **Payment:** MUSD Stablecoin (CashToken)
@@ -328,6 +328,9 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 | GET | `/markets/:id/fillable` | Get fillable covenant orders |
 | GET | `/markets/:id/matches` | Get matchable covenant pairs |
 | POST | `/orders` | Submit signed order |
+| POST | `/orders/intent` | Create order intent (atomic lock+submit) |
+| PUT | `/orders/intent/:id/confirm` | Confirm intent with covenant proof |
+| GET | `/check-fee-type` | Check maker/taker fee type (legacy) |
 | POST | `/orders/:id/fill` | Record covenant fill |
 | POST | `/orders/:id/cancel-covenant` | Record covenant cancel |
 
@@ -375,13 +378,17 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
   signature: string,
   nonce: string,
   expiry: number,
-  status: "open" | "filled" | "partial" | "cancelled",
+  status: "intent" | "open" | "filled" | "partial" | "cancelled",
   filledAmount: string,
   lockTxid: string | null,     // Covenant lock TX
   lockVout: number | null,
   covenantAddress: string | null,
   covenantTokenCategory: string | null,  // Token category (LE hex) used in covenant
-  createdAt: number
+  createdAt: number,
+  // Intent fields (for atomic lock+submit flow)
+  intentExpiresAt: number | null,    // TTL for intent orders (5 min)
+  intentFeeType: "maker" | "taker" | null,  // Pre-determined fee type
+  intentRequiredMusd: string | null  // Exact MUSD to lock in covenant
 }
 ```
 
@@ -429,7 +436,7 @@ bch-prediction-market/
 │   │       ├── marketActions.ts     # Distribution, resolution, redemption
 │   │       └── linkedMarkets.ts     # Linked market routes
 │   ├── orderbook/
-│   │   ├── server.ts                # Order book API (cross-book matching)
+│   │   ├── server.ts                # Order book API (cross-book matching, intent cleanup)
 │   │   ├── OrderBook.ts             # Matching engine
 │   │   └── settlement.ts            # Trade settlement
 │   ├── db/
@@ -556,6 +563,15 @@ npm run mint:tmusd
   - Database persistence of derivation indices
   - Frontend integration passing market-specific PKH to covenants
 - [x] **Fresh market price display** - markets without trades show "—" instead of 50%
+- [x] **Maker/Taker Trading Fees** — 0.5% maker / 1.5% taker on-chain enforcement
+  - FIFO-based maker/taker determination
+  - Fees embedded in BuyOrder/SellOrder covenant contracts
+  - Fee type correctly propagated through buildLockBuyOrderTransaction()
+- [x] **Atomic Lock+Submit** — Intent-based order flow eliminates fee race condition
+  - Single-click order placement (was two-step Lock → Submit)
+  - Intent reserves orderbook slot before covenant lock
+  - 5-minute TTL with automatic cleanup
+  - Server-side MUSD calculation for guaranteed correctness
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -892,9 +908,87 @@ Thread B: Select UTXO #123 for Market B distribution (same UTXO!)
 - `src/coordinator/server.ts` - Market loading from DB (lines 351-380)
 - `src/db/index.ts` - `MarketDoc` interface (missing these fields)
 
+### Maker/Taker Fee Race Condition (Pre-flight Check)
+
+**Status: ✅ RESOLVED** (February 2026) — Implemented atomic lock+submit flow.
+
+The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:id/confirm`) reserves a slot on the orderbook before the user locks their covenant, guaranteeing the fee type. See "February 6, 2026" in Recent Changes for details.
+
+**Previous Issue:** When locking a BuyOrder covenant, the fee type (maker 0.5% vs taker 1.5%) was checked via a pre-flight API call, but the on-chain covenant lock took 10-30s (wallet approval). During this window, another order could arrive changing the maker/taker status, causing the covenant to lock the wrong MUSD amount.
+
+**How It Was Fixed:**
+1. `POST /orders/intent` creates an order with `status: 'intent'` — visible to future fee checks but not matchable
+2. Intent returns the guaranteed `feeType` and exact `requiredMusd` amount
+3. User locks covenant with the exact MUSD amount from the intent
+4. `PUT /orders/intent/:id/confirm` validates the covenant and transitions intent → open
+5. Intents expire after 5 minutes with automatic cleanup
+
+**Files involved:**
+- `src/orderbook/routes/orders.ts` - `POST /orders/intent`, `PUT /orders/intent/:id/confirm`
+- `src/db/index.ts` - `createIntent()`, `confirmIntent()`, `cleanExpiredIntents()`
+- `components/TradeForm.tsx` - `handlePlaceActiveOrder()` (single-click flow)
+- `src/services/frontendActiveOrderService.ts` - Fixed feeType propagation bug
+
 ---
 
 ## Recent Changes
+
+### February 6, 2026: Atomic Lock+Submit & Maker/Taker Fees
+
+**Major: Atomic Lock+Submit Order Flow**
+
+Replaced the race-prone two-step order flow (Lock → Submit) with an intent-based atomic flow that eliminates the maker/taker fee race condition and consolidates to a single user click.
+
+**New Flow (3 Steps, 1 Click):**
+1. `POST /orders/intent` — Reserve slot, determine feeType, calculate requiredMusd
+2. `lockBuyOrder({ feeType })` — User approves in wallet with exact MUSD amount
+3. `PUT /orders/intent/:id/confirm` — Validate covenant, transition intent → open, match
+
+```
+User clicks "Place Order"
+  │
+  ├─ 1. POST /orders/intent         (instant, no wallet)
+  │    → Returns intentId, feeType, requiredMusd
+  │    → Intent is VISIBLE to future fee checks (prevents race)
+  │    → Intent is NOT matchable (can't be filled yet)
+  │
+  ├─ 2. lockBuyOrder(requiredMusd)   (wallet approval, on-chain TX)
+  │    → User approves TX in wallet
+  │    → Covenant locks exact MUSD from step 1
+  │
+  └─ 3. PUT /orders/intent/:id/confirm   (instant)
+       → Validates covenant UTXO on-chain
+       → Transitions intent → open
+       → Triggers cross-book matching
+       → Returns matches
+```
+
+**Key Changes:**
+- New order status: `'intent'` (visible to fee checks, not matchable)
+- Intent TTL: 5 minutes with automatic cleanup every 60s
+- Server-side MUSD calculation eliminates frontend/backend discrepancies
+- `checkForCrossBookMatch()` now considers active intents via `$or` query
+- Extracted `runCrossBookMatching()` reusable function from POST /orders
+
+**Bug Fix: feeType Propagation**
+
+`buildLockBuyOrderTransaction()` was ignoring the `feeType` parameter and always defaulting to taker (1.5%). Fixed to pass `feeType` through to `calculateMusdForBuyOrder()`.
+
+**Chipnet Verification:**
+- YES BUY 10 @ $0.55 (maker): Locked 5,527,500 MUSD, fee 27,500 (0.5%)
+- NO BUY 10 @ $0.45 (taker): Locked 4,567,500 MUSD, fee 67,500 (1.5%)
+- Total collateral: 10 MUSD, total fees: 95,000 MUSD ($0.095)
+
+**Files Changed:**
+- `src/db/index.ts` — Intent CRUD, modified checkForCrossBookMatch
+- `src/orderbook/routes/orders.ts` — POST /orders/intent, PUT /orders/intent/:id/confirm
+- `src/orderbook/server.ts` — Intent TTL cleanup interval
+- `src/services/frontendActiveOrderService.ts` — feeType propagation fix
+- `src/wallet/useCovenantLocking.ts` — Pass feeType to build function
+- `src/services/orderBookApi.ts` — createOrderIntent(), confirmOrderIntent()
+- `components/TradeForm.tsx` — Single-action handlePlaceActiveOrder
+
+---
 
 ### January 21, 2026: Market Manager Architecture & Fresh Market Prices
 
@@ -1461,4 +1555,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: January 21, 2026*
+*Report generated: February 6, 2026*

@@ -340,6 +340,156 @@ export async function getOrderBook(
 // =============================================================================
 
 /**
+ * Pre-flight check to determine if a new order will be maker or taker.
+ * Call this BEFORE locking a covenant to know which fee to lock.
+ *
+ * @param params.marketId - Market ID
+ * @param params.tokenType - Token type ('YES' or 'NO')
+ * @param params.price - Price in PRICE_SCALE (100_000_000 = $1.00)
+ * @returns feeType: 'maker' (0.5% fee) or 'taker' (1.5% fee)
+ */
+export async function checkFeeType(params: {
+  marketId: string;
+  tokenType: 'YES' | 'NO';
+  price: string;
+}): Promise<{ feeType: 'maker' | 'taker' }> {
+  try {
+    const query = new URLSearchParams({
+      marketId: params.marketId,
+      tokenType: params.tokenType,
+      price: params.price,
+    });
+
+    const response = await fetch(`${ORDERBOOK_URL}/orders/check-fee-type?${query}`);
+
+    if (!response.ok) {
+      console.warn('[OrderBookApi] check-fee-type failed, defaulting to taker');
+      return { feeType: 'taker' };
+    }
+
+    return response.json();
+  } catch (error) {
+    console.error('[OrderBookApi] check-fee-type error:', error);
+    // Default to taker on error (safer - locks more MUSD)
+    return { feeType: 'taker' };
+  }
+}
+
+// =============================================================================
+// Intent-Based Atomic Lock+Submit
+// =============================================================================
+
+export interface CreateIntentRequest {
+  marketId: string;
+  side: 'buy' | 'sell';
+  tokenType: 'yes' | 'no';
+  amount: string;
+  price: string;
+  maker: string;
+  makerPk: string;
+}
+
+export interface CreateIntentResponse {
+  intentId: string;
+  feeType: 'maker' | 'taker';
+  requiredMusd: string;
+  expiresAt: string;
+  marketId: string;
+  side: 'buy' | 'sell';
+  tokenType: 'yes' | 'no';
+  amount: string;
+  price: string;
+}
+
+export interface ConfirmIntentRequest {
+  lockTxid: string;
+  lockVout: number;
+  covenantAddress: string;
+  covenantType?: 'buy' | 'sell';
+  makerPkh?: string;
+  covenantTokenCategory?: string;
+  signature: string;
+  nonce: string;
+  expiry: number;
+}
+
+export interface ConfirmIntentResponse {
+  orderId: string;
+  status: string;
+  mintingMatches?: {
+    yesOrderId: string;
+    noOrderId: string;
+    matchAmount: string;
+    yesMusdAmount: string;
+    noMusdAmount: string;
+  }[];
+}
+
+/**
+ * Create an order intent for atomic lock+submit.
+ *
+ * Atomically determines fee type and reserves a slot on the book.
+ * Returns the exact MUSD amount to lock in the covenant.
+ *
+ * @param params - Order parameters (marketId, side, tokenType, amount, price, maker, makerPk)
+ * @returns Intent details including feeType and requiredMusd
+ */
+export async function createOrderIntent(
+  params: CreateIntentRequest,
+): Promise<CreateIntentResponse> {
+  try {
+    const response = await fetch(`${ORDERBOOK_URL}/orders/intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.message || 'Failed to create order intent');
+    }
+
+    return response.json();
+  } catch (error: any) {
+    console.error('[OrderBookApi] createOrderIntent error:', error);
+    throw error;
+  }
+}
+
+/**
+ * Confirm an order intent with covenant proof.
+ *
+ * Validates the covenant UTXO on-chain, transitions the intent to 'open',
+ * and triggers cross-book matching.
+ *
+ * @param intentId - The intent ID returned by createOrderIntent
+ * @param params - Covenant proof and signing data
+ * @returns Order confirmation with any matches
+ */
+export async function confirmOrderIntent(
+  intentId: string,
+  params: ConfirmIntentRequest,
+): Promise<ConfirmIntentResponse> {
+  try {
+    const response = await fetch(`${ORDERBOOK_URL}/orders/intent/${intentId}/confirm`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.message || 'Failed to confirm order intent');
+    }
+
+    return response.json();
+  } catch (error: any) {
+    console.error('[OrderBookApi] confirmOrderIntent error:', error);
+    throw error;
+  }
+}
+
+/**
  * Submit a signed order to the order book
  */
 export async function submitOrder(request: SubmitOrderRequest): Promise<SubmitOrderResponse> {

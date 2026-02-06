@@ -22,7 +22,7 @@ import BuyOrderArtifact from '../../artifacts/BuyOrder.json';
 import SellOrderArtifact from '../../artifacts/SellOrder.json';
 import { getMusdCategory } from './frontendMintingOrderService';
 import { getFeeWalletPkhBytes } from '../config/feeWallet';
-import { TRADING_FEES, calculateMakerFee } from '../config/fees';
+import { TRADING_FEES, calculateMakerFee, calculateTakerFee } from '../config/fees';
 import type { WcTransactionObject } from '../wallet/walletconnect';
 
 // =============================================================================
@@ -48,6 +48,8 @@ export interface LockBuyOrderParams {
   feeUtxo?: Utxo;
   /** Coordinator's public key hash (20 bytes hex) for coordinatorCancel */
   coordinatorPkh: string;
+  /** Fee type determined by pre-flight check ('maker' = 0.5%, 'taker' = 1.5%). Defaults to 'taker'. */
+  feeType?: 'maker' | 'taker';
 }
 
 export interface LockBuyOrderResult {
@@ -186,17 +188,29 @@ const TX_FEE = 3000n;
 // =============================================================================
 
 /**
- * Calculate MUSD required for a buy order (including maker fee)
+ * Calculate MUSD required for a buy order (including fee)
  *
- * The contract requires: tradeValue + makerFee to be locked
- * This ensures the covenant has sufficient MUSD for the trade + fee output
+ * The contract requires: tradeValue + fee to be locked.
+ * The feeType is determined by a pre-flight check to the orderbook:
+ * - 'maker' (0.5%): Order will wait on the book (no immediate match)
+ * - 'taker' (1.5%): Order will match immediately with an existing order
+ *
+ * @param tokenAmount - Amount of tokens to buy
+ * @param pricePerToken - Price per token in PRICE_SCALE
+ * @param feeType - 'maker' or 'taker' (determined by pre-flight check, defaults to 'taker' for safety)
  */
-export function calculateMusdForBuyOrder(tokenAmount: bigint, pricePerToken: bigint): bigint {
+export function calculateMusdForBuyOrder(
+  tokenAmount: bigint,
+  pricePerToken: bigint,
+  feeType: 'maker' | 'taker' = 'taker'
+): bigint {
   // Calculate base trade value
   const tradeValue = (tokenAmount * pricePerToken * ONE_MUSD) / (TOKEN_SCALE * PRICE_SCALE);
-  // Add maker fee (0.5%) to the locked amount
-  const makerFee = calculateMakerFee(tradeValue);
-  return tradeValue + makerFee;
+  // Add appropriate fee based on maker/taker status
+  const fee = feeType === 'maker'
+    ? calculateMakerFee(tradeValue)
+    : calculateTakerFee(tradeValue);
+  return tradeValue + fee;
 }
 
 /**
@@ -366,14 +380,16 @@ export async function buildLockBuyOrderTransaction(
     musdUtxo,
     feeUtxo,
     coordinatorPkh,
+    feeType = 'taker',
   } = params;
-  
-  // Calculate MUSD to lock
-  const musdToLock = calculateMusdForBuyOrder(tokenAmount, pricePerToken);
-  
+
+  // Calculate MUSD to lock (using correct fee type from pre-flight check or intent)
+  const musdToLock = calculateMusdForBuyOrder(tokenAmount, pricePerToken, feeType);
+
   console.log('[FrontendActiveOrder] Building BuyOrder lock transaction:');
   console.log(`  Token amount: ${tokenAmount}`);
   console.log(`  Price per token: ${pricePerToken}`);
+  console.log(`  Fee type: ${feeType}`);
   console.log(`  MUSD to lock: ${musdToLock}`);
   console.log(`  Token category: ${tokenCategory}`);
   

@@ -22,6 +22,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { OrderSide } from '../sdk/types.js';
+import * as db from '../db/index.js';
 
 // Import from modularized state.ts
 import {
@@ -130,6 +131,18 @@ Starting server on port ${port}...
 
   // Load covenant-locked orders into the in-memory order book
   await loadLockedOrdersIntoOrderBook();
+
+  // Start intent TTL cleanup (every 60 seconds)
+  setInterval(async () => {
+    try {
+      const cleaned = await db.cleanExpiredIntents();
+      if (cleaned > 0) {
+        console.log(`[IntentCleanup] Removed ${cleaned} expired intent(s)`);
+      }
+    } catch (err) {
+      console.error('[IntentCleanup] Error:', err);
+    }
+  }, 60_000);
 
   orderBookManager.setEventHandlers({
     onOrderAdded: (order) => {

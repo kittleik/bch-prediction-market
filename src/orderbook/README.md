@@ -97,6 +97,49 @@ DELETE /orders/:id
 GET /orders?maker=bchtest:z...
 ```
 
+### Intent-Based Orders (Atomic Lock+Submit)
+
+The intent flow eliminates the maker/taker fee race condition by reserving an orderbook slot before the user locks their covenant on-chain.
+
+```bash
+# Step 1: Create intent (reserves slot, determines fee type)
+POST /orders/intent
+{
+  "marketId": "abc123",
+  "side": "buy",
+  "tokenType": "yes",
+  "amount": "1000000",
+  "price": "55000000",
+  "maker": "bchtest:z...",
+  "makerPk": "02..."
+}
+# Response: { intentId, feeType, requiredMusd, expiresAt }
+
+# Step 2: Lock covenant on-chain (user approves in wallet)
+# → Uses feeType and requiredMusd from step 1
+
+# Step 3: Confirm intent with covenant proof
+PUT /orders/intent/:intentId/confirm
+{
+  "lockTxid": "abc123...",
+  "lockVout": 0,
+  "covenantAddress": "bchtest:p...",
+  "covenantType": "buy",
+  "makerPkh": "...",
+  "covenantTokenCategory": "...",
+  "signature": "...",
+  "nonce": "123456789",
+  "expiry": 1699999999
+}
+# Response: { orderId, status, mintingMatches }
+```
+
+**Intent Lifecycle:**
+- Intents expire after 5 minutes (TTL)
+- Background cleanup runs every 60 seconds
+- Intents are visible to fee checks (prevents race) but NOT matchable
+- The legacy `POST /orders` flow still works for backward compatibility
+
 ### Trades
 
 ```bash
@@ -313,6 +356,19 @@ Match: 150 shares (aggregated YES = 200, NO = 150, min = 150)
 
 This ensures **1:1 collateral** - every winning token can be redeemed for exactly 1 MUSD.
 
+### Maker/Taker Fee Determination
+
+Fees are determined at intent creation time using FIFO (First-In-First-Out):
+- **Maker (0.5%)**: First order placed — provides liquidity
+- **Taker (1.5%)**: Order that triggers a match — removes liquidity
+
+The intent flow guarantees the fee type by reserving the slot before covenant locking:
+```
+User A: POST /orders/intent (YES @ $0.55) → maker (no matching orders exist)
+User B: POST /orders/intent (NO @ $0.45)  → taker (sees A's intent)
+Both lock exact MUSD amounts, no race condition possible.
+```
+
 ### Example
 
 ```
@@ -442,4 +498,6 @@ for (const match of result.matches) {
 - [x] MintingOrder cancel flow (users reclaim MUSD)
 - [x] Price history API endpoint for charts
 - [x] Top holders endpoint
+- [x] Intent-based atomic lock+submit (eliminates fee race condition)
+- [x] Maker/taker fee enforcement (0.5% / 1.5%)
 

@@ -151,6 +151,12 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
   const [isRedeeming, setIsRedeeming] = useState(false);
   const [redeemError, setRedeemError] = useState<string | null>(null);
   const [redeemSuccess, setRedeemSuccess] = useState<{ txid: string; musdReceived: string } | null>(null);
+  const [feeInfo, setFeeInfo] = useState<{
+    grossPayout: string;
+    feeAmount: string;
+    feeRate: number;
+    netPayout: string;
+  } | null>(null);
 
   // Past redemption history
   const [pastRedemption, setPastRedemption] = useState<RedemptionRecord | null>(null);
@@ -233,6 +239,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
       setPastRedemption(null);
       setRedeemSuccess(null);
       setRedeemError(null);
+      setFeeInfo(null);
       fetchHoldings();
     }
   }, [selectedMarketId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -255,6 +262,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
     setIsRedeeming(true);
     setRedeemError(null);
     setRedeemSuccess(null);
+    setFeeInfo(null);
 
     try {
       const txids: string[] = [];
@@ -284,6 +292,12 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
         }
 
         console.log(`[RedemptionPanel] Got WcTransactionObject, requesting wallet signature...`);
+
+        // Capture fee info if available (Kalshi model)
+        if (prepareData.feeInfo) {
+          setFeeInfo(prepareData.feeInfo);
+          console.log(`[RedemptionPanel] Fee info:`, prepareData.feeInfo);
+        }
 
         // Step 2: Send to wallet for user signature via WalletConnect
         const wcTxObj = prepareData.wcTransactionObject as WcTransactionObject;
@@ -601,6 +615,27 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                   </div>
                 )}
 
+                {/* Fee Breakdown - shown when there's a fee */}
+                {feeInfo && BigInt(feeInfo.feeAmount) > 0n && (
+                  <div className="mb-4 bg-slate-800/50 border border-slate-700 rounded-lg p-4">
+                    <h4 className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-3">Fee Breakdown</h4>
+                    <div className="space-y-2 text-sm">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">Gross payout</span>
+                        <span className="text-white">${formatMusd(BigInt(feeInfo.grossPayout))}</span>
+                      </div>
+                      <div className="flex justify-between text-amber-400">
+                        <span>Platform fee ({(feeInfo.feeRate * 100).toFixed(0)}%)</span>
+                        <span>-${formatMusd(BigInt(feeInfo.feeAmount))}</span>
+                      </div>
+                      <div className="flex justify-between border-t border-slate-700 pt-2 font-medium">
+                        <span className="text-white">You receive</span>
+                        <span className="text-white">${formatMusd(BigInt(feeInfo.netPayout))}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <Button
                   onClick={handleRedeem}
                   disabled={isRedeeming}
@@ -613,12 +648,18 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                     </>
                   ) : (
                     <>
-                      Redeem ${formatMusd(musdToReceive)} MUSD
+                      Redeem ${formatMusd(feeInfo ? BigInt(feeInfo.netPayout) : musdToReceive)} MUSD
+                      {feeInfo && BigInt(feeInfo.feeAmount) > 0n && (
+                        <span className="text-xs opacity-75 ml-1">(after fee)</span>
+                      )}
                     </>
                   )}
                 </Button>
                 <p className="mt-2 text-xs text-slate-500 text-center">
-                  You will sign this transaction in your wallet
+                  {feeInfo && BigInt(feeInfo.feeAmount) > 0n
+                    ? `${(feeInfo.feeRate * 100).toFixed(0)}% redemption fee • You will sign in your wallet`
+                    : 'You will sign this transaction in your wallet'
+                  }
                 </p>
 
                 {winningUtxos.length > 1 && (

@@ -189,6 +189,17 @@ Fill Transaction:
 └── Total fees: 2% combined
 ```
 
+**Fee Type Determination (Intent-Based):**
+
+The fee type (maker vs taker) is determined atomically at order intent creation, before the covenant is locked on-chain. This ensures the covenant always locks the exact correct MUSD amount:
+
+```
+Maker order: locks tradeValue + 0.5% fee buffer
+Taker order: locks tradeValue + 1.5% fee buffer
+```
+
+The `isMaker` flag is passed to the `fill()` function, selecting which fee rate applies. Both maker and taker fees are collected in a single fee output to the fee wallet address.
+
 **Configuration:**
 - Fee rates: `src/config/fees.ts`
 - Fee wallet: `src/config/feeWallet.ts`
@@ -491,4 +502,4 @@ artifacts/
 
 ---
 
-*Last Updated: February 4, 2026*
+*Last Updated: February 6, 2026*

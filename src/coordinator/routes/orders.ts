@@ -19,6 +19,8 @@ import {
 import { coordinator, hexToBin } from '../../../scripts/common.js';
 import BuyOrderArtifact from '../../../artifacts/BuyOrder.json' with { type: 'json' };
 import SellOrderArtifact from '../../../artifacts/SellOrder.json' with { type: 'json' };
+import { getFeeWalletPkhBytes } from '../../config/feeWallet.js';
+import { TRADING_FEES } from '../../config/fees.js';
 
 export const orderRoutes = new Hono();
 
@@ -64,19 +66,40 @@ orderRoutes.post('/cancel', async (c) => {
     const musdCategory = hexToBin(covenantParams.musdCategory);
     const coordinatorPkh = coordinator.publicKeyHash;
 
+    const feeRecipientPkh = getFeeWalletPkhBytes();
     let contract: Contract;
     if (covenantType === 'buy') {
       const makerTokenPkh = hexToBin(covenantParams.makerTokenPkh || covenantParams.makerPkh);
       contract = new Contract(
         BuyOrderArtifact,
-        [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
+        [
+          makerPkh,
+          tokenCategory,
+          pricePerToken,
+          makerTokenPkh,
+          musdCategory,
+          coordinatorPkh,
+          feeRecipientPkh,
+          BigInt(TRADING_FEES.makerFeeBps),
+          BigInt(TRADING_FEES.takerFeeBps),
+        ],
         { provider },
       );
     } else {
       const makerMusdPkh = hexToBin(covenantParams.makerMusdPkh || covenantParams.makerPkh);
       contract = new Contract(
         SellOrderArtifact,
-        [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
+        [
+          makerPkh,
+          tokenCategory,
+          pricePerToken,
+          makerMusdPkh,
+          musdCategory,
+          coordinatorPkh,
+          feeRecipientPkh,
+          BigInt(TRADING_FEES.makerFeeBps),
+          BigInt(TRADING_FEES.takerFeeBps),
+        ],
         { provider },
       );
     }

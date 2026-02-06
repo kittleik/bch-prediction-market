@@ -246,99 +246,8 @@ orderRoutes.post('/', async (c) => {
 
     // Check for cross-book minting matches using DATABASE as source of truth
     // This ensures partially filled orders (updated via coordinator) are correctly matched
-    let dbMintingMatches: DbMintingMatch[] = [];
-    const executedDbMatches: DbMintingMatch[] = [];
-    if (body.side === OrderSide.Buy) {
-      dbMintingMatches = await db.findCrossBookMatches(body.marketId);
-
-      // Pre-flight check: ensure coordinator has enough fee UTXOs before matching
-      if (dbMintingMatches.length > 0) {
-        try {
-          const feeCheckResponse = await fetch(`${COORDINATOR_URL}/markets/fee-utxos`);
-          const feeCheck = await feeCheckResponse.json() as { available: number; minSatoshis: number; totalSatoshis: string };
-          const requiredFeeUtxos = dbMintingMatches.length * 2; // 1 YES + 1 NO per match
-
-          if (feeCheck.available < requiredFeeUtxos) {
-            console.error(`[Orders] ❌ Pre-flight check failed: need ${requiredFeeUtxos} fee UTXOs, have ${feeCheck.available}`);
-            return c.json({
-              error: 'INSUFFICIENT_FEE_UTXOS',
-              message: `Coordinator has insufficient fee UTXOs for ${dbMintingMatches.length} matches. Need: ${requiredFeeUtxos}, Available: ${feeCheck.available}. Please run split-coordinator-utxo.ts or fund the coordinator.`,
-              matches: dbMintingMatches.length,
-              requiredFeeUtxos,
-              availableFeeUtxos: feeCheck.available,
-            }, 503);
-          }
-          console.log(`[Orders] ✅ Pre-flight check passed: ${feeCheck.available} fee UTXOs available for ${dbMintingMatches.length} matches`);
-        } catch (err) {
-          console.warn(`[Orders] ⚠️ Could not check fee UTXOs, proceeding anyway:`, err);
-        }
-      }
-
-      // Continue matching while there are valid matches
-      while (dbMintingMatches.length > 0) {
-        console.log(`[Orders] 🎯 Found ${dbMintingMatches.length} cross-book minting match(es) from DB!`);
-
-        const bestMatch = dbMintingMatches[0];
-        console.log(`[Orders]   Best match: ${bestMatch.matchAmount} tokens`);
-        console.log(`[Orders]   YES order: ${bestMatch.yesOrder.id} (filled: ${bestMatch.yesOrder.filled_amount}/${bestMatch.yesOrder.amount})`);
-        console.log(`[Orders]   NO order:  ${bestMatch.noOrder.id} (filled: ${bestMatch.noOrder.filled_amount}/${bestMatch.noOrder.amount})`);
-        console.log(`[Orders]   YES @ $${Number(bestMatch.effectiveYesPrice) / 100_000_000} (${formatMusd(bestMatch.yesMusdAmount)} MUSD)`);
-        console.log(`[Orders]   NO  @ $${Number(bestMatch.effectiveNoPrice) / 100_000_000} (${formatMusd(bestMatch.noMusdAmount)} MUSD)`);
-
-        if (bestMatch.priceImprovement) {
-          const improvementUsd = Number(bestMatch.priceImprovement.amount) / 100_000_000;
-          console.log(`[Orders] 💰 Price improvement: ${bestMatch.priceImprovement.side.toUpperCase()} saves $${improvementUsd.toFixed(4)} per token!`);
-        }
-
-        try {
-          const distResult = await executeDistributionFromDb(body.marketId, bestMatch);
-          console.log(`[Orders] ✅ Distribution executed: YES=${distResult.yesTxid}, NO=${distResult.noTxid}`);
-
-          executedDbMatches.push(bestMatch);
-
-          // Calculate new filled amounts
-          const yesFilledAmount = BigInt(bestMatch.yesOrder.filled_amount) + bestMatch.matchAmount;
-          const noFilledAmount = BigInt(bestMatch.noOrder.filled_amount) + bestMatch.matchAmount;
-          const yesAmount = BigInt(bestMatch.yesOrder.amount);
-          const noAmount = BigInt(bestMatch.noOrder.amount);
-
-          const yesStatus = yesFilledAmount >= yesAmount ? 'filled' : 'partial';
-          const noStatus = noFilledAmount >= noAmount ? 'filled' : 'partial';
-
-          // Update database (source of truth)
-          await db.updateOrderStatus(bestMatch.yesOrder.id, yesStatus, yesFilledAmount.toString());
-          await db.updateOrderStatus(bestMatch.noOrder.id, noStatus, noFilledAmount.toString());
-
-          console.log(`[Orders]   After fill - YES: ${yesFilledAmount}/${yesAmount} (${yesStatus})`);
-          console.log(`[Orders]   After fill - NO:  ${noFilledAmount}/${noAmount} (${noStatus})`);
-
-          const yesPrice = Number(bestMatch.effectiveYesPrice) / 100_000_000;
-          const noPrice = Number(bestMatch.effectiveNoPrice) / 100_000_000;
-
-          // Note: Trades are recorded by the coordinator in /distribute endpoint
-          // We only update prices here to avoid duplicate trade records
-          await db.updatePrices(body.marketId, yesPrice, noPrice);
-          console.log(`[Orders] 📊 Updated market prices: YES=$${yesPrice.toFixed(2)}, NO=$${noPrice.toFixed(2)}`);
-
-          // Re-check database for more matches (database is source of truth)
-          console.log(`[Orders] 🔄 Re-checking database for more matches...`);
-          dbMintingMatches = await db.findCrossBookMatches(body.marketId);
-          console.log(`[Orders]   Found ${dbMintingMatches.length} more potential match(es)`);
-
-        } catch (mintError: any) {
-          console.error(`[Orders] ❌ Minting match execution failed:`, mintError.message);
-          // Stop trying to match on error to avoid infinite loop
-          break;
-        }
-      }
-
-      // Broadcast updates once after all matches are processed
-      if (executedDbMatches.length > 0) {
-        console.log(`[Orders] 🏁 Completed ${executedDbMatches.length} cross-book match(es)`);
-        broadcastOrderBookUpdate(body.marketId, OrderTokenType.YES);
-        broadcastOrderBookUpdate(body.marketId, OrderTokenType.NO);
-      }
-    }
+    const sideStr = body.side === OrderSide.Buy ? 'buy' : 'sell';
+    const executedDbMatches = await runCrossBookMatching(body.marketId, sideStr);
 
     // Broadcast updates
     broadcastOrderBookUpdate(body.marketId, body.tokenType);
@@ -605,6 +514,410 @@ async function handlePendingMarketOrder(c: any, body: SubmitOrderRequest): Promi
     },
   });
 }
+
+/**
+ * GET /orders/check-fee-type - Pre-flight check to determine if a new order will be maker or taker
+ *
+ * Call this BEFORE locking a covenant to know which fee to lock:
+ * - maker: 0.5% fee (order will wait on book)
+ * - taker: 1.5% fee (order will match immediately)
+ *
+ * For BuyOrders, cross-book matching happens when YES BUY + NO BUY prices sum to >= $1.00.
+ * If matching orders exist on the opposite side, the new order will be a taker.
+ */
+orderRoutes.get('/check-fee-type', async (c) => {
+  const marketId = c.req.query('marketId');
+  const tokenType = c.req.query('tokenType')?.toLowerCase() as 'yes' | 'no' | undefined;
+  const priceStr = c.req.query('price');
+
+  // Validate required params
+  if (!marketId || !tokenType || !priceStr) {
+    return c.json({
+      code: 'MISSING_PARAMS',
+      message: 'Missing required query params: marketId, tokenType, price',
+    }, 400);
+  }
+
+  if (tokenType !== 'yes' && tokenType !== 'no') {
+    return c.json({
+      code: 'INVALID_TOKEN_TYPE',
+      message: 'tokenType must be "yes" or "no"',
+    }, 400);
+  }
+
+  try {
+    const price = BigInt(priceStr);
+
+    // Check if there are matching orders on the opposite side
+    const hasMatch = await db.checkForCrossBookMatch(marketId, tokenType, price);
+
+    const feeType = hasMatch ? 'taker' : 'maker';
+    console.log(`[OrderBook] check-fee-type: ${tokenType} @ ${priceStr} → ${feeType}`);
+
+    return c.json({ feeType });
+  } catch (error: any) {
+    console.error('[OrderBook] check-fee-type error:', error);
+    // Default to taker on error (safer - locks more MUSD)
+    return c.json({ feeType: 'taker' });
+  }
+});
+
+// =============================================================================
+// Intent-Based Atomic Lock+Submit
+// =============================================================================
+
+// Constants for MUSD calculation (matching frontendActiveOrderService.ts)
+const TOKEN_SCALE = 100000n;
+const PRICE_SCALE = 100_000_000n;
+const ONE_MUSD = 1000000n;
+const INTENT_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+import { calculateMakerFee, calculateTakerFee } from '../../config/fees.js';
+
+/**
+ * Calculate MUSD required to lock in a BuyOrder covenant.
+ * Server-side equivalent of frontendActiveOrderService.calculateMusdForBuyOrder()
+ */
+function calculateRequiredMusd(
+  tokenAmount: bigint,
+  pricePerToken: bigint,
+  feeType: 'maker' | 'taker',
+): bigint {
+  const tradeValue = (tokenAmount * pricePerToken * ONE_MUSD) / (TOKEN_SCALE * PRICE_SCALE);
+  const fee = feeType === 'maker'
+    ? calculateMakerFee(tradeValue)
+    : calculateTakerFee(tradeValue);
+  return tradeValue + fee;
+}
+
+/**
+ * Run cross-book matching for a market after an order is confirmed.
+ * Extracted from POST /orders to be reused by PUT /orders/intent/:id/confirm.
+ *
+ * @returns Array of executed minting matches
+ */
+async function runCrossBookMatching(
+  marketId: string,
+  side: string,
+): Promise<DbMintingMatch[]> {
+  if (side !== 'buy') return [];
+
+  const executedDbMatches: DbMintingMatch[] = [];
+  let dbMintingMatches = await db.findCrossBookMatches(marketId);
+
+  // Pre-flight check: ensure coordinator has enough fee UTXOs before matching
+  if (dbMintingMatches.length > 0) {
+    try {
+      const feeCheckResponse = await fetch(`${COORDINATOR_URL}/markets/fee-utxos`);
+      const feeCheck = await feeCheckResponse.json() as { available: number; minSatoshis: number; totalSatoshis: string };
+      const requiredFeeUtxos = dbMintingMatches.length * 2;
+
+      if (feeCheck.available < requiredFeeUtxos) {
+        console.error(`[Orders] Pre-flight check failed: need ${requiredFeeUtxos} fee UTXOs, have ${feeCheck.available}`);
+        return [];
+      }
+      console.log(`[Orders] Pre-flight check passed: ${feeCheck.available} fee UTXOs available for ${dbMintingMatches.length} matches`);
+    } catch (err) {
+      console.warn(`[Orders] Could not check fee UTXOs, proceeding anyway:`, err);
+    }
+  }
+
+  // Continue matching while there are valid matches
+  while (dbMintingMatches.length > 0) {
+    console.log(`[Orders] Found ${dbMintingMatches.length} cross-book minting match(es) from DB`);
+
+    const bestMatch = dbMintingMatches[0];
+    console.log(`[Orders]   Best match: ${bestMatch.matchAmount} tokens`);
+    console.log(`[Orders]   YES order: ${bestMatch.yesOrder.id} (filled: ${bestMatch.yesOrder.filled_amount}/${bestMatch.yesOrder.amount})`);
+    console.log(`[Orders]   NO order:  ${bestMatch.noOrder.id} (filled: ${bestMatch.noOrder.filled_amount}/${bestMatch.noOrder.amount})`);
+    console.log(`[Orders]   YES @ $${Number(bestMatch.effectiveYesPrice) / 100_000_000} (${formatMusd(bestMatch.yesMusdAmount)} MUSD)`);
+    console.log(`[Orders]   NO  @ $${Number(bestMatch.effectiveNoPrice) / 100_000_000} (${formatMusd(bestMatch.noMusdAmount)} MUSD)`);
+
+    if (bestMatch.priceImprovement) {
+      const improvementUsd = Number(bestMatch.priceImprovement.amount) / 100_000_000;
+      console.log(`[Orders] Price improvement: ${bestMatch.priceImprovement.side.toUpperCase()} saves $${improvementUsd.toFixed(4)} per token`);
+    }
+
+    try {
+      const distResult = await executeDistributionFromDb(marketId, bestMatch);
+      console.log(`[Orders] Distribution executed: YES=${distResult.yesTxid}, NO=${distResult.noTxid}`);
+
+      if (distResult.totalFees > 0n) {
+        await db.recordTradingFees(marketId, bestMatch, distResult.yesFee, distResult.noFee);
+        console.log(`[Orders] Trading fees recorded: YES=${distResult.yesFee}, NO=${distResult.noFee}, Total=${distResult.totalFees}`);
+      }
+
+      executedDbMatches.push(bestMatch);
+
+      const yesFilledAmount = BigInt(bestMatch.yesOrder.filled_amount) + bestMatch.matchAmount;
+      const noFilledAmount = BigInt(bestMatch.noOrder.filled_amount) + bestMatch.matchAmount;
+      const yesAmount = BigInt(bestMatch.yesOrder.amount);
+      const noAmount = BigInt(bestMatch.noOrder.amount);
+
+      const yesStatus = yesFilledAmount >= yesAmount ? 'filled' : 'partial';
+      const noStatus = noFilledAmount >= noAmount ? 'filled' : 'partial';
+
+      await db.updateOrderStatus(bestMatch.yesOrder.id, yesStatus, yesFilledAmount.toString());
+      await db.updateOrderStatus(bestMatch.noOrder.id, noStatus, noFilledAmount.toString());
+
+      console.log(`[Orders]   After fill - YES: ${yesFilledAmount}/${yesAmount} (${yesStatus})`);
+      console.log(`[Orders]   After fill - NO:  ${noFilledAmount}/${noAmount} (${noStatus})`);
+
+      const yesPrice = Number(bestMatch.effectiveYesPrice) / 100_000_000;
+      const noPrice = Number(bestMatch.effectiveNoPrice) / 100_000_000;
+
+      await db.updatePrices(marketId, yesPrice, noPrice);
+      console.log(`[Orders] Updated market prices: YES=$${yesPrice.toFixed(2)}, NO=$${noPrice.toFixed(2)}`);
+
+      console.log(`[Orders] Re-checking database for more matches...`);
+      dbMintingMatches = await db.findCrossBookMatches(marketId);
+      console.log(`[Orders]   Found ${dbMintingMatches.length} more potential match(es)`);
+    } catch (mintError: any) {
+      console.error(`[Orders] Minting match execution failed:`, mintError.message);
+      break;
+    }
+  }
+
+  if (executedDbMatches.length > 0) {
+    console.log(`[Orders] Completed ${executedDbMatches.length} cross-book match(es)`);
+    broadcastOrderBookUpdate(marketId, OrderTokenType.YES);
+    broadcastOrderBookUpdate(marketId, OrderTokenType.NO);
+  }
+
+  return executedDbMatches;
+}
+
+/**
+ * POST /orders/intent - Create an order intent for atomic lock+submit
+ *
+ * Atomically determines fee type and reserves a slot on the book.
+ * The intent is visible to future fee-type checks but NOT matchable.
+ *
+ * Flow:
+ * 1. Frontend calls POST /orders/intent → gets intentId, feeType, requiredMusd
+ * 2. Frontend locks covenant with exact requiredMusd
+ * 3. Frontend calls PUT /orders/intent/:id/confirm with covenant proof
+ */
+orderRoutes.post('/intent', async (c) => {
+  try {
+    const body = await c.req.json();
+
+    const { marketId, side, tokenType, amount, price, maker, makerPk } = body;
+
+    // Validate required fields
+    if (!marketId || !side || !tokenType || !amount || !price || !maker || !makerPk) {
+      return c.json({
+        code: 'MISSING_FIELDS',
+        message: 'Required fields: marketId, side, tokenType, amount, price, maker, makerPk',
+      }, 400);
+    }
+
+    // Validate market exists
+    const orderBookManager = getOrderBookManager();
+    const marketStatus = getMarketStatus();
+    const status = marketStatus.get(marketId);
+    if (status !== 'active' && !orderBookManager.getMarket(marketId)) {
+      return c.json({
+        code: 'MARKET_NOT_FOUND',
+        message: `Market not found or not active: ${marketId}`,
+      }, 404);
+    }
+
+    // Normalize tokenType
+    const normalizedTokenType = (tokenType as string).toLowerCase() as 'yes' | 'no';
+    const normalizedSide = (side as string).toLowerCase() as 'buy' | 'sell';
+
+    // Determine fee type based on current book state (includes existing intents)
+    const priceBigInt = BigInt(price);
+    let feeType: 'maker' | 'taker' = 'taker'; // default safe
+    try {
+      if (normalizedSide === 'buy') {
+        const hasMatch = await db.checkForCrossBookMatch(marketId, normalizedTokenType, priceBigInt);
+        feeType = hasMatch ? 'taker' : 'maker';
+      }
+      // Sell orders don't need fee type determination (fee comes from proceeds)
+    } catch {
+      // Default to taker on error (safer)
+      feeType = 'taker';
+    }
+
+    // Calculate required MUSD for buy orders
+    const tokenAmountBigInt = BigInt(amount);
+    let requiredMusd = '0';
+    if (normalizedSide === 'buy') {
+      requiredMusd = calculateRequiredMusd(tokenAmountBigInt, priceBigInt, feeType).toString();
+    }
+
+    // Create intent in database
+    const intentId = `intent_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const expiresAt = Date.now() + INTENT_TTL_MS;
+
+    await db.createIntent({
+      id: intentId,
+      marketId,
+      side: normalizedSide,
+      tokenType: normalizedTokenType,
+      amount: amount.toString(),
+      price: price.toString(),
+      maker,
+      makerPk,
+      feeType,
+      requiredMusd,
+      expiresAt,
+    });
+
+    console.log(`[OrderBook] Intent created: ${intentId} (${normalizedTokenType.toUpperCase()} ${normalizedSide.toUpperCase()}) feeType=${feeType} requiredMusd=${requiredMusd}`);
+
+    return c.json({
+      intentId,
+      feeType,
+      requiredMusd,
+      expiresAt: new Date(expiresAt).toISOString(),
+      marketId,
+      side: normalizedSide,
+      tokenType: normalizedTokenType,
+      amount: amount.toString(),
+      price: price.toString(),
+    });
+  } catch (err: any) {
+    console.error('[OrderBook] Create intent error:', err);
+    return c.json({
+      code: 'INTENT_FAILED',
+      message: err.message,
+    }, 400);
+  }
+});
+
+/**
+ * PUT /orders/intent/:intentId/confirm - Confirm an intent with covenant proof
+ *
+ * Validates the covenant UTXO on-chain, transitions the intent to 'open',
+ * and triggers cross-book matching.
+ */
+orderRoutes.put('/intent/:intentId/confirm', async (c) => {
+  const intentId = c.req.param('intentId');
+
+  try {
+    const body = await c.req.json();
+    const {
+      lockTxid, lockVout, covenantAddress, covenantType,
+      makerPkh, covenantTokenCategory,
+      signature, nonce, expiry,
+    } = body;
+
+    // Validate required fields
+    if (!lockTxid || lockVout === undefined || !covenantAddress || !signature || !nonce || expiry === undefined) {
+      return c.json({
+        code: 'MISSING_FIELDS',
+        message: 'Required fields: lockTxid, lockVout, covenantAddress, signature, nonce, expiry',
+      }, 400);
+    }
+
+    // Validate covenant UTXO exists on-chain
+    console.log(`[OrderBook] Validating covenant for intent ${intentId}: ${lockTxid}:${lockVout}`);
+    const covenantUtxo = await validateCovenantUtxo(covenantAddress, lockTxid, lockVout);
+
+    if (!covenantUtxo) {
+      return c.json({
+        code: 'COVENANT_UTXO_NOT_FOUND',
+        message: `Covenant UTXO not found at ${covenantAddress}. Ensure lock TX is confirmed.`,
+      }, 400);
+    }
+
+    // Confirm the intent in the database
+    const effectiveCovenantType = covenantType || 'buy';
+    const { order, error } = await db.confirmIntent(intentId, {
+      lockTxid,
+      lockVout,
+      covenantAddress,
+      covenantType: effectiveCovenantType,
+      makerPkh: makerPkh || '',
+      covenantTokenCategory,
+      signature,
+      nonce: nonce.toString(),
+      expiry: Number(expiry),
+    });
+
+    if (error) {
+      const statusCode = error === 'INTENT_EXPIRED' ? 410 : error === 'INTENT_NOT_FOUND' ? 404 : 409;
+      return c.json({ code: error, message: `Intent ${error.toLowerCase().replace(/_/g, ' ')}` }, statusCode);
+    }
+
+    if (!order) {
+      return c.json({ code: 'CONFIRM_FAILED', message: 'Failed to confirm intent' }, 500);
+    }
+
+    console.log(`[OrderBook] Intent confirmed: ${intentId} → open`);
+
+    // Submit to in-memory order book
+    const orderBookManager = getOrderBookManager();
+    const tokenType = order.token_type === 'yes' ? OrderTokenType.YES : OrderTokenType.NO;
+    const orderSide = order.side === 'buy' ? OrderSide.Buy : OrderSide.Sell;
+
+    const market = orderBookManager.getMarket(order.market_id);
+    const tokenCategory = market
+      ? (order.token_type === 'yes' ? market.yesCategory : market.noCategory)
+      : '';
+
+    const bookOrder: BookOrder = {
+      id: '',
+      marketId: order.market_id,
+      maker: order.maker,
+      makerPk: order.maker_pk ? hexToBin(order.maker_pk) : new Uint8Array(33),
+      side: orderSide,
+      tokenCategory,
+      tokenType,
+      amount: stringToBigInt(order.amount),
+      price: stringToBigInt(order.price),
+      nonce: stringToBigInt(order.nonce),
+      expiry: BigInt(order.expiry),
+      signature: order.signature ? hexToBin(order.signature) : new Uint8Array(0),
+      status: OrderStatus.Open,
+      filledAmount: 0n,
+      createdAt: new Date(order.created_at),
+      lockTxid,
+      lockVout,
+      covenantAddress,
+      covenantType: effectiveCovenantType,
+      makerPkh,
+      covenantPrice: order.price,
+      covenantTokenCategory,
+    };
+
+    const result = orderBookManager.submitOrder(order.market_id, bookOrder);
+
+    // Run cross-book matching
+    const executedDbMatches = await runCrossBookMatching(order.market_id, order.side);
+
+    // Broadcast updates
+    broadcastOrderBookUpdate(order.market_id, tokenType);
+
+    const response = {
+      orderId: intentId,
+      status: executedDbMatches.length > 0
+        ? (executedDbMatches.some(m =>
+            (m.yesOrder.id === intentId && BigInt(m.yesOrder.filled_amount) + m.matchAmount >= BigInt(m.yesOrder.amount)) ||
+            (m.noOrder.id === intentId && BigInt(m.noOrder.filled_amount) + m.matchAmount >= BigInt(m.noOrder.amount))
+          ) ? 'filled' : 'partial')
+        : 'open',
+      mintingMatches: executedDbMatches.length > 0 ? executedDbMatches.map(m => ({
+        yesOrderId: m.yesOrder.id,
+        noOrderId: m.noOrder.id,
+        matchAmount: bigIntToString(m.matchAmount),
+        yesMusdAmount: bigIntToString(m.yesMusdAmount),
+        noMusdAmount: bigIntToString(m.noMusdAmount),
+      })) : undefined,
+    };
+
+    return c.json(response);
+  } catch (err: any) {
+    console.error('[OrderBook] Confirm intent error:', err);
+    return c.json({
+      code: 'CONFIRM_FAILED',
+      message: err.message,
+    }, 400);
+  }
+});
 
 /**
  * GET /orders/history - Get historical orders for a maker from MongoDB

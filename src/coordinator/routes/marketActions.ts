@@ -719,6 +719,8 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       noMusdAmount,
       yesCovenant,
       noCovenant,
+      yesMakerOrTaker,
+      noMakerOrTaker,
     } = body;
 
     const storedMarket = marketRegistry.get(id);
@@ -1013,19 +1015,32 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const improvementAmount = limitMusdAmount - effectiveMusdAmount;
         const hasImprovement = improvementAmount > 0n;
 
-        // Calculate trading fees (maker fee from order, taker fee from filler)
-        const yesMakerFee = calculateMakerFee(limitMusdAmount);
-        const yesTakerFee = calculateTakerFee(effectiveMusdAmount);
-        const yesTotalFees = yesMakerFee + yesTakerFee;
+        // Calculate single trading fee based on maker/taker status
+        // Only ONE fee is charged per party - maker (0.5%) or taker (1.5%)
+        //
+        // IMPORTANT: Honor the locked fee type. If the covenant was locked with maker fee
+        // buffer only (0.5%), we must fill as maker even if FIFO says it should be taker.
+        // This handles the rare race condition where order was locked as maker but another
+        // order was placed before submission, making it "should be" taker.
+        const takerFeeRequired = calculateTakerFee(effectiveMusdAmount);
+        const canSupportTakerFee = covenantMusd >= limitMusdAmount + takerFeeRequired;
+        const yesIsMaker = canSupportTakerFee ? (yesMakerOrTaker === 'maker') : true;
+
+        if (!canSupportTakerFee && yesMakerOrTaker === 'taker') {
+          console.log(`[Coordinator]   ⚠️ YES covenant can only support maker fee, forcing maker status (race condition)`);
+        }
+
+        const yesFee = yesIsMaker
+          ? calculateMakerFee(limitMusdAmount)
+          : calculateTakerFee(effectiveMusdAmount);
 
         // Remaining MUSD for covenant continuation
-        // Must deduct both the trade value AND the maker fee for this fill
-        const remainingMusd = covenantMusd - limitMusdAmount - yesMakerFee;
+        // Must deduct both the trade value AND the fee for this fill
+        const remainingMusd = covenantMusd - limitMusdAmount - yesFee;
         const isPartialFill = remainingMusd > 0n;
 
-        // MUSD to market wallet = effective amount - taker fee
-        // The taker fee comes from the MUSD the seller would receive
-        const marketWalletMusd = effectiveMusdAmount - yesTakerFee;
+        // MUSD to market wallet = full effective amount (fee comes from covenant buffer)
+        const marketWalletMusd = effectiveMusdAmount;
         const feeWalletTokenAddr = getFeeWalletTokenAddress();
 
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
@@ -1039,9 +1054,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         }
         console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
-        console.log(`[Coordinator]   💸 Maker fee (0.5%): ${formatMusd(yesMakerFee)} MUSD`);
-        console.log(`[Coordinator]   💸 Taker fee (1.5%): ${formatMusd(yesTakerFee)} MUSD`);
-        console.log(`[Coordinator]   💸 Total fees: ${formatMusd(yesTotalFees)} MUSD → ${feeWalletTokenAddr}`);
+        console.log(`[Coordinator]   💸 YES is ${yesIsMaker ? 'MAKER' : 'TAKER'}: ${formatMusd(yesFee)} MUSD (${yesIsMaker ? '0.5%' : '1.5%'}) → ${feeWalletTokenAddr}`);
 
         // Get BCH for fees
         // Worst case: 6 outputs × 1000 sats + 2000 fee = 8000 sats, use 10000 for margin
@@ -1065,9 +1078,10 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           : (yesMakerAddrResult as any).address;
 
         // Build fill transaction using new TransactionBuilder API
-        // Pass effectivePrice to the fill function
+        // Pass effectivePrice and isMaker to the fill function
+        const yesIsMakerBigInt = yesIsMaker ? 1n : 0n;
         let fillTx = new TransactionBuilder({ provider })
-          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount, effectivePrice))
+          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount, effectivePrice, yesIsMakerBigInt))
           .addInput(yesTokenUtxo, sigTemplate.unlockP2PKH())
           .addInput(feeUtxo, sigTemplate.unlockP2PKH());
 
@@ -1108,13 +1122,13 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: marketWalletMusd,
               },
             })
-            // Output 3: Fees to fee wallet (maker + taker)
+            // Output 3: Fee to fee wallet (single maker or taker fee)
             .addOutput({
               to: feeWalletTokenAddr,
               amount: 1000n,
               token: {
                 category: musdCategory,
-                amount: yesTotalFees,
+                amount: yesFee,
               },
             });
 
@@ -1150,13 +1164,13 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: marketWalletMusd,
               },
             })
-            // Output 2: Fees to fee wallet (maker + taker)
+            // Output 2: Fee to fee wallet (single maker or taker fee)
             .addOutput({
               to: feeWalletTokenAddr,
               amount: 1000n,
               token: {
                 category: musdCategory,
-                amount: yesTotalFees,
+                amount: yesFee,
               },
             });
 
@@ -1449,19 +1463,30 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         const noImprovementAmount = noLimitMusdAmount - noEffectiveMusdAmount;
         const noHasImprovement = noImprovementAmount > 0n;
 
-        // Calculate trading fees (maker fee from order, taker fee from filler)
-        const noMakerFee = calculateMakerFee(noLimitMusdAmount);
-        const noTakerFee = calculateTakerFee(noEffectiveMusdAmount);
-        const noTotalFees = noMakerFee + noTakerFee;
+        // Calculate single trading fee based on maker/taker status
+        // Only ONE fee is charged per party - maker (0.5%) or taker (1.5%)
+        //
+        // IMPORTANT: Honor the locked fee type. If the covenant was locked with maker fee
+        // buffer only (0.5%), we must fill as maker even if FIFO says it should be taker.
+        const noTakerFeeRequired = calculateTakerFee(noEffectiveMusdAmount);
+        const noCanSupportTakerFee = covenantMusd >= noLimitMusdAmount + noTakerFeeRequired;
+        const noIsMaker = noCanSupportTakerFee ? (noMakerOrTaker === 'maker') : true;
+
+        if (!noCanSupportTakerFee && noMakerOrTaker === 'taker') {
+          console.log(`[Coordinator]   ⚠️ NO covenant can only support maker fee, forcing maker status (race condition)`);
+        }
+
+        const noFee = noIsMaker
+          ? calculateMakerFee(noLimitMusdAmount)
+          : calculateTakerFee(noEffectiveMusdAmount);
 
         // Remaining MUSD for covenant continuation
-        // Must deduct both the trade value AND the maker fee for this fill
-        const remainingMusd = covenantMusd - noLimitMusdAmount - noMakerFee;
+        // Must deduct both the trade value AND the fee for this fill
+        const remainingMusd = covenantMusd - noLimitMusdAmount - noFee;
         const isPartialFill = remainingMusd > 0n;
 
-        // MUSD to market wallet = effective amount - taker fee
-        // The taker fee comes from the MUSD the seller would receive
-        const noMarketWalletMusd = noEffectiveMusdAmount - noTakerFee;
+        // MUSD to market wallet = full effective amount (fee comes from covenant buffer)
+        const noMarketWalletMusd = noEffectiveMusdAmount;
         const feeWalletTokenAddr2 = getFeeWalletTokenAddress();
 
         console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
@@ -1475,9 +1500,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
         }
         console.log(`[Coordinator]   Remaining MUSD: ${formatMusd(remainingMusd)}`);
         console.log(`[Coordinator]   Partial fill: ${isPartialFill}`);
-        console.log(`[Coordinator]   💸 Maker fee (0.5%): ${formatMusd(noMakerFee)} MUSD`);
-        console.log(`[Coordinator]   💸 Taker fee (1.5%): ${formatMusd(noTakerFee)} MUSD`);
-        console.log(`[Coordinator]   💸 Total fees: ${formatMusd(noTotalFees)} MUSD → ${feeWalletTokenAddr2}`);
+        console.log(`[Coordinator]   💸 NO is ${noIsMaker ? 'MAKER' : 'TAKER'}: ${formatMusd(noFee)} MUSD (${noIsMaker ? '0.5%' : '1.5%'}) → ${feeWalletTokenAddr2}`);
 
         // Refresh NO token UTXO (might have changed after YES tx)
         const walletTokens3 = await provider.getUtxos(wallet.tokenAddress);
@@ -1524,9 +1547,10 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
           : (noMakerAddrResult as any).address;
 
         // Build fill transaction using new TransactionBuilder API
-        // Pass effectivePrice to the fill function
+        // Pass effectivePrice and isMaker to the fill function
+        const noIsMakerBigInt = noIsMaker ? 1n : 0n;
         let fillTx2 = new TransactionBuilder({ provider })
-          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount, noEffectivePrice))
+          .addInput(covenantUtxo, buyOrderContract.unlock.fill(tokenAmount, noEffectivePrice, noIsMakerBigInt))
           .addInput(noTokenUtxo2, sigTemplate.unlockP2PKH())
           .addInput(feeUtxo2, sigTemplate.unlockP2PKH());
 
@@ -1564,13 +1588,13 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: noMarketWalletMusd,
               },
             })
-            // Output 3: Fees to fee wallet (maker + taker)
+            // Output 3: Fee to fee wallet (single maker or taker fee)
             .addOutput({
               to: feeWalletTokenAddr2,
               amount: 1000n,
               token: {
                 category: musdCategory2,
-                amount: noTotalFees,
+                amount: noFee,
               },
             });
 
@@ -1605,13 +1629,13 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
                 amount: noMarketWalletMusd,
               },
             })
-            // Output 2: Fees to fee wallet (maker + taker)
+            // Output 2: Fee to fee wallet (single maker or taker fee)
             .addOutput({
               to: feeWalletTokenAddr2,
               amount: 1000n,
               token: {
                 category: musdCategory2,
-                amount: noTotalFees,
+                amount: noFee,
               },
             });
 

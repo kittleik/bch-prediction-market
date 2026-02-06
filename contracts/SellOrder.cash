@@ -11,9 +11,11 @@ pragma cashscript ^0.12.0;
  * by actual locked tokens, not just signatures.
  *
  * Fee Model:
- *   - Maker fee: 0.5% (50 bps) - deducted from MUSD maker (seller) receives
- *   - Taker fee: 1.5% (150 bps) - taker (buyer) must provide extra MUSD
- *   - Fees are sent to the global fee wallet as an additional output
+ *   - Each party pays ONE fee based on their maker/taker status
+ *   - Maker fee: 0.5% (50 bps) - if this order was placed first
+ *   - Taker fee: 1.5% (150 bps) - if this order matched immediately
+ *   - Fee is sent to the global fee wallet as an additional output
+ *   - isMaker parameter determines which fee applies (1=maker, 0=taker)
  *
  * Parameters:
  *   - makerPkh: Hash of maker's public key (for cancel authorization)
@@ -70,8 +72,9 @@ contract SellOrder(
      *   Output 3: MUSD fees to fee wallet (makerFee + takerFee)
      *
      * @param fillAmount - Amount of outcome tokens to buy
+     * @param isMaker - 1 if this order is the maker (placed first), 0 if taker
      */
-    function fill(int fillAmount) {
+    function fill(int fillAmount, int isMaker) {
         // Must be first input (the covenant)
         require(this.activeInputIndex == 0, "Must be input 0");
 
@@ -81,16 +84,19 @@ contract SellOrder(
         // Calculate MUSD amount for this fill (trade value)
         int tradeMusd = (fillAmount * pricePerShare) / 10000000;
 
-        // Calculate fees for this fill
-        int makerFeeForFill = (tradeMusd * makerFeeBps) / 10000;
-        int takerFeeForFill = (tradeMusd * takerFeeBps) / 10000;
-        int totalFeesForFill = makerFeeForFill + takerFeeForFill;
+        // Calculate both fee amounts (one will be used based on isMaker)
+        int makerFeeAmount = (tradeMusd * makerFeeBps) / 10000;
+        int takerFeeAmount = (tradeMusd * takerFeeBps) / 10000;
 
-        // Maker (seller) receives trade value minus maker fee
-        int makerReceives = tradeMusd - makerFeeForFill;
+        // Select single fee based on maker/taker status
+        // Using arithmetic selection: isMaker * maker + (1-isMaker) * taker
+        int feeForFill = isMaker * makerFeeAmount + (1 - isMaker) * takerFeeAmount;
 
-        // Taker (buyer) must provide trade value plus taker fee
-        int takerMustProvide = tradeMusd + takerFeeForFill;
+        // Maker (seller) receives trade value minus their fee
+        int makerReceives = tradeMusd - feeForFill;
+
+        // Taker (buyer) provides trade value (fee comes from seller's portion)
+        int takerMustProvide = tradeMusd;
 
         // Verify covenant has the outcome tokens
         require(
@@ -177,7 +183,7 @@ contract SellOrder(
                 "Filler dust required"
             );
 
-            // Output 3: Fees to fee wallet (maker + taker fees)
+            // Output 3: Fee to fee wallet (single maker or taker fee)
             require(
                 tx.outputs[3].lockingBytecode == feeLockingBytecode,
                 "Fees to fee wallet"
@@ -187,7 +193,7 @@ contract SellOrder(
                 "Fee MUSD category"
             );
             require(
-                tx.outputs[3].tokenAmount >= totalFeesForFill,
+                tx.outputs[3].tokenAmount >= feeForFill,
                 "Fee amount incorrect"
             );
             require(
@@ -235,7 +241,7 @@ contract SellOrder(
                 "Filler dust required"
             );
 
-            // Output 2: Fees to fee wallet (maker + taker fees)
+            // Output 2: Fee to fee wallet (single maker or taker fee)
             require(
                 tx.outputs[2].lockingBytecode == feeLockingBytecode,
                 "Fees to fee wallet"
@@ -245,7 +251,7 @@ contract SellOrder(
                 "Fee MUSD category"
             );
             require(
-                tx.outputs[2].tokenAmount >= totalFeesForFill,
+                tx.outputs[2].tokenAmount >= feeForFill,
                 "Fee amount incorrect"
             );
             require(
@@ -275,8 +281,9 @@ contract SellOrder(
      *
      * @param fillAmount - Amount of tokens to swap (must equal covenant balance)
      * @param buyerLockingBytecode - P2PKH locking bytecode of buyer (25 bytes)
+     * @param isMaker - 1 if this order is the maker (placed first), 0 if taker
      */
-    function atomicFill(int fillAmount, bytes25 buyerLockingBytecode) {
+    function atomicFill(int fillAmount, bytes25 buyerLockingBytecode, int isMaker) {
         // Must be input 0 (SellOrder provides tokens)
         require(this.activeInputIndex == 0, "Must be input 0");
 
@@ -286,13 +293,16 @@ contract SellOrder(
         // Calculate MUSD amount for this fill
         int tradeMusd = (fillAmount * pricePerShare) / 10000000;
 
-        // Calculate fees
-        int makerFeeForFill = (tradeMusd * makerFeeBps) / 10000;
-        int takerFeeForFill = (tradeMusd * takerFeeBps) / 10000;
-        int totalFeesForFill = makerFeeForFill + takerFeeForFill;
+        // Calculate both fee amounts (one will be used based on isMaker)
+        int makerFeeAmount = (tradeMusd * makerFeeBps) / 10000;
+        int takerFeeAmount = (tradeMusd * takerFeeBps) / 10000;
 
-        // Maker (seller) receives trade value minus maker fee
-        int makerReceives = tradeMusd - makerFeeForFill;
+        // Select single fee based on maker/taker status
+        // Using arithmetic selection: isMaker * maker + (1-isMaker) * taker
+        int feeForFill = isMaker * makerFeeAmount + (1 - isMaker) * takerFeeAmount;
+
+        // Maker (seller) receives trade value minus their fee
+        int makerReceives = tradeMusd - feeForFill;
 
         // Verify covenant has the outcome tokens
         require(
@@ -305,8 +315,8 @@ contract SellOrder(
         require(covenantTokens == fillAmount, "Atomic swap requires full fill");
 
         // Input 1 (BuyOrder covenant) must provide sufficient MUSD
-        // BuyOrder provides trade value + taker fee (from buyer's perspective)
-        int requiredMusd = tradeMusd + takerFeeForFill;
+        // BuyOrder provides trade value + fee
+        int requiredMusd = tradeMusd + feeForFill;
         require(
             tx.inputs[1].tokenCategory == musdCategory,
             "BuyOrder must hold MUSD"
@@ -359,7 +369,7 @@ contract SellOrder(
             "Buyer dust required"
         );
 
-        // Output 2: Fees to fee wallet (maker + taker fees)
+        // Output 2: Fee to fee wallet (single maker or taker fee)
         require(
             tx.outputs[2].lockingBytecode == feeLockingBytecode,
             "Fees to fee wallet"
@@ -369,7 +379,7 @@ contract SellOrder(
             "Fee MUSD category"
         );
         require(
-            tx.outputs[2].tokenAmount >= totalFeesForFill,
+            tx.outputs[2].tokenAmount >= feeForFill,
             "Fee amount incorrect"
         );
         require(

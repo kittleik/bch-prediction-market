@@ -11,6 +11,8 @@ import BuyOrderArtifact from '../../artifacts/BuyOrder.json';
 import SellOrderArtifact from '../../artifacts/SellOrder.json';
 import { getMusdCategoryBytes } from '../config/musd.js';
 import { getCoordinatorPkhBytes } from '../config/coordinator.js';
+import { getFeeWalletPkhBytes } from '../config/feeWallet.js';
+import { TRADING_FEES } from '../config/fees.js';
 
 // =============================================================================
 // Types
@@ -103,7 +105,7 @@ export function categoryToContractFormat(categoryTxid: string): Uint8Array {
 
 /**
  * Create a BuyOrder contract instance
- * BuyOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh
+ * BuyOrder contract has 9 parameters including fee configuration
  * @param coordinatorPkhOverride Optional market-specific coordinator PKH (for MarketManager architecture)
  */
 export function createBuyOrderContract(
@@ -116,16 +118,27 @@ export function createBuyOrderContract(
 ): Contract {
   const musdCategory = getMusdCategoryBytes();
   const coordinatorPkh = coordinatorPkhOverride ?? getCoordinatorPkhBytes();
+  const feeRecipientPkh = getFeeWalletPkhBytes();
   return new Contract(
     BuyOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
+    [
+      makerPkh,
+      tokenCategory,
+      pricePerToken,
+      makerTokenPkh,
+      musdCategory,
+      coordinatorPkh,
+      feeRecipientPkh,
+      BigInt(TRADING_FEES.makerFeeBps),
+      BigInt(TRADING_FEES.takerFeeBps),
+    ],
     { provider },
   );
 }
 
 /**
  * Create a SellOrder contract instance
- * SellOrder contract has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh
+ * SellOrder contract has 9 parameters including fee configuration
  * @param coordinatorPkhOverride Optional market-specific coordinator PKH (for MarketManager architecture)
  */
 export function createSellOrderContract(
@@ -138,9 +151,20 @@ export function createSellOrderContract(
 ): Contract {
   const musdCategory = getMusdCategoryBytes();
   const coordinatorPkh = coordinatorPkhOverride ?? getCoordinatorPkhBytes();
+  const feeRecipientPkh = getFeeWalletPkhBytes();
   return new Contract(
     SellOrderArtifact,
-    [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
+    [
+      makerPkh,
+      tokenCategory,
+      pricePerToken,
+      makerMusdPkh,
+      musdCategory,
+      coordinatorPkh,
+      feeRecipientPkh,
+      BigInt(TRADING_FEES.makerFeeBps),
+      BigInt(TRADING_FEES.takerFeeBps),
+    ],
     { provider },
   );
 }

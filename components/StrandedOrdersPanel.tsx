@@ -40,7 +40,7 @@ const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
   noTokenCategory,
 }) => {
   const { isConnected, address, tokenAddress } = useWallet();
-  const { cancelOrderFromApi, lockStep: cancelStep } = useCovenantLocking();
+  const { cancelOrderUserSigned, lockStep: cancelStep } = useCovenantLocking();
 
   const [strandedOrders, setStrandedOrders] = useState<FillableOrder[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -88,7 +88,7 @@ const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
 
       setCancellingOrderId(order.orderId);
       try {
-        const result = await cancelOrderFromApi(order, tokenCategory);
+        const result = await cancelOrderUserSigned(order, tokenCategory);
         if (result.success) {
           console.log('[StrandedOrdersPanel] Order cancelled successfully:', result.txid);
           setStrandedOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
@@ -99,7 +99,7 @@ const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
         setCancellingOrderId(null);
       }
     },
-    [cancelOrderFromApi, yesTokenCategory, noTokenCategory]
+    [cancelOrderUserSigned, yesTokenCategory, noTokenCategory]
   );
 
   // Don't render if not connected, loading, or no stranded orders

@@ -22,6 +22,8 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **Persistent Orders**: Orders survive server restarts (MongoDB storage)
 - **Multi-Outcome Events**: Support for events with multiple mutually exclusive outcomes via **linked binary markets**
 - **Multi-Outcome Market View**: Unified detail page for linked markets with outcome switching, multi-line price charts, and aggregated tabs
+- **Maker/Taker Fees**: 0.5% maker / 1.5% taker fees enforced on-chain via covenants
+- **Atomic Lock+Submit**: Intent-based single-click order placement (no fee race condition)
 - **Atomic Swaps**: Trustless covenant-to-covenant order matching for secondary trading
 
 ## Architecture
@@ -315,6 +317,8 @@ bch-prediction-market/
 | GET | `/markets/:id/fillable` | Get fillable covenant orders |
 | GET | `/markets/:id/matches` | Get matched covenant order pairs |
 | POST | `/orders` | Submit signed order |
+| POST | `/orders/intent` | Create order intent (atomic lock+submit) |
+| PUT | `/orders/intent/:id/confirm` | Confirm intent with covenant proof |
 | DELETE | `/orders/:id` | Cancel order |
 
 ## Database Schema (MongoDB)
@@ -382,6 +386,8 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - **Multi-outcome redemption panel** with outcome selector tabs for redeeming tokens from any submarket
 - **Resolved market indicators** showing winning outcome badge inline with market title
 - **Fresh market price display** - Markets without trades show "—" instead of 50%
+- **Maker/taker trading fees** - 0.5% maker / 1.5% taker enforced on-chain via covenants
+- **Atomic Lock+Submit** - Single-click intent-based order flow, eliminates fee race condition
 
 ### 📋 Planned
 - Production deployment with mainnet MUSD

@@ -37,6 +37,8 @@ import BuyOrderArtifact from '../../artifacts/BuyOrder.json' with { type: 'json'
 import SellOrderArtifact from '../../artifacts/SellOrder.json' with { type: 'json' };
 import { getMusdCategoryBytes } from '../config/musd.js';
 import { getCoordinatorPkhBytes } from '../config/coordinator.js';
+import { getFeeWalletPkhBytes } from '../config/feeWallet.js';
+import { TRADING_FEES } from '../config/fees.js';
 
 export interface SettlementConfig {
   network: 'mainnet' | 'chipnet';
@@ -288,7 +290,7 @@ export class CovenantSettlementService {
   
   /**
    * Reconstruct a BuyOrder contract from order parameters
-   * BuyOrder has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh
+   * BuyOrder has 9 parameters including fee configuration
    */
   createBuyOrderContract(
     makerPkh: Uint8Array,
@@ -298,16 +300,27 @@ export class CovenantSettlementService {
   ): Contract {
     const musdCategory = getMusdCategoryBytes();
     const coordinatorPkh = getCoordinatorPkhBytes();
+    const feeRecipientPkh = getFeeWalletPkhBytes();
     return new Contract(
       BuyOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerTokenPkh, musdCategory, coordinatorPkh],
+      [
+        makerPkh,
+        tokenCategory,
+        pricePerToken,
+        makerTokenPkh,
+        musdCategory,
+        coordinatorPkh,
+        feeRecipientPkh,
+        BigInt(TRADING_FEES.makerFeeBps),
+        BigInt(TRADING_FEES.takerFeeBps),
+      ],
       { provider: this.provider },
     );
   }
 
   /**
    * Reconstruct a SellOrder contract from order parameters
-   * SellOrder has 6 parameters: makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh
+   * SellOrder has 9 parameters including fee configuration
    */
   createSellOrderContract(
     makerPkh: Uint8Array,
@@ -317,9 +330,20 @@ export class CovenantSettlementService {
   ): Contract {
     const musdCategory = getMusdCategoryBytes();
     const coordinatorPkh = getCoordinatorPkhBytes();
+    const feeRecipientPkh = getFeeWalletPkhBytes();
     return new Contract(
       SellOrderArtifact,
-      [makerPkh, tokenCategory, pricePerToken, makerMusdPkh, musdCategory, coordinatorPkh],
+      [
+        makerPkh,
+        tokenCategory,
+        pricePerToken,
+        makerMusdPkh,
+        musdCategory,
+        coordinatorPkh,
+        feeRecipientPkh,
+        BigInt(TRADING_FEES.makerFeeBps),
+        BigInt(TRADING_FEES.takerFeeBps),
+      ],
       { provider: this.provider },
     );
   }

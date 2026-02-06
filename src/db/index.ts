@@ -1,4 +1,5 @@
 import { MongoClient, Db, Collection, ObjectId } from 'mongodb';
+import { type MakerOrTaker, determineMakerOrTaker } from '../config/fees.js';
 
 // MongoDB connection string (use env var or default to local Docker). Swap to mongodb://10.0.0.114:27027/bchpredict if at the office.
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/bchpredict';
@@ -13,6 +14,8 @@ let ordersCollection: Collection<OrderDoc>;
 let eventsCollection: Collection<EventDoc>;
 let redemptionsCollection: Collection<RedemptionDoc>;
 let derivationCountersCollection: Collection<DerivationCounterDoc>;
+let tradingFeesCollection: Collection<TradingFeeDoc>;
+let redemptionFeesCollection: Collection<RedemptionFeeDoc>;
 
 // Derivation counter document type (for MarketManager wallet indices)
 interface DerivationCounterDoc {
@@ -105,7 +108,7 @@ export interface Order {
   signature: string;
   nonce: string;
   expiry: number;
-  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking';
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent';
   filled_amount: string;
   created_at: number;
   // Event timestamps
@@ -118,6 +121,10 @@ export interface Order {
   covenant_type: 'buy' | 'sell' | null; // Type of covenant contract
   maker_pkh: string | null;      // Maker's public key hash (for covenant reconstruction)
   covenant_token_category: string | null; // Token category (LE hex) for covenant reconstruction
+  // Intent fields (for atomic lock+submit flow)
+  intent_expires_at: number | null;
+  intent_fee_type: 'maker' | 'taker' | null;
+  intent_required_musd: string | null;
 }
 
 // Internal MongoDB document types
@@ -199,7 +206,7 @@ interface OrderDoc {
   signature: string;
   nonce: string;
   expiry: number;
-  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking';
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent';
   filledAmount: string;
   createdAt: number;
   // Event timestamps
@@ -212,6 +219,10 @@ interface OrderDoc {
   covenantType: 'buy' | 'sell' | null;
   makerPkh: string | null;        // Maker's PKH for covenant reconstruction
   covenantTokenCategory: string | null;  // Token category (LE hex) used in covenant
+  // Intent fields (for atomic lock+submit flow)
+  intentExpiresAt: number | null;          // When this intent expires (null for non-intent orders)
+  intentFeeType: 'maker' | 'taker' | null; // Fee type determined at intent creation
+  intentRequiredMusd: string | null;        // Required MUSD calculated at intent creation (for buy orders)
 }
 
 interface RedemptionDoc {
@@ -234,6 +245,66 @@ export interface Redemption {
   amount: string;
   musd_received: string;
   txid: string;
+  created_at: number;
+}
+
+/** Trading fee record for database storage */
+interface TradingFeeDoc {
+  _id?: ObjectId;
+  marketId: string;
+  yesOrderId: string;
+  noOrderId: string;
+  yesFeeAmount: string;      // BigInt as string (raw MUSD units)
+  noFeeAmount: string;       // BigInt as string (raw MUSD units)
+  yesMakerOrTaker: MakerOrTaker;
+  noMakerOrTaker: MakerOrTaker;
+  createdAt: number;
+}
+
+/** Public interface for trading fee records */
+export interface TradingFee {
+  id: string;
+  market_id: string;
+  yes_order_id: string;
+  no_order_id: string;
+  yes_fee_amount: string;
+  no_fee_amount: string;
+  yes_maker_or_taker: MakerOrTaker;
+  no_maker_or_taker: MakerOrTaker;
+  created_at: number;
+}
+
+// =============================================================================
+// Redemption Fee Tracking (flat fee model)
+// =============================================================================
+
+/** Redemption fee document for analytics */
+interface RedemptionFeeDoc {
+  _id?: ObjectId;
+  marketId: string;
+  userAddress: string;
+  tokenType: 'yes' | 'no';
+  tokensRedeemed: string;        // Raw token units redeemed
+  grossPayout: string;           // Full payout before fee (BigInt as string)
+  feeAmount: string;             // Fee charged (flat % of gross)
+  feeRate: number;               // Fee rate applied (e.g., 0.05 for 5%)
+  netPayout: string;             // grossPayout - feeAmount
+  redemptionTxid: string;
+  createdAt: number;
+}
+
+/** Public interface for redemption fee records */
+export interface RedemptionFee {
+  id: string;
+  market_id: string;
+  user_address: string;
+  token_type: 'yes' | 'no';
+  tokens_redeemed: string;
+  gross_payout: string;
+  fee_amount: string;
+  fee_rate: number;
+  net_payout: string;
+  redemption_txid: string;
   created_at: number;
 }
 
@@ -340,6 +411,10 @@ function docToOrder(doc: OrderDoc): Order {
     covenant_type: doc.covenantType ?? null,
     maker_pkh: doc.makerPkh ?? null,
     covenant_token_category: doc.covenantTokenCategory ?? null,
+    // Intent fields
+    intent_expires_at: doc.intentExpiresAt ?? null,
+    intent_fee_type: doc.intentFeeType ?? null,
+    intent_required_musd: doc.intentRequiredMusd ?? null,
   };
 }
 
@@ -371,6 +446,8 @@ async function initDb(): Promise<void> {
     eventsCollection = db.collection('events');
     redemptionsCollection = db.collection('redemptions');
     derivationCountersCollection = db.collection('derivationCounters');
+    tradingFeesCollection = db.collection('trading_fees');
+    redemptionFeesCollection = db.collection('redemption_fees');
 
     // Create indexes
     await marketsCollection.createIndex({ createdAt: -1 });
@@ -388,13 +465,18 @@ async function initDb(): Promise<void> {
     await ordersCollection.createIndex({ maker: 1 });
     await ordersCollection.createIndex({ status: 1 });
     await ordersCollection.createIndex({ createdAt: -1 });
+    await ordersCollection.createIndex({ status: 1, intentExpiresAt: 1 });
     await eventsCollection.createIndex({ createdAt: -1 });
     await eventsCollection.createIndex({ status: 1 });
     // Redemption indexes
     await redemptionsCollection.createIndex({ marketId: 1, userAddress: 1 });
     await redemptionsCollection.createIndex({ userAddress: 1 });
     await redemptionsCollection.createIndex({ createdAt: -1 });
-    
+    // Redemption fee indexes (for analytics)
+    await redemptionFeesCollection.createIndex({ marketId: 1, userAddress: 1 });
+    await redemptionFeesCollection.createIndex({ userAddress: 1 });
+    await redemptionFeesCollection.createIndex({ createdAt: -1 });
+
     console.log('[DB] MongoDB connected to:', MONGO_URI);
   } catch (error) {
     console.error('[DB] MongoDB connection error:', error);
@@ -924,6 +1006,10 @@ export async function createOrder(order: {
     covenantType: order.covenantType ?? null,
     makerPkh: order.makerPkh ?? null,
     covenantTokenCategory: order.covenantTokenCategory ?? null,
+    // Intent fields (null for regular orders)
+    intentExpiresAt: null,
+    intentFeeType: null,
+    intentRequiredMusd: null,
   };
 
   await ordersCollection.insertOne(doc);
@@ -977,7 +1063,7 @@ export async function getOrdersByMaker(maker: string, status?: 'open' | 'filled'
 
 export async function updateOrderStatus(
   id: string,
-  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking',
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent',
   filledAmount?: string
 ): Promise<Order | null> {
   await ensureDb();
@@ -1116,6 +1202,10 @@ export interface DbMintingMatch {
   effectiveNoPrice: bigint;
   yesMusdAmount: bigint;
   noMusdAmount: bigint;
+  /** Maker/taker classification for YES buyer (FIFO: earlier = maker) */
+  yesMakerOrTaker: MakerOrTaker;
+  /** Maker/taker classification for NO buyer (FIFO: earlier = maker) */
+  noMakerOrTaker: MakerOrTaker;
   priceImprovement?: {
     side: 'yes' | 'no';
     amount: bigint;
@@ -1211,6 +1301,13 @@ export async function findCrossBookMatches(marketId: string): Promise<DbMintingM
       const yesMusdAmount = (matchAmount * effectiveYesPrice) / 10_000_000n;
       const noMusdAmount = (matchAmount * effectiveNoPrice) / 10_000_000n;
 
+      // Determine maker/taker based on FIFO (earlier order = maker)
+      // YES is maker if it came first or at same time (<=), NO is maker only if strictly earlier (<)
+      const yesTime = yesOrder.created_at;
+      const noTime = noOrder.created_at;
+      const yesMakerOrTaker = determineMakerOrTaker(yesTime, noTime);
+      const noMakerOrTaker: MakerOrTaker = noTime < yesTime ? 'maker' : 'taker';
+
       matches.push({
         yesOrder,
         noOrder,
@@ -1221,6 +1318,8 @@ export async function findCrossBookMatches(marketId: string): Promise<DbMintingM
         effectiveNoPrice,
         yesMusdAmount,
         noMusdAmount,
+        yesMakerOrTaker,
+        noMakerOrTaker,
         priceImprovement,
       });
     }
@@ -1232,6 +1331,62 @@ export async function findCrossBookMatches(marketId: string): Promise<DbMintingM
   console.log(`[DB] findCrossBookMatches: found ${matches.length} potential match(es)`);
 
   return matches;
+}
+
+/**
+ * Check if a new order would match immediately (used for pre-flight fee type check)
+ *
+ * For BuyOrders, cross-book matching happens when:
+ * - YES BUY + NO BUY prices sum to >= $1.00
+ *
+ * This function checks if there are existing orders on the opposite side
+ * that would create a match at the given price.
+ *
+ * @param marketId - Market to check
+ * @param tokenType - Token type of the NEW order ('yes' or 'no')
+ * @param price - Price of the NEW order (in PRICE_SCALE, 100_000_000 = $1.00)
+ * @returns true if matching orders exist (new order will be TAKER), false if not (new order will be MAKER)
+ */
+export async function checkForCrossBookMatch(
+  marketId: string,
+  tokenType: 'yes' | 'no',
+  price: bigint
+): Promise<boolean> {
+  await ensureDb();
+
+  const PRICE_SCALE = 100_000_000n;
+
+  // Calculate the minimum price needed on the opposite side for a match
+  // If new order is YES @ $0.55, we need NO @ >= $0.45 ($1.00 - $0.55)
+  const oppositeTokenType = tokenType === 'yes' ? 'no' : 'yes';
+  const minOppositePrice = PRICE_SCALE - price;
+
+  // Query for active BUY orders on the opposite side with sufficient price
+  // Include 'intent' orders (not yet confirmed) so new intents see them and get correct fee type
+  const now = Date.now();
+  const matchingOrder = await ordersCollection.findOne({
+    marketId,
+    side: 'buy',
+    tokenType: oppositeTokenType,
+    $or: [
+      // Confirmed orders with covenant locks
+      { status: { $in: ['open', 'partial'] as const }, lockTxid: { $ne: null } },
+      // Intent orders that haven't expired yet
+      { status: 'intent' as const, intentExpiresAt: { $gt: now } },
+    ],
+  });
+
+  if (!matchingOrder) {
+    return false;
+  }
+
+  // Check if the price is sufficient (compare as BigInt since stored as string)
+  const oppositePrice = BigInt(matchingOrder.price);
+  const hasMatch = oppositePrice >= minOppositePrice;
+
+  console.log(`[DB] checkForCrossBookMatch: ${tokenType} @ ${price}, opposite ${oppositeTokenType} @ ${oppositePrice}, minNeeded: ${minOppositePrice}, hasMatch: ${hasMatch}`);
+
+  return hasMatch;
 }
 
 /**
@@ -1253,13 +1408,143 @@ export async function getPendingLockOrders(marketId: string): Promise<Order[]> {
 
 export async function deleteOrder(id: string): Promise<boolean> {
   await ensureDb();
-  
+
   const result = await ordersCollection.deleteOne({ _id: id });
   if (result.deletedCount > 0) {
     console.log(`[DB] Deleted order: ${id}`);
     return true;
   }
   return false;
+}
+
+// =============================================================================
+// Intent Functions (Atomic Lock+Submit)
+// =============================================================================
+
+/**
+ * Create an order intent (reserves a slot for fee-type determination).
+ * Intent orders are visible to checkForCrossBookMatch() but not matchable.
+ */
+export async function createIntent(params: {
+  id: string;
+  marketId: string;
+  side: 'buy' | 'sell';
+  tokenType: 'yes' | 'no';
+  amount: string;
+  price: string;
+  maker: string;
+  makerPk: string;
+  feeType: 'maker' | 'taker';
+  requiredMusd: string;
+  expiresAt: number;
+}): Promise<Order> {
+  await ensureDb();
+
+  const now = Date.now();
+  const doc: OrderDoc = {
+    _id: params.id,
+    marketId: params.marketId,
+    side: params.side,
+    tokenType: params.tokenType,
+    amount: params.amount,
+    price: params.price,
+    maker: params.maker,
+    makerPk: params.makerPk,
+    signature: '',           // Set on confirm
+    nonce: '',               // Set on confirm
+    expiry: 0,               // Set on confirm
+    status: 'intent',
+    filledAmount: '0',
+    createdAt: now,
+    lastFilledAt: null,
+    cancelledAt: null,
+    // Covenant fields (set on confirm)
+    lockTxid: null,
+    lockVout: null,
+    covenantAddress: null,
+    covenantType: null,
+    makerPkh: null,
+    covenantTokenCategory: null,
+    // Intent fields
+    intentExpiresAt: params.expiresAt,
+    intentFeeType: params.feeType,
+    intentRequiredMusd: params.requiredMusd,
+  };
+
+  await ordersCollection.insertOne(doc);
+  console.log(`[DB] Created intent: ${params.id} (${params.tokenType.toUpperCase()} ${params.side.toUpperCase()}) feeType=${params.feeType} expires=${new Date(params.expiresAt).toISOString()}`);
+  return docToOrder(doc);
+}
+
+/**
+ * Confirm an intent by providing covenant proof. Transitions status from 'intent' to 'open'.
+ * Returns null if intent not found, expired, or already confirmed.
+ */
+export async function confirmIntent(
+  id: string,
+  covenantData: {
+    lockTxid: string;
+    lockVout: number;
+    covenantAddress: string;
+    covenantType: 'buy' | 'sell';
+    makerPkh: string;
+    covenantTokenCategory?: string;
+    signature: string;
+    nonce: string;
+    expiry: number;
+  }
+): Promise<{ order: Order | null; error?: string }> {
+  await ensureDb();
+
+  const doc = await ordersCollection.findOne({ _id: id }) as OrderDoc | null;
+  if (!doc) {
+    return { order: null, error: 'INTENT_NOT_FOUND' };
+  }
+  if (doc.status !== 'intent') {
+    return { order: null, error: 'INTENT_ALREADY_CONFIRMED' };
+  }
+  if (doc.intentExpiresAt && doc.intentExpiresAt < Date.now()) {
+    // Clean up expired intent
+    await ordersCollection.deleteOne({ _id: id });
+    return { order: null, error: 'INTENT_EXPIRED' };
+  }
+
+  await ordersCollection.updateOne(
+    { _id: id, status: 'intent' },
+    {
+      $set: {
+        status: 'open',
+        lockTxid: covenantData.lockTxid,
+        lockVout: covenantData.lockVout,
+        covenantAddress: covenantData.covenantAddress,
+        covenantType: covenantData.covenantType,
+        makerPkh: covenantData.makerPkh,
+        covenantTokenCategory: covenantData.covenantTokenCategory ?? null,
+        signature: covenantData.signature,
+        nonce: covenantData.nonce,
+        expiry: covenantData.expiry,
+      },
+    }
+  );
+
+  const updatedDoc = await ordersCollection.findOne({ _id: id }) as OrderDoc;
+  console.log(`[DB] Confirmed intent: ${id} → open [covenant: ${covenantData.lockTxid}:${covenantData.lockVout}]`);
+  return { order: docToOrder(updatedDoc) };
+}
+
+/**
+ * Remove expired intents. Called periodically by background cleanup.
+ * @returns Number of intents removed
+ */
+export async function cleanExpiredIntents(): Promise<number> {
+  await ensureDb();
+
+  const result = await ordersCollection.deleteMany({
+    status: 'intent',
+    intentExpiresAt: { $lt: Date.now() },
+  });
+
+  return result.deletedCount;
 }
 
 export async function getPendingMarketOrders(marketId: string): Promise<{ yesOrders: Order[]; noOrders: Order[] }> {
@@ -1801,6 +2086,174 @@ export async function getMarketsWithoutDerivation(): Promise<Market[]> {
     .toArray() as MarketDoc[];
 
   return docs.map(docToMarket);
+}
+
+// =============================================================================
+// Trading Fees Functions
+// =============================================================================
+
+/**
+ * Record trading fees collected from a match
+ *
+ * Called after a successful distribution to track maker/taker fees.
+ */
+export async function recordTradingFees(
+  marketId: string,
+  match: DbMintingMatch,
+  yesFee: bigint,
+  noFee: bigint,
+): Promise<void> {
+  await ensureDb();
+
+  const doc: TradingFeeDoc = {
+    marketId,
+    yesOrderId: match.yesOrder.id,
+    noOrderId: match.noOrder.id,
+    yesFeeAmount: yesFee.toString(),
+    noFeeAmount: noFee.toString(),
+    yesMakerOrTaker: match.yesMakerOrTaker,
+    noMakerOrTaker: match.noMakerOrTaker,
+    createdAt: Date.now(),
+  };
+
+  await tradingFeesCollection.insertOne(doc);
+  console.log(
+    `[DB] Recorded trading fees: YES ${yesFee} (${match.yesMakerOrTaker}), ` +
+    `NO ${noFee} (${match.noMakerOrTaker}), market ${marketId}`
+  );
+}
+
+/**
+ * Get total fees collected for a market
+ */
+export async function getTotalFeesForMarket(marketId: string): Promise<{ totalYesFees: bigint; totalNoFees: bigint; totalFees: bigint }> {
+  await ensureDb();
+
+  const docs = await tradingFeesCollection.find({ marketId }).toArray() as TradingFeeDoc[];
+
+  let totalYesFees = 0n;
+  let totalNoFees = 0n;
+
+  for (const doc of docs) {
+    totalYesFees += BigInt(doc.yesFeeAmount);
+    totalNoFees += BigInt(doc.noFeeAmount);
+  }
+
+  return {
+    totalYesFees,
+    totalNoFees,
+    totalFees: totalYesFees + totalNoFees,
+  };
+}
+
+/**
+ * Get all trading fees (for analytics/reporting)
+ */
+export async function getAllTradingFees(): Promise<TradingFee[]> {
+  await ensureDb();
+
+  const docs = await tradingFeesCollection.find({}).sort({ createdAt: -1 }).toArray() as TradingFeeDoc[];
+
+  return docs.map(doc => ({
+    id: doc._id?.toString() || '',
+    market_id: doc.marketId,
+    yes_order_id: doc.yesOrderId,
+    no_order_id: doc.noOrderId,
+    yes_fee_amount: doc.yesFeeAmount,
+    no_fee_amount: doc.noFeeAmount,
+    yes_maker_or_taker: doc.yesMakerOrTaker,
+    no_maker_or_taker: doc.noMakerOrTaker,
+    created_at: doc.createdAt,
+  }));
+}
+
+// =============================================================================
+// Redemption Fee Tracking (Flat Fee Model)
+// =============================================================================
+
+/**
+ * Record redemption fee collected
+ *
+ * Called after successful redemption to track fees for analytics.
+ */
+export async function recordRedemptionFee(
+  marketId: string,
+  userAddress: string,
+  tokenType: 'yes' | 'no',
+  tokensRedeemed: bigint,
+  grossPayout: bigint,
+  feeAmount: bigint,
+  feeRate: number,
+  netPayout: bigint,
+  redemptionTxid: string,
+): Promise<void> {
+  await ensureDb();
+
+  const doc: RedemptionFeeDoc = {
+    marketId,
+    userAddress,
+    tokenType,
+    tokensRedeemed: tokensRedeemed.toString(),
+    grossPayout: grossPayout.toString(),
+    feeAmount: feeAmount.toString(),
+    feeRate,
+    netPayout: netPayout.toString(),
+    redemptionTxid,
+    createdAt: Date.now(),
+  };
+
+  await redemptionFeesCollection.insertOne(doc);
+
+  console.log(
+    `[DB] Recorded redemption fee: ${userAddress} redeemed ${tokensRedeemed} ${tokenType.toUpperCase()}, ` +
+    `gross ${grossPayout}, fee ${feeAmount} (${feeRate * 100}%), market ${marketId}`
+  );
+}
+
+/**
+ * Get total redemption fees collected for a market
+ */
+export async function getTotalRedemptionFeesForMarket(marketId: string): Promise<{
+  totalFees: bigint;
+  redemptionCount: number;
+}> {
+  await ensureDb();
+
+  const docs = await redemptionFeesCollection.find({ marketId }).toArray();
+
+  let totalFees = 0n;
+
+  for (const doc of docs) {
+    totalFees += BigInt(doc.feeAmount);
+  }
+
+  return {
+    totalFees,
+    redemptionCount: docs.length,
+  };
+}
+
+/**
+ * Get all redemption fees for a user
+ */
+export async function getRedemptionFeesByUser(userAddress: string): Promise<RedemptionFee[]> {
+  await ensureDb();
+
+  const docs = await redemptionFeesCollection.find({ userAddress }).sort({ createdAt: -1 }).toArray();
+
+  return docs.map(doc => ({
+    id: doc._id?.toString() || '',
+    market_id: doc.marketId,
+    user_address: doc.userAddress,
+    token_type: doc.tokenType,
+    tokens_redeemed: doc.tokensRedeemed,
+    gross_payout: doc.grossPayout,
+    fee_amount: doc.feeAmount,
+    fee_rate: doc.feeRate,
+    net_payout: doc.netPayout,
+    redemption_txid: doc.redemptionTxid,
+    created_at: doc.createdAt,
+  }));
 }
 
 // Initialize on module load
