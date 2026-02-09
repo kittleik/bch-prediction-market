@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Market } from '../types';
 import { useWallet } from '../src/wallet';
 import { useCovenantLocking } from '../src/wallet/useCovenantLocking';
@@ -12,6 +12,7 @@ const MUSD_SCALE = 1000000n;
 
 interface StrandedOrdersPanelProps {
   market: Market;
+  relatedMarkets?: Market[];
   liveMarketId?: string;
   yesTokenCategory?: string;
   noTokenCategory?: string;
@@ -35,12 +36,15 @@ function formatMusd(amount: string): string {
 
 const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
   market,
+  relatedMarkets = [],
   liveMarketId,
   yesTokenCategory,
   noTokenCategory,
 }) => {
   const { isConnected, address, tokenAddress } = useWallet();
-  const { cancelOrderUserSigned, lockStep: cancelStep } = useCovenantLocking();
+  const { cancelOrderUserSigned, lockStep: cancelStep, lockError: cancelError } = useCovenantLocking();
+
+  const allMarkets = useMemo(() => [market, ...relatedMarkets], [market, relatedMarkets]);
 
   const [strandedOrders, setStrandedOrders] = useState<FillableOrder[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -78,20 +82,28 @@ const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
   // Handle order cancellation
   const handleCancelOrder = useCallback(
     async (order: FillableOrder) => {
+      console.log('[StrandedOrdersPanel] handleCancelOrder called', { orderId: order.orderId, tokenType: order.tokenType });
       setOrderToCancel(null);
 
-      const tokenCategory = order.tokenType === 'YES' ? yesTokenCategory : noTokenCategory;
+      // Look up the correct market for this order (may differ from current page in multi-outcome)
+      const orderMarket = allMarkets.find(m => m.id === order.marketId);
+      const tokenCategory = order.tokenType === 'YES'
+        ? (orderMarket?.yesCategoryTxid ?? yesTokenCategory)
+        : (orderMarket?.noCategoryTxid ?? noTokenCategory);
       if (!tokenCategory) {
         console.error('[StrandedOrdersPanel] Cannot cancel order: token category not available');
         return;
       }
 
       setCancellingOrderId(order.orderId);
+      const orderWalletPkh = orderMarket?.walletPublicKeyHash ?? market.walletPublicKeyHash;
       try {
-        const result = await cancelOrderUserSigned(order, tokenCategory);
+        const result = await cancelOrderUserSigned(order, tokenCategory, orderWalletPkh);
         if (result.success) {
           console.log('[StrandedOrdersPanel] Order cancelled successfully:', result.txid);
           setStrandedOrders((prev) => prev.filter((o) => o.orderId !== order.orderId));
+        } else {
+          console.error('[StrandedOrdersPanel] Cancel returned failure');
         }
       } catch (err) {
         console.error('[StrandedOrdersPanel] Cancel error:', err);
@@ -99,7 +111,7 @@ const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
         setCancellingOrderId(null);
       }
     },
-    [cancelOrderUserSigned, yesTokenCategory, noTokenCategory]
+    [cancelOrderUserSigned, yesTokenCategory, noTokenCategory, allMarkets, market.walletPublicKeyHash]
   );
 
   // Don't render if not connected, loading, or no stranded orders
@@ -139,6 +151,13 @@ const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Error Banner */}
+        {cancelError && !cancellingOrderId && (
+          <div className="px-4 py-2 bg-rose-900/20 border-b border-rose-800/30 text-rose-400 text-sm">
+            {cancelError}
+          </div>
+        )}
 
         {/* Orders List */}
         <div className="divide-y divide-slate-700/50">

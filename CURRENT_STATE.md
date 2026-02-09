@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** February 6, 2026
+**Last Updated:** February 9, 2026
 **Status:** 🚧 In Development - Core functionality working on Chipnet
 **Network:** Chipnet (testnet)
 **Payment:** MUSD Stablecoin (CashToken)
@@ -590,6 +590,22 @@ npm run mint:tmusd
   - Multi-MUSD-UTXO support: redemption TX gathers fragmented MUSD from market wallet
   - Retry logic for mempool propagation between consolidation and redemption
   - Single UTXO path unchanged (1 signature, no consolidation step)
+- [x] **Multi-Outcome Order Cancel** — Cancel orders from any linked submarket correctly
+  - Uses order's market-specific `walletPublicKeyHash` and `tokenCategory` (not current page's)
+  - StrandedOrdersPanel and MarketTabs both support multi-outcome cancel
+  - Coordinator cancel endpoint uses MarketManager wallet lookup by `marketId`
+- [x] **WalletConnect Covenant Signing Fix** — Proper Cashonize integration for user-signed cancel
+  - `contract` field with `artifact.contractName`, `redeemScript`, and `abiFunction` for covenant detection
+  - P2SH32 `lockingBytecode` (35 bytes) instead of redeemScript
+  - Unlocking bytecode template with sig/pubkey placeholders + function selector + redeemScript push
+  - Eliminates `rebuildTxWithFunctionSelector` post-processing hack
+- [x] **Public Key Recovery from Blockchain** — No more wallet reconnect required after page refresh
+  - Extracts compressed public key from on-chain P2PKH inputs in lock TX
+  - Falls back to address history search (handles partial-fill scenarios)
+  - Avoids `signMessage` which corrupts WalletConnect session before `signTransaction`
+- [x] **CashScript RedeemScript Fix** — Correct bytecode extraction for covenant signing
+  - `hexToBin(contract.bytecode)` instead of `Uint8Array.from(contract.redeemScript)`
+  - `contract.redeemScript` is a Script ops array; `Uint8Array.from()` silently corrupts data pushes
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -927,6 +943,64 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 9, 2026: Multi-Outcome Cancel & WalletConnect Covenant Signing Fix
+
+**Fix: Multi-Outcome Order Cancel (Critical)**
+
+Cancelling orders placed on linked market submarkets was failing because the cancel logic used the current page's token category and coordinator PKH instead of the order's originating market. For example, viewing "Trump wins?" and cancelling an order placed on "Biden wins?" would reconstruct the wrong covenant address.
+
+**Root Cause:** `cancelOrderUserSigned()` and `cancelOrderFromApi()` used global coordinator config and the current page's `yesTokenCategory`/`noTokenCategory`, but each linked submarket has its own token categories and HD wallet (with unique `walletPublicKeyHash`).
+
+**Fix:**
+1. `MarketTabs` and `StrandedOrdersPanel` now look up `orderMarket = allMarkets.find(m => m.id === order.marketId)` and pass the order's market-specific `walletPublicKeyHash` and `tokenCategory`
+2. `cancelOrderUserSigned()` and `cancelOrderFromApi()` accept optional `marketCoordinatorPkh` parameter
+3. Coordinator `POST /cancel` endpoint accepts `marketId`, looks up `getMarketWallet(marketId)` for correct signing key
+
+**Fix: WalletConnect Covenant Signing (Critical)**
+
+User-signed covenant cancel was failing because the WalletConnect transaction was incorrectly structured for Cashonize's signing pipeline.
+
+**Previous Approach (broken):** Empty `unlockingBytecode`, redeemScript as `lockingBytecode`, then post-process signed TX with `rebuildTxWithFunctionSelector()` to inject function selector.
+
+**New Approach (correct):** Provide Cashonize with everything it needs:
+- `lockingBytecode`: P2SH32 hash (35 bytes) — the actual on-chain script
+- `unlockingBytecode`: Complete template with `0x41`+65-zero sig placeholder, `0x21`+33-zero pubkey placeholder, `OP_2` function selector, and `OP_PUSHDATA2` redeemScript push
+- `contract` field: `{ artifact: { contractName: 'BuyOrder' }, redeemScript, abiFunction: { name: 'cancel', inputs: [...] } }`
+- `valueSatoshis` and `token.amount` as BigInt (Cashonize expects `<bigint: Nn>` format)
+
+Cashonize's `wcSigning.ts` detects the `contract.artifact.contractName`, scans `unlockingBytecode` for sig/pubkey placeholders, replaces them with actual values, and uses `contract.redeemScript` as `coveredBytecode` for sighash computation.
+
+**Fix: Public Key Recovery from Blockchain (Moderate)**
+
+After page refresh, WalletConnect session restores addresses but loses the cached public key. Previously required wallet reconnect. Now extracts the compressed public key from on-chain transaction inputs:
+
+1. Fetches the order's `lockTxid` raw transaction
+2. Decodes and scans P2PKH inputs for `<push 0x21> <33-byte compressed pubkey>`
+3. Verifies `hash160(pubkey) === expectedPKH` from the user's address
+4. Falls back to searching last 10 TXs in address history (handles partial fills where `lockTxid` points to a coordinator TX)
+
+**Fix: CashScript RedeemScript Corruption (Critical)**
+
+`Uint8Array.from(contract.redeemScript)` was silently producing corrupted bytecode. CashScript's `contract.redeemScript` is a Script ops array (opcodes + Uint8Array data pushes), NOT raw bytecode. `Uint8Array.from()` converts Uint8Array data push objects to `0`, destroying the contract bytecode. Fixed to use `hexToBin(contract.bytecode)` which returns actual raw bytecode.
+
+**Fix: Linked Market Genesis UTXO Selection (Minor)**
+
+During linked market creation, the funding UTXO filter excluded UTXOs by txid alone (`u.txid !== yesPreGenesisTxid`). This incorrectly excluded change outputs from pre-genesis TXs. Fixed to filter by txid+vout pair (`!(u.txid === yesPreGenesisTxid && u.vout === 0)`).
+
+**Files Changed:**
+- `components/MarketDetail.tsx` — Pass `relatedMarkets` to StrandedOrdersPanel
+- `components/MarketTabs.tsx` — Multi-outcome cancel with order market lookup
+- `components/StrandedOrdersPanel.tsx` — Multi-outcome cancel, error banner, `relatedMarkets` prop
+- `src/services/frontendActiveOrderService.ts` — Proper Cashonize WC transaction structure, redeemScript fix
+- `src/wallet/useCovenantLocking.ts` — Public key recovery, market-specific PKH, removed `rebuildTxWithFunctionSelector`
+- `src/coordinator/routes/orders.ts` — MarketManager wallet lookup for cancel
+- `src/coordinator/routes/linkedMarkets.ts` — UTXO filter by txid+vout
+- `src/services/coordinatorApi.ts` — Added `marketId` to cancel request
+- `tsconfig.json` — Added incremental builds, proper include/exclude
+- `package.json` — Added `@types/react`
+
+---
 
 ### February 6, 2026: Batch Redemption (Consolidate + Redeem)
 
@@ -1646,4 +1720,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: February 6, 2026*
+*Report generated: February 9, 2026*

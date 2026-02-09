@@ -114,17 +114,21 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     // Close the confirmation dialog
     setOrderToCancel(null);
 
-    // Determine the token category based on the order's token type
-    const tokenCategory = order.tokenType === 'YES' ? yesTokenCategory : noTokenCategory;
+    // Look up the correct market for this order (may differ from current page in multi-outcome)
+    const orderMarket = allMarkets.find(m => m.id === order.marketId);
+    const tokenCategory = order.tokenType === 'YES'
+      ? (orderMarket?.yesCategoryTxid ?? yesTokenCategory)
+      : (orderMarket?.noCategoryTxid ?? noTokenCategory);
     if (!tokenCategory) {
       console.error('[MarketTabs] Cannot cancel order: token category not available');
       return;
     }
 
     setCancellingOrderId(order.orderId);
-    console.log('[MarketTabs] Starting user-signed cancel for order:', order.orderId, 'tokenCategory:', tokenCategory);
+    const orderWalletPkh = orderMarket?.walletPublicKeyHash ?? market.walletPublicKeyHash;
+    console.log('[MarketTabs] Starting user-signed cancel for order:', order.orderId, 'tokenCategory:', tokenCategory, 'orderMarketId:', order.marketId, 'walletPkh:', orderWalletPkh);
     try {
-      const result = await cancelOrderUserSigned(order, tokenCategory);
+      const result = await cancelOrderUserSigned(order, tokenCategory, orderWalletPkh);
       if (result.success) {
         console.log('[MarketTabs] Order cancelled successfully:', result.txid);
         // Remove the cancelled order from the list
@@ -138,7 +142,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
     } finally {
       setCancellingOrderId(null);
     }
-  }, [cancelOrderUserSigned, yesTokenCategory, noTokenCategory]);
+  }, [cancelOrderUserSigned, yesTokenCategory, noTokenCategory, allMarkets, market.walletPublicKeyHash]);
 
   // Fetch user's active orders for this market (aggregates across all submarkets for multi-outcome)
   const fetchMyOrders = useCallback(async () => {

@@ -418,6 +418,7 @@ export interface CancelCovenantOrderRequest {
   covenantType: 'buy' | 'sell';
   lockTxid: string;
   lockVout: number;
+  marketId?: string;
   covenantParams: {
     makerPkh: string;
     tokenCategory: string;

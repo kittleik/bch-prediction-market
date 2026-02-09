@@ -21,6 +21,7 @@ import BuyOrderArtifact from '../../../artifacts/BuyOrder.json' with { type: 'js
 import SellOrderArtifact from '../../../artifacts/SellOrder.json' with { type: 'json' };
 import { getFeeWalletPkhBytes } from '../../config/feeWallet.js';
 import { TRADING_FEES } from '../../config/fees.js';
+import { getMarketWallet } from '../state.js';
 
 export const orderRoutes = new Hono();
 
@@ -41,7 +42,11 @@ orderRoutes.post('/cancel', async (c) => {
       lockTxid,     // Transaction ID of the locked covenant
       lockVout,     // Output index of the covenant
       covenantParams, // Original covenant parameters
+      marketId,     // Optional: market ID for MarketManager wallet lookup
     } = body;
+
+    // Use market-specific wallet if marketId provided, otherwise global coordinator
+    const wallet = marketId ? getMarketWallet(marketId) : coordinator;
 
     console.log('[Coordinator] Cancel order request:');
     console.log(`  Type: ${covenantType}`);
@@ -64,7 +69,7 @@ orderRoutes.post('/cancel', async (c) => {
     const tokenCategory = hexToBin(covenantParams.tokenCategory);
     const pricePerToken = BigInt(covenantParams.pricePerToken);
     const musdCategory = hexToBin(covenantParams.musdCategory);
-    const coordinatorPkh = coordinator.publicKeyHash;
+    const coordinatorPkh = wallet.publicKeyHash;
 
     const feeRecipientPkh = getFeeWalletPkhBytes();
     let contract: Contract;
@@ -124,7 +129,7 @@ orderRoutes.post('/cancel', async (c) => {
     // Get coordinator's BCH UTXOs for fees
     // IMPORTANT: Use the SMALLEST sufficient UTXO because the contract only allows
     // 1 output (no change). Everything from inputs minus output becomes miner fee!
-    const coordUtxos = await provider.getUtxos(coordinator.tokenAddress);
+    const coordUtxos = await provider.getUtxos(wallet.tokenAddress);
     const bchUtxos = coordUtxos
       .filter((u) => !u.token && u.satoshis >= 2000n)
       .sort((a, b) => Number(a.satoshis - b.satoshis)); // Sort ascending by size
@@ -135,7 +140,7 @@ orderRoutes.post('/cancel', async (c) => {
     }
 
     // Build and send the cancel transaction using coordinatorCancel
-    const sigTemplate = new SignatureTemplate(coordinator.privateKey);
+    const sigTemplate = new SignatureTemplate(wallet.privateKey);
 
     // Build maker's token address for output
     const makerTokenAddressResult = encodeCashAddress({
@@ -157,7 +162,7 @@ orderRoutes.post('/cancel', async (c) => {
     // Add the covenant input with coordinatorCancel unlock
     txBuilder.addInput(
       covenantUtxo,
-      contract.unlock.coordinatorCancel(coordinator.publicKey, sigTemplate)
+      contract.unlock.coordinatorCancel(wallet.publicKey, sigTemplate)
     );
 
     // Add fee input (coordinator's BCH)

@@ -359,7 +359,8 @@ linkedMarketRoutes.post('/', async (c) => {
 
         const fundingUtxo = allUtxos.find(u =>
           !u.token && u.satoshis >= 10000n &&
-          u.txid !== yesPreGenesisTxid && u.txid !== noPreGenesisTxid
+          !(u.txid === yesPreGenesisTxid && u.vout === 0) &&
+          !(u.txid === noPreGenesisTxid && u.vout === 0)
         );
         if (!fundingUtxo) {
           return c.json({ error: `Market wallet needs BCH for market ${i} genesis` }, 500);

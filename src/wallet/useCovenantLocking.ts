@@ -11,7 +11,7 @@
 
 import { useState, useCallback, useMemo } from 'react';
 import { ElectrumNetworkProvider, type Utxo } from 'cashscript';
-import { cashAddressToLockingBytecode, binToHex } from '@bitauth/libauth';
+import { cashAddressToLockingBytecode, binToHex, hexToBin, hash160, decodeTransaction, sha256 } from '@bitauth/libauth';
 import { useWallet } from './WalletContext';
 import { getElectrumProvider, toTokenAddress } from './electrum';
 import { recordCovenantCancel, type FillableOrder } from '../services/orderBookApi';
@@ -32,7 +32,6 @@ import {
   buildLockBuyOrderTransaction,
   buildLockSellOrderTransaction,
   buildCancelActiveOrderTransaction,
-  rebuildTxWithFunctionSelector,
   calculateMusdForBuyOrder,
   getUserTokenUtxos,
   findBestTokenUtxo,
@@ -159,10 +158,10 @@ export interface CovenantLockingState {
   lockSellOrder: (params: ActiveOrderLockParams) => Promise<SellOrderLockResult | null>;
   /** Cancel an active order and reclaim funds */
   cancelActiveOrder: (result: BuyOrderLockResult | SellOrderLockResult) => Promise<boolean>;
-  /** Cancel an order from API data via coordinator (legacy) */
-  cancelOrderFromApi: (order: FillableOrder, tokenCategory: string) => Promise<{ success: boolean; txid?: string }>;
+  /** Cancel an order from API data via coordinator */
+  cancelOrderFromApi: (order: FillableOrder, tokenCategory: string, marketId?: string, marketCoordinatorPkh?: string) => Promise<{ success: boolean; txid?: string }>;
   /** Cancel an order using user signing - preferred, user pays BCH fee (~800 sats), no coordinator involvement */
-  cancelOrderUserSigned: (order: FillableOrder, tokenCategory: string) => Promise<{ success: boolean; txid?: string }>;
+  cancelOrderUserSigned: (order: FillableOrder, tokenCategory: string, marketCoordinatorPkh?: string) => Promise<{ success: boolean; txid?: string }>;
 
   // === Utilities ===
   /** Refresh MUSD balance */
@@ -187,6 +186,88 @@ export interface CovenantLockingState {
 
 /** Minimum BCH for fee UTXO */
 const MIN_FEE_BCH = 5000n;
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/**
+ * Extract compressed public key from a P2PKH input in a raw transaction.
+ * P2PKH unlocking bytecode: <push sig_len> <sig> <push 0x21> <33-byte compressed pubkey>
+ * Verifies the extracted key hashes to the expected address.
+ */
+function extractPublicKeyFromP2PKH(rawTxHex: string, expectedAddress: string): string | null {
+  const txBin = hexToBin(rawTxHex);
+  const decoded = decodeTransaction(txBin);
+  if (typeof decoded === 'string') {
+    console.error('[extractPubKey] Failed to decode TX:', decoded);
+    return null;
+  }
+
+  // Extract expected PKH from address
+  const lockResult = cashAddressToLockingBytecode(expectedAddress);
+  if (typeof lockResult === 'string') {
+    console.error('[extractPubKey] Failed to parse address:', lockResult);
+    return null;
+  }
+  const expectedPkh = binToHex(lockResult.bytecode.slice(3, 23));
+  console.log(`[extractPubKey] Looking for PKH ${expectedPkh} in ${decoded.inputs.length} inputs`);
+
+  for (let i = 0; i < decoded.inputs.length; i++) {
+    const script = decoded.inputs[i].unlockingBytecode;
+    console.log(`[extractPubKey] Input ${i}: unlockingBytecode length=${script.length}, hex=${binToHex(script).substring(0, 40)}...`);
+    if (script.length < 34) { console.log(`[extractPubKey] Input ${i}: too short`); continue; }
+    // Last 33 bytes should be the compressed pubkey, preceded by push opcode 0x21
+    const pushByte = script[script.length - 33 - 1];
+    if (pushByte !== 0x21) { console.log(`[extractPubKey] Input ${i}: push byte=${pushByte.toString(16)}, expected 0x21`); continue; }
+    const pubkeyBytes = script.slice(script.length - 33);
+    if (pubkeyBytes[0] !== 0x02 && pubkeyBytes[0] !== 0x03) { console.log(`[extractPubKey] Input ${i}: not a compressed pubkey (first byte ${pubkeyBytes[0].toString(16)})`); continue; }
+    // Verify pubkey hashes to expected address
+    const pkh = hash160(pubkeyBytes);
+    const pkhHex = binToHex(pkh);
+    console.log(`[extractPubKey] Input ${i}: found pubkey, PKH=${pkhHex}, expected=${expectedPkh}`);
+    if (pkhHex === expectedPkh) {
+      return binToHex(pubkeyBytes);
+    }
+  }
+  return null;
+}
+
+/**
+ * Search the user's address transaction history for their public key.
+ * Falls back to this when order.lockTxid doesn't contain the user's key
+ * (e.g., after partial fills where lockTxid points to a coordinator TX).
+ */
+async function extractPublicKeyFromHistory(
+  provider: ElectrumNetworkProvider,
+  address: string,
+): Promise<string | null> {
+  const lockResult = cashAddressToLockingBytecode(address);
+  if (typeof lockResult === 'string') return null;
+  // Electrum scripthash: sha256(lockingBytecode) reversed
+  const scriptHash = sha256.hash(lockResult.bytecode);
+  const scriptHashHex = binToHex(scriptHash.reverse());
+
+  const history = await provider.performRequest(
+    'blockchain.scripthash.get_history',
+    scriptHashHex,
+  ) as Array<{ tx_hash: string; height: number }>;
+
+  if (!history || history.length === 0) return null;
+  console.log(`[extractPubKey] Searching ${history.length} TXs in address history`);
+
+  // Try most recent TXs first (more likely to succeed quickly)
+  for (const entry of [...history].reverse().slice(0, 10)) {
+    try {
+      const rawTx = await provider.getRawTransaction(entry.tx_hash);
+      const pubkey = extractPublicKeyFromP2PKH(rawTx, address);
+      if (pubkey) return pubkey;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
 
 // =============================================================================
 // Hook
@@ -598,15 +679,12 @@ export function useCovenantLocking(): CovenantLockingState {
         throw new Error('Cancel transaction signing was rejected');
       }
 
-      // Extract signature and rebuild with function selector
-      console.log('[CovenantLocking] Step 2: Extracting signature and adding function selector...');
-      const modifiedTxHex = rebuildTxWithFunctionSelector(signResult.signedTransaction, 2); // 2 = cancel()
-
+      // Signed TX already has correct unlocking bytecode — Cashonize replaced
+      // sig/pubkey placeholders in-place, preserving function selector + redeemScript push
       setLockStep('broadcasting');
-      console.log('[CovenantLocking] Step 3: Broadcasting modified transaction...');
+      console.log('[CovenantLocking] Step 2: Broadcasting signed transaction...');
 
-      // Broadcast the modified transaction
-      const txid = await provider.sendRawTransaction(modifiedTxHex);
+      const txid = await provider.sendRawTransaction(signResult.signedTransaction);
       console.log('[CovenantLocking] Broadcast successful, txid:', txid);
 
       setLockStep('confirming');
@@ -634,7 +712,9 @@ export function useCovenantLocking(): CovenantLockingState {
   // ==========================================================================
   const cancelOrderFromApi = useCallback(async (
     order: FillableOrder,
-    tokenCategory: string
+    tokenCategory: string,
+    marketId?: string,
+    marketCoordinatorPkh?: string,
   ): Promise<{ success: boolean; txid?: string }> => {
     if (!wallet.isConnected || !wallet.addresses[0]) {
       setLockError('Wallet not connected');
@@ -670,11 +750,17 @@ export function useCovenantLocking(): CovenantLockingState {
       // Extract PKH from locking bytecode (skip OP_DUP OP_HASH160 <push 20> prefix and OP_EQUALVERIFY OP_CHECKSIG suffix)
       const makerPkh = binToHex(makerLockingResult.bytecode.slice(3, 23));
 
-      // Get MUSD category and coordinator config
+      // Get MUSD category and coordinator config (skip config fetch if market-specific PKH provided)
       const [musdCategoryTxid, coordConfig] = await Promise.all([
         getMusdCategory(),
-        getCoordinatorConfig(),
+        marketCoordinatorPkh ? Promise.resolve(null) : getCoordinatorConfig(),
       ]);
+
+      // Use market-specific PKH if provided, otherwise fall back to global config
+      const effectiveCoordinatorPkh = marketCoordinatorPkh ?? coordConfig?.coordinatorPkh;
+      if (!effectiveCoordinatorPkh) {
+        throw new Error('Could not determine coordinator PKH for cancel');
+      }
 
       // Helper to convert category from txid (BE) to bytes (LE) format
       const reverseHex = (hex: string): string => hex.match(/../g)!.reverse().join('');
@@ -688,7 +774,7 @@ export function useCovenantLocking(): CovenantLockingState {
       console.log(`  tokenCategory (LE): ${tokenCategoryLE}`);
       console.log(`  musdCategory (BE): ${musdCategoryTxid}`);
       console.log(`  musdCategory (LE): ${musdCategoryLE}`);
-      console.log(`  coordinatorPkh: ${coordConfig.coordinatorPkh}`);
+      console.log(`  coordinatorPkh: ${effectiveCoordinatorPkh} (market-specific: ${!!marketCoordinatorPkh})`);
 
       // Build covenant params with LE format categories and coordinator PKH
       const covenantParams = order.covenantType === 'buy'
@@ -698,7 +784,7 @@ export function useCovenantLocking(): CovenantLockingState {
             pricePerToken: order.price,
             makerTokenPkh: makerPkh,
             musdCategory: musdCategoryLE,
-            coordinatorPkh: coordConfig.coordinatorPkh,
+            coordinatorPkh: effectiveCoordinatorPkh,
           }
         : {
             makerPkh,
@@ -706,7 +792,7 @@ export function useCovenantLocking(): CovenantLockingState {
             pricePerToken: order.price,
             makerMusdPkh: makerPkh,
             musdCategory: musdCategoryLE,
-            coordinatorPkh: coordConfig.coordinatorPkh,
+            coordinatorPkh: effectiveCoordinatorPkh,
           };
 
       console.log('[CovenantLocking] Sending cancel request to coordinator...');
@@ -719,6 +805,7 @@ export function useCovenantLocking(): CovenantLockingState {
         lockTxid: order.lockTxid,
         lockVout: order.lockVout,
         covenantParams,
+        marketId,
       });
 
       if (!result.success) {
@@ -761,20 +848,44 @@ export function useCovenantLocking(): CovenantLockingState {
   // ==========================================================================
   const cancelOrderUserSigned = useCallback(async (
     order: FillableOrder,
-    tokenCategory: string
+    tokenCategory: string,
+    marketCoordinatorPkh?: string
   ): Promise<{ success: boolean; txid?: string }> => {
     if (!wallet.isConnected || !wallet.addresses[0]) {
+      console.error('[CovenantLocking] cancelOrderUserSigned: wallet not connected');
       setLockError('Wallet not connected');
       return { success: false };
     }
 
     const address = wallet.addresses[0].address;
     const tokenAddress = wallet.addresses[0].tokenAddress || toTokenAddress(address);
-    const publicKey = wallet.addresses[0].publicKey;
 
+    // Get public key — after page refresh it's lost since WalletConnect session
+    // only restores addresses, not public keys. Extract from on-chain lock TX instead
+    // of signMessage (which corrupts the WC session when followed by signTransaction).
+    let publicKey = wallet.addresses[0].publicKey;
     if (!publicKey) {
-      setLockError('Public key not available - please reconnect wallet');
-      return { success: false };
+      console.log('[CovenantLocking] Public key not cached, extracting from lock TX...');
+      try {
+        // First try the lock TX directly (works for non-partially-filled orders)
+        const rawTxHex = await provider.getRawTransaction(order.lockTxid);
+        publicKey = extractPublicKeyFromP2PKH(rawTxHex, address);
+        // If not found (partial fill updated lockTxid to coordinator TX), search address history
+        if (!publicKey) {
+          console.log('[CovenantLocking] Not in lock TX (likely partial fill), searching address history...');
+          publicKey = await extractPublicKeyFromHistory(provider, address);
+        }
+      } catch (extractErr: any) {
+        console.error('[CovenantLocking] Failed to extract public key:', extractErr);
+        setLockError('Could not recover public key from blockchain');
+        return { success: false };
+      }
+      if (!publicKey) {
+        console.error('[CovenantLocking] Could not find public key in lock TX or address history');
+        setLockError('Could not find your public key in transaction history');
+        return { success: false };
+      }
+      console.log('[CovenantLocking] Public key extracted from chain:', publicKey.substring(0, 16) + '...');
     }
 
     setIsLocking(true);
@@ -796,11 +907,18 @@ export function useCovenantLocking(): CovenantLockingState {
       }
       const makerPkh = binToHex(makerLockingResult.bytecode.slice(3, 23));
 
-      // Get MUSD category and coordinator config
+      // Get MUSD category and coordinator config (skip config fetch if market-specific PKH provided)
       const [musdCategoryTxid, coordConfig] = await Promise.all([
         getMusdCategory(),
-        getCoordinatorConfig(),
+        marketCoordinatorPkh ? Promise.resolve(null) : getCoordinatorConfig(),
       ]);
+
+      // Use market-specific PKH if provided, otherwise fall back to global config
+      const effectiveCoordinatorPkh = marketCoordinatorPkh ?? coordConfig?.coordinatorPkh;
+      if (!effectiveCoordinatorPkh) {
+        throw new Error('Could not determine coordinator PKH for cancel');
+      }
+      console.log(`[CovenantLocking] Using coordinatorPkh: ${effectiveCoordinatorPkh} (market-specific: ${!!marketCoordinatorPkh})`);
 
       // Helper to convert category from txid (BE) to bytes (LE) format
       const reverseHex = (hex: string): string => hex.match(/../g)!.reverse().join('');
@@ -817,7 +935,7 @@ export function useCovenantLocking(): CovenantLockingState {
             pricePerToken: order.price,
             makerTokenPkh: makerPkh,
             musdCategory: musdCategoryLE,
-            coordinatorPkh: coordConfig.coordinatorPkh,
+            coordinatorPkh: effectiveCoordinatorPkh,
           }
         : {
             makerPkh,
@@ -825,7 +943,7 @@ export function useCovenantLocking(): CovenantLockingState {
             pricePerToken: order.price,
             makerMusdPkh: makerPkh,
             musdCategory: musdCategoryLE,
-            coordinatorPkh: coordConfig.coordinatorPkh,
+            coordinatorPkh: effectiveCoordinatorPkh,
           };
 
       // Get the covenant UTXO
@@ -844,6 +962,7 @@ export function useCovenantLocking(): CovenantLockingState {
       }
 
       console.log('[CovenantLocking] Building user-signed cancel transaction...');
+      console.log('[CovenantLocking] Expected covenant address (from order):', order.covenantAddress);
 
       const cancelTxData = await buildCancelActiveOrderTransaction(provider, {
         covenantUtxo,
@@ -863,15 +982,12 @@ export function useCovenantLocking(): CovenantLockingState {
         throw new Error('Cancel transaction signing was rejected');
       }
 
-      // Extract signature and rebuild with function selector
-      console.log('[CovenantLocking] Extracting signature and adding function selector...');
-      const modifiedTxHex = rebuildTxWithFunctionSelector(signResult.signedTransaction, 2); // 2 = cancel()
-
+      // Signed TX already has correct unlocking bytecode — Cashonize replaced
+      // sig/pubkey placeholders in-place, preserving function selector + redeemScript push
       setLockStep('broadcasting');
-      console.log('[CovenantLocking] Broadcasting transaction...');
+      console.log('[CovenantLocking] Broadcasting signed transaction...');
 
-      // Broadcast the modified transaction
-      const txid = await provider.sendRawTransaction(modifiedTxHex);
+      const txid = await provider.sendRawTransaction(signResult.signedTransaction);
       console.log('[CovenantLocking] Broadcast successful, txid:', txid);
 
       setLockStep('confirming');

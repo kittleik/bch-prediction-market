@@ -446,6 +446,7 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
               />
               <StrandedOrdersPanel
                 market={market}
+                relatedMarkets={relatedMarkets}
                 liveMarketId={marketId}
                 yesTokenCategory={yesTokenCategory}
                 noTokenCategory={noTokenCategory}

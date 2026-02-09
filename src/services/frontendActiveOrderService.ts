@@ -274,6 +274,10 @@ function createBuyOrderCovenant(
   coordinatorPkh: Uint8Array,
 ): { address: string; tokenAddress: string; lockingBytecode: Uint8Array; redeemScript: Uint8Array } {
   const feeRecipientPkh = getFeeWalletPkhBytes();
+  console.log('[createBuyOrderCovenant] All 9 params:');
+  console.log('  coordinatorPkh:', binToHex(coordinatorPkh));
+  console.log('  feeRecipientPkh:', binToHex(feeRecipientPkh));
+  console.log('  makerFeeBps:', TRADING_FEES.makerFeeBps, 'takerFeeBps:', TRADING_FEES.takerFeeBps);
   const contract = new Contract(
     BuyOrderArtifact,
     [
@@ -295,9 +299,11 @@ function createBuyOrderCovenant(
     throw new Error(`Failed to parse BuyOrder covenant address: ${addressResult}`);
   }
 
-  // The redeemScript is the actual contract bytecode - needed for sighash computation
-  // when signing covenant inputs (Cashonize needs this as lockingBytecode to sign correctly)
-  const redeemScript = Uint8Array.from(contract.redeemScript);
+  // The redeemScript is the raw contract bytecode - needed for sighash computation
+  // when signing covenant inputs (Cashonize uses this as coveredBytecode for sighash).
+  // IMPORTANT: contract.redeemScript is a Script ops array (opcodes + Uint8Array data pushes),
+  // NOT raw bytecode. Uint8Array.from() silently corrupts it. Use contract.bytecode instead.
+  const redeemScript = hexToBin(contract.bytecode);
 
   return {
     address: contract.address,
@@ -325,6 +331,10 @@ function createSellOrderCovenant(
   coordinatorPkh: Uint8Array,
 ): { address: string; tokenAddress: string; lockingBytecode: Uint8Array; redeemScript: Uint8Array } {
   const feeRecipientPkh = getFeeWalletPkhBytes();
+  console.log('[createSellOrderCovenant] All 9 params:');
+  console.log('  coordinatorPkh:', binToHex(coordinatorPkh));
+  console.log('  feeRecipientPkh:', binToHex(feeRecipientPkh));
+  console.log('  makerFeeBps:', TRADING_FEES.makerFeeBps, 'takerFeeBps:', TRADING_FEES.takerFeeBps);
   const contract = new Contract(
     SellOrderArtifact,
     [
@@ -346,8 +356,8 @@ function createSellOrderCovenant(
     throw new Error(`Failed to parse SellOrder covenant address: ${addressResult}`);
   }
 
-  // The redeemScript is the actual contract bytecode
-  const redeemScript = Uint8Array.from(contract.redeemScript);
+  // The redeemScript is the raw contract bytecode (see createBuyOrderCovenant comment for details)
+  const redeemScript = hexToBin(contract.bytecode);
 
   return {
     address: contract.address,
@@ -1073,64 +1083,102 @@ export async function buildCancelActiveOrderTransaction(
   // Build sourceOutputs (Cashonize format)
   const sourceOutputs: any[] = [];
 
-  // IMPORTANT: For CashScript covenant signing via WalletConnect/Cashonize:
+  // Cashonize's wcSigning.ts handles covenant inputs via the "contract" signing path:
+  // 1. Checks sourceOutput.contract?.artifact.contractName to enter contract path
+  // 2. Scans unlockingBytecode for sig/pubkey placeholders and replaces them
+  // 3. Uses contract.redeemScript as coveredBytecode for sighash computation
   //
-  // 1. We must provide the REDEEM SCRIPT (actual contract bytecode) as lockingBytecode
-  //    NOT the P2SH32 locking bytecode. This is because:
-  //    - Cashonize uses lockingBytecode as scriptCode for sighash computation
-  //    - The contract's checkSig verifies against sighash computed with redeemScript
-  //    - If we provide P2SH32 hash, the sighash would be different and sig would fail
-  //
-  // 2. Cashonize will sign and produce <sig> <pubkey> unlocking bytecode
-  //
-  // 3. We then extract the signature and rebuild with function selector:
-  //    <sig> <pubkey> <OP_2> (for cancel function)
-  //
-  // 4. Finally we broadcast the modified transaction ourselves
+  // We must provide:
+  // - lockingBytecode: P2SH32 hash (on-chain script), NOT the redeemScript
+  // - unlockingBytecode: Complete template with sig/pubkey placeholders + function selector + redeemScript push
+  // - contract: { artifact: { contractName }, redeemScript } for Cashonize to identify as covenant
   const makerPubKeyBytes = hexToBin(makerPublicKey);
 
   console.log(`[FrontendActiveOrder] Covenant cancel - makerPublicKey:`, makerPublicKey);
-  console.log(`[FrontendActiveOrder] Using redeemScript for sighash (length: ${covenant.redeemScript.length} bytes)`);
+  console.log(`[FrontendActiveOrder] P2SH32 lockingBytecode length: ${covenant.lockingBytecode.length} bytes`);
+  console.log(`[FrontendActiveOrder] RedeemScript length: ${covenant.redeemScript.length} bytes`);
+
+  // Build the unlocking bytecode template for cancel(pubkey makerPk, sig makerSig)
+  // CashScript pushes function args in reverse order: <makerSig> <makerPk> <selector>
+  // Cashonize replaces the sig/pubkey placeholders with actual values during signing.
+  //
+  // Format: <sig_placeholder> <pubkey_placeholder> <OP_2> <OP_PUSHDATA2 redeemScript>
+  const sigPlaceholder = new Uint8Array(66);   // 0x41 (push 65 bytes) + 65 zero bytes
+  sigPlaceholder[0] = 0x41;
+  const pubkeyPlaceholder = new Uint8Array(34); // 0x21 (push 33 bytes) + 33 zero bytes
+  pubkeyPlaceholder[0] = 0x21;
+  const functionSelector = new Uint8Array([0x52]); // OP_2 = cancel (ABI index: fill=0, atomicFill=1, cancel=2)
+
+  // Push redeemScript with OP_PUSHDATA2 (for scripts > 255 bytes)
+  const rsLen = covenant.redeemScript.length;
+  const redeemScriptPush = new Uint8Array(3 + rsLen);
+  redeemScriptPush[0] = 0x4d; // OP_PUSHDATA2
+  redeemScriptPush[1] = rsLen & 0xff;         // length low byte (LE)
+  redeemScriptPush[2] = (rsLen >> 8) & 0xff;  // length high byte (LE)
+  redeemScriptPush.set(covenant.redeemScript, 3);
+
+  // Concatenate into complete unlocking bytecode template
+  const covenantUnlockingBytecode = new Uint8Array(
+    sigPlaceholder.length + pubkeyPlaceholder.length + functionSelector.length + redeemScriptPush.length
+  );
+  let offset = 0;
+  covenantUnlockingBytecode.set(sigPlaceholder, offset); offset += sigPlaceholder.length;
+  covenantUnlockingBytecode.set(pubkeyPlaceholder, offset); offset += pubkeyPlaceholder.length;
+  covenantUnlockingBytecode.set(functionSelector, offset); offset += functionSelector.length;
+  covenantUnlockingBytecode.set(redeemScriptPush, offset);
+
+  console.log(`[FrontendActiveOrder] Unlocking bytecode template length: ${covenantUnlockingBytecode.length} bytes`);
 
   // Source output 0: Covenant UTXO
-  // Use redeemScript as lockingBytecode so Cashonize computes the correct sighash
   sourceOutputs.push({
     outpointIndex: covenantUtxo.vout,
     outpointTransactionHash: formatBytecode(hexToBin(covenantUtxo.txid)),
     sequenceNumber: 0xfffffffe,
-    unlockingBytecode: '<Uint8Array: 0x>', // Empty - let wallet sign
-    lockingBytecode: formatBytecode(covenant.redeemScript), // Use redeemScript, NOT P2SH32!
-    valueSatoshis: covenantUtxo.satoshis,
+    unlockingBytecode: formatBytecode(covenantUnlockingBytecode),
+    lockingBytecode: formatBytecode(covenant.lockingBytecode), // P2SH32 hash (35 bytes)
+    valueSatoshis: BigInt(covenantUtxo.satoshis),
     token: {
       category: formatBytecode(hexToBin(covenantUtxo.token.category)),
-      amount: covenantUtxo.token.amount,
+      amount: BigInt(covenantUtxo.token.amount),
+    },
+    contract: {
+      artifact: {
+        contractName: covenantType === 'buy' ? 'BuyOrder' : 'SellOrder',
+      },
+      redeemScript: formatBytecode(covenant.redeemScript),
+      abiFunction: {
+        name: 'cancel',
+        inputs: [
+          { name: 'makerPk', type: 'pubkey' },
+          { name: 'makerSig', type: 'sig' },
+        ],
+      },
     },
   });
-  
-  // Source output 1: Fee UTXO
+
+  // Source output 1: Fee UTXO (standard P2PKH — Cashonize signs via compiler directive)
   sourceOutputs.push({
     outpointIndex: feeUtxo.vout,
     outpointTransactionHash: formatBytecode(hexToBin(feeUtxo.txid)),
     sequenceNumber: 0xfffffffe,
     unlockingBytecode: '<Uint8Array: 0x>',
     lockingBytecode: formatBytecode(feeInputLockingBytecode.bytecode),
-    valueSatoshis: feeUtxo.satoshis,
+    valueSatoshis: BigInt(feeUtxo.satoshis),
   });
-  
-  // Build transaction inputs
+
+  // Build transaction inputs (unlockingBytecode matches sourceOutputs)
   const inputs = sourceOutputs.map(so => ({
     outpointIndex: so.outpointIndex,
     outpointTransactionHash: so.outpointTransactionHash,
     sequenceNumber: so.sequenceNumber,
     unlockingBytecode: so.unlockingBytecode,
   }));
-  
+
   // Build outputs - cancel() requires exactly 1 output
-  const totalBchIn = covenantUtxo.satoshis + feeUtxo.satoshis;
+  const totalBchIn = BigInt(covenantUtxo.satoshis) + BigInt(feeUtxo.satoshis);
   const outputSats = totalBchIn - TX_FEE;
 
   // Use the covenant UTXO's token category for the return output
-  // This is already in the correct format (from electrum/blockchain)
   const returnCategory = covenantUtxo.token.category;
 
   const outputs = [{
@@ -1138,13 +1186,12 @@ export async function buildCancelActiveOrderTransaction(
     valueSatoshis: outputSats,
     token: {
       category: formatBytecode(hexToBin(returnCategory)),
-      amount: amountReturned,
+      amount: BigInt(amountReturned),
     },
   }];
-  
+
   // Build WalletConnect transaction object
-  // IMPORTANT: broadcast=false because we need to intercept the signed tx
-  // and add the CashScript function selector before broadcasting
+  // broadcast=false: we receive the signed TX and broadcast ourselves for error handling
   const wcTransaction: WcTransactionObject = {
     transaction: {
       version: 2,
@@ -1153,7 +1200,7 @@ export async function buildCancelActiveOrderTransaction(
       outputs,
     },
     sourceOutputs,
-    broadcast: false, // Don't broadcast - we need to modify the signed tx first!
+    broadcast: false,
     userPrompt: covenantType === 'buy'
       ? `Cancel buy order and return ${Number(amountReturned) / 1000000} MUSD`
       : `Cancel sell order and return ${Number(amountReturned) / 100000} tokens`,
