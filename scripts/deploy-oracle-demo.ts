@@ -106,7 +106,7 @@ async function main() {
     console.log(`Sending ${fundingAmount} sats to contract...`);
     const fundingTx = await txBuilder.send();
     console.log(`Funding transaction: ${fundingTx.txid}`);
-    console.log(`Explorer: https://chipnet.imaginary.cash/tx/${fundingTx.txid}`);
+    console.log(`Explorer: https://chipnet.chaingraph.cash/tx/${fundingTx.txid}`);
     
     // Wait a moment for the transaction to propagate
     console.log('Waiting for transaction to propagate...');
@@ -170,7 +170,7 @@ async function main() {
     const spendTx = await txBuilder.send();
     console.log(`✅ Spend transaction successful!`);
     console.log(`Transaction ID: ${spendTx.txid}`);
-    console.log(`Explorer: https://chipnet.imaginary.cash/tx/${spendTx.txid}`);
+    console.log(`Explorer: https://chipnet.chaingraph.cash/tx/${spendTx.txid}`);
     
     // Verify Bob received the funds
     await new Promise(resolve => setTimeout(resolve, 2000));

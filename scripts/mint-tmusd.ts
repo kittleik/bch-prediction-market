@@ -178,7 +178,7 @@ async function createPreGenesisUtxo(
   const txid = typeof result === 'string' ? result : result.txid;
   
   console.log(`  Pre-genesis TX: ${txid}`);
-  console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
+  console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${txid}`);
   
   return {
     txid,
@@ -283,7 +283,7 @@ async function mintTmusd(
   
   console.log(`\n✅ Genesis successful!`);
   console.log(`  TX: ${genesisTxid}`);
-  console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${genesisTxid}`);
+  console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${genesisTxid}`);
   
   const config: TmusdConfig = {
     category,
@@ -432,7 +432,7 @@ async function distributeTmusd(
   
   console.log(`\n✅ Distribution successful!`);
   console.log(`  TX: ${distTxid}`);
-  console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${distTxid}`);
+  console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${distTxid}`);
 }
 
 /**

@@ -64,7 +64,7 @@ async function main() {
     const result = await preGenesisTx.send();
     preGenesisTxid = typeof result === 'string' ? result : result.txid;
     console.log(`✅ Pre-genesis TX: ${preGenesisTxid}`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${preGenesisTxid}`);
+    console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${preGenesisTxid}`);
   } catch (error: any) {
     console.error('❌ Pre-genesis TX failed:', error.message);
     if (error.reason) console.error('   Reason:', error.reason);
@@ -174,7 +174,7 @@ async function main() {
     const result = await genesisTx.send();
     genesisTxid = typeof result === 'string' ? result : result.txid;
     console.log(`✅ Genesis TX: ${genesisTxid}`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${genesisTxid}`);
+    console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${genesisTxid}`);
   } catch (error: any) {
     console.error('❌ Genesis TX failed:', error.message);
     if (error.reason) console.error('   Reason:', error.reason);
@@ -344,7 +344,7 @@ async function main() {
     
     console.log('\n🎉🎉🎉 SUCCESS! 🎉🎉🎉');
     console.log(`✅ Post-genesis minting TX: ${mintTxid}`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${mintTxid}`);
+    console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${mintTxid}`);
     console.log('\nPost-genesis minting WORKS! The issue was with stale UTXO data.');
     
   } catch (error: any) {

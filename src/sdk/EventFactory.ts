@@ -389,7 +389,7 @@ export class EventFactory {
     const genesisTxid = await this.provider.sendRawTransaction(txHex);
     
     console.log(`  Genesis TX: ${genesisTxid}`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${genesisTxid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${genesisTxid}`);
     
     // Update minting NFT UTXOs with actual txid
     for (const nft of mintingNftUtxos) {
@@ -533,7 +533,7 @@ export class EventFactory {
     const txid = await this.provider.sendRawTransaction(txHex);
     
     console.log(`Resolution TX: ${txid}`);
-    console.log(`Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
+    console.log(`Explorer: https://chipnet.chaingraph.cash/tx/${txid}`);
     console.log('\n=== Event Resolved Successfully ===');
     
     return {
@@ -688,7 +688,7 @@ export class EventFactory {
     
     console.log(`Redemption TX: ${txid}`);
     console.log(`MUSD received: ${formatMusd(amount)}`);
-    console.log(`Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
+    console.log(`Explorer: https://chipnet.chaingraph.cash/tx/${txid}`);
     
     return { txid, musdReceived: amount };
   }

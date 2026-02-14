@@ -407,7 +407,7 @@ async function buildGenesisAndDistributionTx(
   const txid = typeof result === 'string' ? result : result.txid;
   
   console.log(`\n✅ Genesis TX broadcast: ${txid}`);
-  console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
+  console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${txid}`);
   
   return {
     txid,
@@ -616,9 +616,9 @@ async function main() {
     console.log('  • Coordinator must track minting NFT UTXOs');
     console.log('');
     console.log('Explorer Links:');
-    console.log(`  YES Pre-Genesis: https://chipnet.imaginary.cash/tx/${preGenesis.yes.txid}`);
-    console.log(`  NO Pre-Genesis: https://chipnet.imaginary.cash/tx/${preGenesis.no.txid}`);
-    console.log(`  Genesis TX: https://chipnet.imaginary.cash/tx/${genesisResult.txid}`);
+    console.log(`  YES Pre-Genesis: https://chipnet.chaingraph.cash/tx/${preGenesis.yes.txid}`);
+    console.log(`  NO Pre-Genesis: https://chipnet.chaingraph.cash/tx/${preGenesis.no.txid}`);
+    console.log(`  Genesis TX: https://chipnet.chaingraph.cash/tx/${genesisResult.txid}`);
     
   } catch (error: any) {
     console.error('\n❌ Error:', error.message);

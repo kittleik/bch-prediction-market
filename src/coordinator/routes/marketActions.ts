@@ -381,7 +381,7 @@ marketActionRoutes.post('/:id/activate', async (c) => {
         genesis: result.genesisTxid,
       },
       orderBookRegistered,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${result.genesisTxid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${result.genesisTxid}`,
     });
 
   } catch (error: any) {
@@ -516,7 +516,7 @@ marketActionRoutes.post('/:id/mint', async (c) => {
       tokenType,
       amount: tokenAmount.toString(),
       recipient: recipientTokenAddress,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${txid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${txid}`,
     });
 
   } catch (error: any) {
@@ -744,7 +744,7 @@ marketActionRoutes.post('/:id/mint-pair', async (c) => {
       amount: tokenAmount.toString(),
       yesRecipient: yesTokenAddr,
       noRecipient: noTokenAddr,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${yesTxid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${yesTxid}`,
     });
 
   } catch (error: any) {
@@ -1938,7 +1938,7 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
       yesCirculating: storedMarket.yesCirculating,
       noCirculating: storedMarket.noCirculating,
       musdCollected: musdCollected.toString(),
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${yesTxid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${yesTxid}`,
     });
 
   } catch (error: any) {
@@ -2165,7 +2165,7 @@ marketActionRoutes.post('/:id/resolve', async (c) => {
       outcome,
       outcomeLabel: outcome === 1 ? 'YES wins' : 'NO wins',
       txid,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${txid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${txid}`,
     });
 
   } catch (error: any) {
@@ -2335,7 +2335,7 @@ marketActionRoutes.post('/:id/redeem', async (c) => {
       marketId: id,
       txid: result.txid,
       musdReceived: result.musdReceived.toString(),
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${result.txid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${result.txid}`,
     });
 
   } catch (error: any) {
@@ -2898,7 +2898,7 @@ marketActionRoutes.post('/:id/transfer', async (c) => {
       tokenType,
       amount: tokenAmount.toString(),
       recipient: recipientTokenAddress,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${txid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${txid}`,
     });
 
   } catch (error: any) {

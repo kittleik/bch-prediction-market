@@ -548,7 +548,7 @@ async function main() {
   const buyLockResult = await buyLockTx.send();
   const buyLockTxid = typeof buyLockResult === 'string' ? buyLockResult : buyLockResult.txid;
   console.log(`  BuyOrder lock TX: ${buyLockTxid}`);
-  console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${buyLockTxid}`);
+  console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${buyLockTxid}`);
   
   await sleep(3000);
   
@@ -625,7 +625,7 @@ async function main() {
   const sellLockResult = await sellLockTx.send();
   const sellLockTxid = typeof sellLockResult === 'string' ? sellLockResult : sellLockResult.txid;
   console.log(`  SellOrder lock TX: ${sellLockTxid}`);
-  console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${sellLockTxid}`);
+  console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${sellLockTxid}`);
   
   await sleep(3000);
   
@@ -650,7 +650,7 @@ async function main() {
         TEST_OUTCOME_TOKEN_AMOUNT,
       );
       console.log(`✅ SellOrder.fill() successful!`);
-      console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${fillTxid}`);
+      console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${fillTxid}`);
       await sleep(3000);
     } catch (error: any) {
       console.error(`❌ SellOrder.fill() failed:`, error.message);
@@ -672,7 +672,7 @@ async function main() {
         TEST_OUTCOME_TOKEN_AMOUNT,
       );
       console.log(`✅ BuyOrder.fill() successful!`);
-      console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${fillTxid}`);
+      console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${fillTxid}`);
       await sleep(3000);
     } catch (error: any) {
       console.error(`❌ BuyOrder.fill() failed:`, error.message);
@@ -780,7 +780,7 @@ async function main() {
     const swapTxid = typeof swapResult === 'string' ? swapResult : swapResult.txid;
     console.log(`\n✅ Atomic swap successful!`);
     console.log(`  TX: ${swapTxid}`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${swapTxid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${swapTxid}`);
   } catch (error: any) {
     console.error('\n❌ Atomic swap failed:', error.message);
     if (error.message.includes('Insufficient')) {

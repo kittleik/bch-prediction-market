@@ -1234,7 +1234,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                         {formatTimeAgo(trade.createdAt)}
                         {trade.txHash && (
                           <button
-                            onClick={() => window.open(`https://chipnet.imaginary.cash/tx/${trade.txHash}`, '_blank')}
+                            onClick={() => window.open(`https://chipnet.chaingraph.cash/tx/${trade.txHash}`, '_blank')}
                             className="p-1 text-slate-500 hover:text-bch-green transition-colors"
                             title="View on explorer"
                           >
@@ -1468,7 +1468,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                     <div className="col-span-1 text-right flex items-center justify-end gap-2">
                       <button
                         onClick={() => {
-                          const explorerUrl = `https://chipnet.imaginary.cash/tx/${order.lockTxid}`;
+                          const explorerUrl = `https://chipnet.chaingraph.cash/tx/${order.lockTxid}`;
                           window.open(explorerUrl, '_blank');
                         }}
                         className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
@@ -1582,7 +1582,7 @@ const MarketTabs: React.FC<MarketTabsProps> = ({ market, relatedMarkets, liveMar
                       {order.lockTxid && (
                         <button
                           onClick={() => {
-                            const explorerUrl = `https://chipnet.imaginary.cash/tx/${order.lockTxid}`;
+                            const explorerUrl = `https://chipnet.chaingraph.cash/tx/${order.lockTxid}`;
                             window.open(explorerUrl, '_blank');
                           }}
                           className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"

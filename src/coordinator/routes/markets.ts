@@ -524,7 +524,7 @@ marketRoutes.post('/', async (c) => {
         genesis: genesisTxid,
       },
       orderBookRegistered,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${genesisTxid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${genesisTxid}`,
       message: 'Market created instantly with pre-minted tokens. Ready to trade!',
     });
 

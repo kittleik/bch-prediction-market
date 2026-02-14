@@ -280,9 +280,9 @@ async function main() {
     console.log('╚═══════════════════════════════════════╝');
     
     console.log('\n📝 Transaction Links:');
-    console.log(`   Market Deploy: https://chipnet.imaginary.cash/tx/${result.deployTxid}`);
-    console.log(`   Buy Tokens: https://chipnet.imaginary.cash/tx/${buyResult.txid}`);
-    console.log(`   Trade: https://chipnet.imaginary.cash/tx/${tradeResult.txid}`);
+    console.log(`   Market Deploy: https://chipnet.chaingraph.cash/tx/${result.deployTxid}`);
+    console.log(`   Buy Tokens: https://chipnet.chaingraph.cash/tx/${buyResult.txid}`);
+    console.log(`   Trade: https://chipnet.chaingraph.cash/tx/${tradeResult.txid}`);
     
     console.log('\n🎉 Secondary trade completed successfully!');
     console.log('');

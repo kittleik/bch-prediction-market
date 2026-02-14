@@ -626,7 +626,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                     </span>
                   </p>
                   <a
-                    href={`https://chipnet.imaginary.cash/tx/${pastRedemption.txid}`}
+                    href={`https://chipnet.chaingraph.cash/tx/${pastRedemption.txid}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-sm text-emerald-400 hover:text-emerald-300 mt-2"
@@ -732,7 +732,7 @@ const RedemptionPanel: React.FC<RedemptionPanelProps> = ({
                   You received <strong>${formatMusd(BigInt(redeemSuccess.musdReceived))}</strong> MUSD
                 </p>
                 <a
-                  href={`https://chipnet.imaginary.cash/tx/${redeemSuccess.txid}`}
+                  href={`https://chipnet.chaingraph.cash/tx/${redeemSuccess.txid}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-sm text-emerald-400 hover:text-emerald-300"

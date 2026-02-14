@@ -136,7 +136,7 @@ async function main() {
     const txid = typeof result === 'string' ? result : result.txid;
     console.log('\n🎉 SUCCESS!');
     console.log('TXID:', txid);
-    console.log('Explorer:', `https://chipnet.imaginary.cash/tx/${txid}`);
+    console.log('Explorer:', `https://chipnet.chaingraph.cash/tx/${txid}`);
   } catch (error: any) {
     console.log('\n❌ FAILED');
     console.log('Error:', error.message);

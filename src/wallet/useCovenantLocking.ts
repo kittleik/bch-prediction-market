@@ -15,6 +15,7 @@ import { cashAddressToLockingBytecode, binToHex, hexToBin, hash160, decodeTransa
 import { useWallet } from './WalletContext';
 import { getElectrumProvider, toTokenAddress } from './electrum';
 import { recordCovenantCancel, type FillableOrder } from '../services/orderBookApi';
+import type { PendingCovenant } from '../services/pendingCovenantStore';
 import { cancelCovenantOrder, getCoordinatorConfig } from '../services/coordinatorApi';
 import {
   buildLockMusdTransaction,
@@ -162,6 +163,8 @@ export interface CovenantLockingState {
   cancelOrderFromApi: (order: FillableOrder, tokenCategory: string, marketId?: string, marketCoordinatorPkh?: string) => Promise<{ success: boolean; txid?: string }>;
   /** Cancel an order using user signing - preferred, user pays BCH fee (~800 sats), no coordinator involvement */
   cancelOrderUserSigned: (order: FillableOrder, tokenCategory: string, marketCoordinatorPkh?: string) => Promise<{ success: boolean; txid?: string }>;
+  /** Cancel an orphaned covenant (locked on-chain but never submitted to orderbook) */
+  cancelOrphanedCovenant: (covenant: PendingCovenant) => Promise<{ success: boolean; txid?: string }>;
 
   // === Utilities ===
   /** Refresh MUSD balance */
@@ -1019,6 +1022,100 @@ export function useCovenantLocking(): CovenantLockingState {
     }
   }, [wallet, provider, refreshMusdBalance]);
 
+  // ==========================================================================
+  // Cancel Orphaned Covenant (locked on-chain, never submitted to orderbook)
+  // ==========================================================================
+  const cancelOrphanedCovenant = useCallback(async (
+    covenant: PendingCovenant
+  ): Promise<{ success: boolean; txid?: string }> => {
+    if (!wallet.isConnected || !wallet.addresses[0]) {
+      setLockError('Wallet not connected');
+      return { success: false };
+    }
+
+    const address = wallet.addresses[0].address;
+    const tokenAddress = wallet.addresses[0].tokenAddress || toTokenAddress(address);
+
+    // Recover public key from on-chain TX
+    let publicKey = wallet.addresses[0].publicKey;
+    if (!publicKey) {
+      console.log('[CovenantLocking] Recovering public key for orphaned covenant cancel...');
+      try {
+        const rawTxHex = await provider.getRawTransaction(covenant.lockTxid);
+        publicKey = extractPublicKeyFromP2PKH(rawTxHex, address);
+        if (!publicKey) {
+          publicKey = await extractPublicKeyFromHistory(provider, address);
+        }
+      } catch {
+        setLockError('Could not recover public key from blockchain');
+        return { success: false };
+      }
+      if (!publicKey) {
+        setLockError('Could not find your public key in transaction history');
+        return { success: false };
+      }
+    }
+
+    setIsLocking(true);
+    setLockStep('building');
+    setLockError(null);
+
+    try {
+      console.log(`[CovenantLocking] Cancelling orphaned ${covenant.covenantType} covenant: ${covenant.lockTxid}:${covenant.lockVout}`);
+
+      // Verify the covenant UTXO still exists on-chain
+      const covenantUtxos = await provider.getUtxos(covenant.covenantAddress);
+      const covenantUtxo = covenantUtxos.find(u => u.txid === covenant.lockTxid && u.vout === covenant.lockVout);
+      if (!covenantUtxo) {
+        throw new Error('Covenant UTXO not found — it may have been filled or already cancelled');
+      }
+
+      // Get fee UTXO from user's wallet
+      const bchUtxos = await getUserBchUtxos(provider, address);
+      const feeUtxo = findFeeUtxo(bchUtxos, MIN_FEE_BCH);
+      if (!feeUtxo) {
+        throw new Error(`Need BCH for transaction fees (at least ${MIN_FEE_BCH} sats)`);
+      }
+
+      // Build cancel TX using the params saved in localStorage
+      const cancelTxData = await buildCancelActiveOrderTransaction(provider, {
+        covenantUtxo,
+        covenantType: covenant.covenantType,
+        makerPublicKey: publicKey,
+        makerAddress: address,
+        makerTokenAddress: tokenAddress,
+        covenantParams: covenant.covenantParams,
+        feeUtxo,
+      });
+
+      setLockStep('signing');
+      const signResult = await wallet.signTransaction(cancelTxData.wcTransaction);
+      if (!signResult) {
+        throw new Error('Cancel transaction signing was rejected');
+      }
+
+      setLockStep('broadcasting');
+      const txid = await provider.sendRawTransaction(signResult.signedTransaction);
+      console.log('[CovenantLocking] Orphaned covenant cancel broadcast successful, txid:', txid);
+
+      setLockStep('confirming');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+
+      setLockStep('done');
+      setLockResult(null);
+      refreshMusdBalance();
+
+      return { success: true, txid };
+    } catch (err: any) {
+      console.error('[CovenantLocking] Orphaned covenant cancel failed:', err);
+      setLockStep('error');
+      setLockError(err.message || 'Failed to cancel orphaned covenant');
+      return { success: false };
+    } finally {
+      setIsLocking(false);
+    }
+  }, [wallet, provider, refreshMusdBalance]);
+
   return {
     isLocking,
     lockStep,
@@ -1031,7 +1128,8 @@ export function useCovenantLocking(): CovenantLockingState {
     lockSellOrder,
     cancelActiveOrder,
     cancelOrderFromApi,
-    cancelOrderUserSigned,  // Preferred: user pays BCH fee, no coordinator involvement
+    cancelOrderUserSigned,
+    cancelOrphanedCovenant,  // Preferred: user pays BCH fee, no coordinator involvement
     refreshMusdBalance,
     resetLockState,
     getMusdRequired,

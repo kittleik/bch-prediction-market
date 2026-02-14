@@ -575,10 +575,10 @@ async function main() {
   // Explorer links
   if (event.genesisTxid) {
     console.log(`\n🔗 Explorer Links:`);
-    console.log(`   Genesis: https://chipnet.imaginary.cash/tx/${event.genesisTxid}`);
+    console.log(`   Genesis: https://chipnet.chaingraph.cash/tx/${event.genesisTxid}`);
   }
   if (event.contractAddress) {
-    console.log(`   Contract: https://chipnet.imaginary.cash/address/${event.contractAddress}`);
+    console.log(`   Contract: https://chipnet.chaingraph.cash/address/${event.contractAddress}`);
   }
   
   process.exit(failed === 0 ? 0 : 1);

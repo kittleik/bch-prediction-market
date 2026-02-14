@@ -100,7 +100,7 @@ async function main() {
     console.log(`\n✅ Genesis TX: ${genesisTxid}`);
     console.log(`   Minting NFT at: ${genesisTxid}:0`);
     console.log(`   ${initialSupply} fungible tokens at: ${genesisTxid}:1`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${genesisTxid}`);
+    console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${genesisTxid}`);
     
     // Wait for propagation
     console.log('\nWaiting 3 seconds...');
@@ -176,7 +176,7 @@ async function main() {
     
     console.log(`\n✅ Transfer TX: ${transferTxid}`);
     console.log(`   Sent ${transferAmount} tokens to Bob`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${transferTxid}`);
+    console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${transferTxid}`);
     
   } catch (error: any) {
     console.log(`\n❌ FAILED: ${error.message}`);

@@ -268,7 +268,7 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
       <div className="px-4 pb-3 flex justify-end">
         {primaryMarket.contractAddress ? (
           <a
-            href={`https://chipnet.imaginary.cash/address/${primaryMarket.contractAddress}`}
+            href={`https://chipnet.chaingraph.cash/address/${primaryMarket.contractAddress}`}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}

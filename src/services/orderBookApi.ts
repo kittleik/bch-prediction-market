@@ -631,6 +631,43 @@ export async function getOrderHistory(
 }
 
 // =============================================================================
+// Expired Intents (orphan recovery)
+// =============================================================================
+
+export interface ExpiredIntent {
+  id: string;
+  marketId: string;
+  maker: string;
+  side: string;
+  tokenType: string;
+  amount: string;
+  price: string;
+  status: 'expired';
+  createdAt: string;
+  intentFeeType?: 'maker' | 'taker' | null;
+  intentRequiredMusd?: string | null;
+}
+
+/**
+ * Get expired intents for a user (for orphan covenant recovery).
+ *
+ * Expired intents are orders where the user created an intent but never
+ * confirmed (crashed between lock TX and confirm). The intent's params
+ * can be used to reconstruct the covenant address and check for locked UTXOs.
+ */
+export async function getExpiredIntents(maker: string): Promise<ExpiredIntent[]> {
+  const response = await fetch(`${ORDERBOOK_URL}/orders/history?maker=${encodeURIComponent(maker)}&status=expired`);
+
+  if (!response.ok) {
+    console.error('[orderBookApi] Failed to fetch expired intents');
+    return [];
+  }
+
+  const data = await response.json();
+  return (data.orders || []) as ExpiredIntent[];
+}
+
+// =============================================================================
 // Trade History
 // =============================================================================
 

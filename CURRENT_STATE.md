@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** February 9, 2026
+**Last Updated:** February 14, 2026
 **Status:** 🚧 In Development - Core functionality working on Chipnet
 **Network:** Chipnet (testnet)
 **Payment:** MUSD Stablecoin (CashToken)
@@ -379,7 +379,7 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
   signature: string,
   nonce: string,
   expiry: number,
-  status: "intent" | "open" | "filled" | "partial" | "cancelled",
+  status: "intent" | "open" | "filled" | "partial" | "cancelled" | "expired",
   filledAmount: string,
   lockTxid: string | null,     // Covenant lock TX
   lockVout: number | null,
@@ -440,6 +440,12 @@ bch-prediction-market/
 │   │   ├── server.ts                # Order book API (cross-book matching, intent cleanup)
 │   │   ├── OrderBook.ts             # Matching engine
 │   │   └── settlement.ts            # Trade settlement
+│   ├── services/
+│   │   ├── onChainCovenantScanner.ts  # DB-based orphaned covenant recovery
+│   │   ├── pendingCovenantStore.ts    # localStorage safety net for locked covenants
+│   │   ├── orderBookApi.ts            # Order book API client
+│   │   ├── coordinatorApi.ts          # Coordinator API client
+│   │   └── frontendMintingOrderService.ts  # Frontend minting order service
 │   ├── db/
 │   │   └── index.ts                 # MongoDB module (markets, orders, derivationCounters)
 │   └── utils/
@@ -606,6 +612,16 @@ npm run mint:tmusd
 - [x] **CashScript RedeemScript Fix** — Correct bytecode extraction for covenant signing
   - `hexToBin(contract.bytecode)` instead of `Uint8Array.from(contract.redeemScript)`
   - `contract.redeemScript` is a Script ops array; `Uint8Array.from()` silently corrupts data pushes
+- [x] **Orphaned Covenant Recovery** — DB-based recovery for locked funds after browser crash
+  - Two-tier recovery: localStorage (fast path) + DB-based expired intent scan (cross-device)
+  - Expired intents preserved in DB instead of deleted (status='expired')
+  - Reconstructs exact covenant address from intent params (~3 Electrum calls vs 200+)
+  - Portfolio "Locked Funds" tab with cancel buttons for reclaiming funds
+  - TradeForm saves covenant data to localStorage immediately after broadcast
+- [x] **Linked Markets Outcome Sorting** — Smart ordering for multi-outcome market cards
+  - ≤3 outcomes: preserve creation order via `sortOrder` (e.g., sports matches)
+  - >3 outcomes: sort by probability descending (e.g., tournament winners)
+- [x] **Block Explorer URL Migration** — Updated from `chipnet.imaginary.cash` to `chipnet.chaingraph.cash`
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -943,6 +959,58 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 14, 2026: Orphaned Covenant Recovery, Explorer Migration & Outcome Sorting
+
+**Feature: DB-Based Orphaned Covenant Recovery**
+
+Replaced the unreliable on-chain brute-force scanner (200+ Electrum calls, WebSocket drops) with a fast DB-based recovery system. The intent flow guarantees a database record exists before any covenant is locked on-chain, so we can reconstruct the exact covenant address from intent params instead of scanning the entire chain.
+
+**Two-Tier Recovery Architecture:**
+```
+Tier 1: localStorage (fast, same device)
+  - TradeForm saves covenant data immediately after lock TX broadcast
+  - Available on Portfolio "Locked Funds" tab without network calls
+  - Cleared on successful order submission
+
+Tier 2: DB-based expired intents (cross-device)
+  - Expired intents preserved (status='expired') instead of deleted
+  - Reconstructs covenant address from intent params + market data
+  - ~3 Electrum calls vs 200+ (no WebSocket issues)
+  - Works on any device — data is server-side in MongoDB
+```
+
+**Key Changes:**
+- `cleanExpiredIntents()` now uses `updateMany` (set status='expired') instead of `deleteMany`
+- New `getExpiredIntents(maker)` API client fetches expired intents for recovery
+- `onChainCovenantScanner.ts` replaced with `checkExpiredIntentsForOrphans()` — reconstructs covenant from intent params
+- Portfolio "Locked Funds" tab with cancel buttons, scan button, progress display
+- `cancelOrphanedCovenant()` in useCovenantLocking recovers public key from blockchain
+
+**Improvement: Linked Markets Outcome Sorting**
+
+Multi-outcome market cards now sort outcomes intelligently:
+- ≤3 outcomes (sports matches): preserve creation order via `sortOrder` from `linkedOutcomeIndex`
+- >3 outcomes (tournaments): sort by probability descending so leading candidates appear first
+
+**Maintenance: Block Explorer URL Migration**
+
+Updated all explorer links from `chipnet.imaginary.cash` to `chipnet.chaingraph.cash` across 23 files (SDK, coordinator, components, scripts, docs).
+
+**Files Changed:**
+- `src/db/index.ts` — `cleanExpiredIntents()` preserves expired intents, 'expired' status type
+- `src/orderbook/routes/orders.ts` — History endpoint supports `status=expired` filter
+- `src/services/orderBookApi.ts` — `ExpiredIntent` interface, `getExpiredIntents()` client
+- `src/services/onChainCovenantScanner.ts` (NEW) — DB-based orphan recovery scanner
+- `src/services/pendingCovenantStore.ts` (NEW) — localStorage safety net for locked covenants
+- `src/wallet/useCovenantLocking.ts` — `cancelOrphanedCovenant()`, public key recovery
+- `pages/Portfolio.tsx` — "Locked Funds" tab with recovery UI
+- `components/TradeForm.tsx` — localStorage save/clear, orphan warning banner
+- `components/MarketCard.tsx` — Outcome sorting logic for linked markets
+- `src/services/coordinatorApi.ts` — `sortOrder` field from `linkedOutcomeIndex`
+- 23 files — Explorer URL migration (`chipnet.imaginary.cash` → `chipnet.chaingraph.cash`)
+
+---
 
 ### February 9, 2026: Multi-Outcome Cancel & WalletConnect Covenant Signing Fix
 

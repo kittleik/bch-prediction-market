@@ -215,7 +215,7 @@ const StrandedOrdersPanel: React.FC<StrandedOrdersPanelProps> = ({
                 <div className="col-span-1 text-right flex items-center justify-end gap-2">
                   <button
                     onClick={() =>
-                      window.open(`https://chipnet.imaginary.cash/tx/${order.lockTxid}`, '_blank')
+                      window.open(`https://chipnet.chaingraph.cash/tx/${order.lockTxid}`, '_blank')
                     }
                     className="p-1.5 text-slate-500 hover:text-bch-green transition-colors"
                     title="View on explorer"

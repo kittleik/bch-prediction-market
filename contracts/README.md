@@ -497,7 +497,7 @@ artifacts/
 ## Chipnet Resources
 
 - **Faucet:** https://tbch.googol.cash/
-- **Explorer:** https://chipnet.imaginary.cash/
+- **Explorer:** https://chipnet.chaingraph.cash/
 - **Network:** `ElectrumNetworkProvider('chipnet')`
 
 ---

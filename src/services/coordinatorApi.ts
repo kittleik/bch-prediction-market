@@ -626,6 +626,7 @@ export function transformStoredMarketToMarket(
     totalOutcomes: stored.totalOutcomes,
     // Outcome label for grouped display
     outcomeLabel,
+    sortOrder: stored.linkedOutcomeIndex,
     // On-chain fields
     tokenCategory: stored.yesCategory,
     contractAddress: stored.contractAddress,

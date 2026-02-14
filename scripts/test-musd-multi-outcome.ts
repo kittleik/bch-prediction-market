@@ -245,7 +245,7 @@ async function main() {
     console.log(`\n  ✅ Event activated!`);
     console.log(`  Contract: ${event.contractAddress}`);
     console.log(`  Genesis TX: ${activateData.genesisTxid}`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${activateData.genesisTxid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${activateData.genesisTxid}`);
     
     console.log('\n  Outcome Categories:');
     for (const oc of event.outcomeCategories || []) {
@@ -335,7 +335,7 @@ async function main() {
     console.log(`  ✅ Event resolved!`);
     console.log(`  Winning outcome: ${resolveData.winningOutcomeName}`);
     console.log(`  Resolution TX: ${resolveData.resolutionTxid}`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${resolveData.resolutionTxid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${resolveData.resolutionTxid}`);
     
     recordTest('Resolve Event', true, `Winner: ${resolveData.winningOutcomeName}`);
   } catch (error: any) {
@@ -409,7 +409,7 @@ async function main() {
     console.log(`\n  ✅ Tokens redeemed!`);
     console.log(`  Redemption TX: ${redeemData.txid}`);
     console.log(`  MUSD received: ${redeemData.musdReceived} base units`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${redeemData.txid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${redeemData.txid}`);
     
     recordTest('Redeem Tokens', true, `TX: ${redeemData.txid.slice(0, 16)}...`);
     

@@ -925,7 +925,7 @@ orderRoutes.put('/intent/:intentId/confirm', async (c) => {
 orderRoutes.get('/history', async (c) => {
   const maker = c.req.query('maker');
   const marketId = c.req.query('marketId');
-  const statusFilter = c.req.query('status') as 'filled' | 'partial' | 'cancelled' | 'all' | undefined;
+  const statusFilter = c.req.query('status') as 'filled' | 'partial' | 'cancelled' | 'expired' | 'all' | undefined;
   const limit = parseInt(c.req.query('limit') ?? '50');
 
   if (!maker) {
@@ -944,7 +944,8 @@ orderRoutes.get('/history', async (c) => {
       const filled = await db.getOrdersByMaker(maker, 'filled');
       const partial = await db.getOrdersByMaker(maker, 'partial');
       const cancelled = await db.getOrdersByMaker(maker, 'cancelled');
-      orders = [...filled, ...partial, ...cancelled];
+      const expired = await db.getOrdersByMaker(maker, 'expired');
+      orders = [...filled, ...partial, ...cancelled, ...expired];
     }
 
     if (marketId) {
@@ -973,6 +974,9 @@ orderRoutes.get('/history', async (c) => {
         lockVout: o.lock_vout,
         covenantAddress: o.covenant_address,
         covenantType: o.covenant_type,
+        // Intent fields (for orphan recovery)
+        intentFeeType: o.intent_fee_type,
+        intentRequiredMusd: o.intent_required_musd,
       })),
     });
   } catch (error: any) {

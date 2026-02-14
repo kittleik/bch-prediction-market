@@ -175,9 +175,9 @@ async function main() {
     console.log(`   Genesis TX: ${activationResult.genesisTxid}`);
     
     console.log('\n📝 Explorer Links:');
-    console.log(`   YES Pre-Genesis: https://chipnet.imaginary.cash/tx/${activationResult.yesPreGenesisTxid}`);
-    console.log(`   NO Pre-Genesis: https://chipnet.imaginary.cash/tx/${activationResult.noPreGenesisTxid}`);
-    console.log(`   Genesis TX: https://chipnet.imaginary.cash/tx/${activationResult.genesisTxid}`);
+    console.log(`   YES Pre-Genesis: https://chipnet.chaingraph.cash/tx/${activationResult.yesPreGenesisTxid}`);
+    console.log(`   NO Pre-Genesis: https://chipnet.chaingraph.cash/tx/${activationResult.noPreGenesisTxid}`);
+    console.log(`   Genesis TX: https://chipnet.chaingraph.cash/tx/${activationResult.genesisTxid}`);
     
     // Wait for propagation
     console.log('\nWaiting for TX propagation (5s)...');
@@ -256,7 +256,7 @@ async function main() {
     
     console.log('\n✅ Market Resolved!');
     console.log(`   TX: ${resolveTxid}`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${resolveTxid}`);
+    console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${resolveTxid}`);
     
     // Wait for propagation
     console.log('\nWaiting for TX propagation (5s)...');
@@ -292,7 +292,7 @@ async function main() {
       console.log('\n✅ Tokens Redeemed!');
       console.log(`   TX: ${redeemResult.txid}`);
       console.log(`   BCH received: ${redeemResult.bchReceived} sats`);
-      console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${redeemResult.txid}`);
+      console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${redeemResult.txid}`);
     } else {
       console.log('\n⚠️  No winning tokens found for Alice');
       console.log('   Available UTXOs:', aliceTokensAfter.map(u => 
@@ -323,7 +323,7 @@ async function main() {
     console.log('\nContract Address:');
     console.log(`  ${activeMarket.address}`);
     console.log('\nExplorer:');
-    console.log(`  https://chipnet.imaginary.cash/address/${activeMarket.address}`);
+    console.log(`  https://chipnet.chaingraph.cash/address/${activeMarket.address}`);
     
   } catch (error: any) {
     console.error('\n❌ Error:', error.message);

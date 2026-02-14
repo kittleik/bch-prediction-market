@@ -89,7 +89,7 @@ async function main() {
     const txid = typeof result === 'string' ? result : result.txid;
     console.log('\n🎉 SUCCESS!');
     console.log('TX:', txid);
-    console.log('Explorer:', `https://chipnet.imaginary.cash/tx/${txid}`);
+    console.log('Explorer:', `https://chipnet.chaingraph.cash/tx/${txid}`);
     console.log('\nThis proves: minting works when FT is in SAME output as NFT!');
     
   } catch (error: any) {

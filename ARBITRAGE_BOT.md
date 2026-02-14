@@ -2285,7 +2285,7 @@ async function main() {
   const config: ArbitrageBotConfig = {
     // Network
     network: 'chipnet',
-    electrumServers: ['chipnet.imaginary.cash:50004'],
+    electrumServers: ['chipnet.chaingraph.cash:50004'],
     orderBookUrl: 'http://localhost:3003',
     
     // Trading

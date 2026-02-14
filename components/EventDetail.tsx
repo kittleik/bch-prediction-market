@@ -126,7 +126,7 @@ const EventDetail: React.FC<EventDetailProps> = ({
             </div>
             {event.contractAddress && (
               <a
-                href={`https://chipnet.imaginary.cash/address/${event.contractAddress}`}
+                href={`https://chipnet.chaingraph.cash/address/${event.contractAddress}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 text-sm text-slate-400 hover:text-bch-green transition-colors"
@@ -206,7 +206,7 @@ const EventDetail: React.FC<EventDetailProps> = ({
               </div>
               {event.resolutionTxid && (
                 <a
-                  href={`https://chipnet.imaginary.cash/tx/${event.resolutionTxid}`}
+                  href={`https://chipnet.chaingraph.cash/tx/${event.resolutionTxid}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="ml-auto flex items-center gap-1 text-sm text-emerald-400 hover:text-emerald-300 transition-colors"

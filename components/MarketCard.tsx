@@ -29,15 +29,14 @@ const MarketCard: React.FC<MarketCardProps> = ({ markets, onClick }) => {
 
   // Determine rendering mode: List View for Groups, Standard for Single
   // Sort logic:
-  // 1. If markets have explicit sortOrder (e.g. Sports Match), use that.
-  // 2. Otherwise (e.g. Super Bowl candidates), sort by probability desc to show top contenders.
-  // 3. Markets with no price data (null) sort last.
+  // 1. ≤3 outcomes (e.g. sports match): preserve creation order via sortOrder
+  // 2. >3 outcomes (e.g. tournament winner): sort by probability desc to show favorites first
+  // 3. Markets with no price data (null) sort last in probability mode
   const sortedMarkets = isGroup
     ? [...markets].sort((a, b) => {
-        if (a.sortOrder !== undefined && b.sortOrder !== undefined) {
+        if (markets.length <= 3 && a.sortOrder !== undefined && b.sortOrder !== undefined) {
           return a.sortOrder - b.sortOrder;
         }
-        // Handle null probabilities - put them at the end
         const aProb = a.probYes ?? -1;
         const bProb = b.probYes ?? -1;
         return bProb - aProb;

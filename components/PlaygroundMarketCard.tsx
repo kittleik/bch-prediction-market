@@ -223,7 +223,7 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
       <div className="px-4 pb-3 flex justify-end">
         {market.contractAddress ? (
           <a
-            href={`https://chipnet.imaginary.cash/address/${market.contractAddress}`}
+            href={`https://chipnet.chaingraph.cash/address/${market.contractAddress}`}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}

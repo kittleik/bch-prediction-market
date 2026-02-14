@@ -24,6 +24,8 @@ import {
   Loader2,
   AlertTriangle,
   ArrowRight,
+  Lock,
+  Search,
 } from 'lucide-react';
 import { useWallet } from '../src/wallet';
 import { useCovenantLocking } from '../src/wallet/useCovenantLocking';
@@ -34,6 +36,9 @@ import {
   HistoricalOrder,
 } from '../src/services/orderBookApi';
 import { listMarkets, StoredMarket, claimMusd } from '../src/services/coordinatorApi';
+import { getPendingCovenants, removePendingCovenant, type PendingCovenant } from '../src/services/pendingCovenantStore';
+import { getElectrumProvider } from '../src/wallet/electrum';
+import { checkExpiredIntentsForOrphans, type ScannedCovenant, type ScanProgress } from '../src/services/onChainCovenantScanner';
 
 // =============================================================================
 // Types
@@ -91,10 +96,10 @@ export default function Portfolio() {
   } = useWallet();
 
   // Order cancellation
-  const { cancelOrderFromApi, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
+  const { cancelOrderFromApi, cancelOrphanedCovenant, isLocking: isCancelling, lockError: cancelError, lockStep: cancelStep } = useCovenantLocking();
 
   // State
-  const [activeTab, setActiveTab] = useState<'holdings' | 'orders' | 'history'>('holdings');
+  const [activeTab, setActiveTab] = useState<'holdings' | 'orders' | 'history' | 'locked'>('holdings');
   const [markets, setMarkets] = useState<StoredMarket[]>([]);
   const [tokenHoldings, setTokenHoldings] = useState<TokenHolding[]>([]);
   const [orders, setOrders] = useState<UserOrder[]>([]);
@@ -106,6 +111,13 @@ export default function Portfolio() {
   const [orderToCancel, setOrderToCancel] = useState<UserOrder | null>(null);
   const [isClaimingMusd, setIsClaimingMusd] = useState(false);
   const [claimResult, setClaimResult] = useState<{ success: boolean; message?: string } | null>(null);
+  const [pendingCovenants, setPendingCovenants] = useState<PendingCovenant[]>([]);
+  const [isLoadingLocked, setIsLoadingLocked] = useState(false);
+  const [cancellingCovenantId, setCancellingCovenantId] = useState<string | null>(null);
+  const [scanResults, setScanResults] = useState<ScannedCovenant[]>([]);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
 
   // =============================================================================
   // MUSD Faucet
@@ -232,14 +244,66 @@ export default function Portfolio() {
     }
   }, [address, markets]);
 
+  // Fetch locked covenants from localStorage and verify on-chain
+  const fetchLockedCovenants = useCallback(async () => {
+    if (!address) return;
+
+    setIsLoadingLocked(true);
+    try {
+      const pending = getPendingCovenants(address);
+      if (pending.length === 0) {
+        setPendingCovenants([]);
+        return;
+      }
+
+      // Verify each covenant still exists on-chain
+      const provider = getElectrumProvider();
+      const verified: PendingCovenant[] = [];
+
+      for (const covenant of pending) {
+        try {
+          const utxos = await provider.getUtxos(covenant.covenantAddress);
+          const found = utxos.some(u => u.txid === covenant.lockTxid && u.vout === covenant.lockVout);
+          if (found) {
+            verified.push(covenant);
+          } else {
+            // UTXO spent (filled or cancelled) — clean up
+            removePendingCovenant(address, covenant.lockTxid, covenant.lockVout);
+          }
+        } catch {
+          // If we can't verify, keep it in the list to be safe
+          verified.push(covenant);
+        }
+      }
+
+      setPendingCovenants(verified);
+    } catch (err) {
+      console.error('[Portfolio] Failed to fetch locked covenants:', err);
+    } finally {
+      setIsLoadingLocked(false);
+    }
+  }, [address]);
+
+  // Load pending covenant count on mount (lightweight, no on-chain check)
+  useEffect(() => {
+    if (address) {
+      const pending = getPendingCovenants(address);
+      if (pending.length > 0) {
+        setPendingCovenants(pending);
+      }
+    }
+  }, [address]);
+
   // Fetch data when tab changes
   useEffect(() => {
     if (activeTab === 'orders' && markets.length > 0) {
       fetchOrders();
     } else if (activeTab === 'history' && markets.length > 0) {
       fetchHistory();
+    } else if (activeTab === 'locked') {
+      fetchLockedCovenants();
     }
-  }, [activeTab, markets, fetchOrders, fetchHistory]);
+  }, [activeTab, markets, fetchOrders, fetchHistory, fetchLockedCovenants]);
 
   // Transform historical orders into expanded history entries
   const historyEntries = useMemo((): HistoryEntry[] => {
@@ -308,6 +372,7 @@ export default function Portfolio() {
         refreshMusdBalance(),
         activeTab === 'orders' ? fetchOrders() : Promise.resolve(),
         activeTab === 'history' ? fetchHistory() : Promise.resolve(),
+        activeTab === 'locked' ? fetchLockedCovenants() : Promise.resolve(),
       ]);
     } finally {
       setIsRefreshing(false);
@@ -350,6 +415,71 @@ export default function Portfolio() {
     }
   }, [cancelOrderFromApi]);
 
+  // Handle orphaned covenant cancellation
+  const handleCancelCovenant = useCallback(async (covenant: PendingCovenant) => {
+    if (!address) return;
+
+    const key = `${covenant.lockTxid}:${covenant.lockVout}`;
+    setCancellingCovenantId(key);
+    try {
+      const result = await cancelOrphanedCovenant(covenant);
+      if (result.success) {
+        removePendingCovenant(address, covenant.lockTxid, covenant.lockVout);
+        setPendingCovenants(prev => prev.filter(
+          c => !(c.lockTxid === covenant.lockTxid && c.lockVout === covenant.lockVout)
+        ));
+      }
+    } catch (err) {
+      console.error('[Portfolio] Cancel covenant error:', err);
+    } finally {
+      setCancellingCovenantId(null);
+    }
+  }, [address, cancelOrphanedCovenant]);
+
+  // Check expired intents for orphaned covenants (DB-based, fast)
+  const handleScanWallet = useCallback(async () => {
+    if (!address) return;
+
+    setIsScanning(true);
+    setScanError(null);
+    setScanProgress(null);
+
+    try {
+      const results = await checkExpiredIntentsForOrphans(address, setScanProgress);
+
+      // Deduplicate against localStorage entries
+      const localKeys = new Set(
+        pendingCovenants.map(c => `${c.lockTxid}:${c.lockVout}`),
+      );
+      const newFromScan = results.filter(
+        r => !localKeys.has(`${r.lockTxid}:${r.lockVout}`),
+      );
+
+      setScanResults(newFromScan);
+    } catch (err: any) {
+      console.error('[Portfolio] Covenant recovery check error:', err);
+      setScanError(err.message || 'Check failed');
+    } finally {
+      setIsScanning(false);
+    }
+  }, [address, pendingCovenants]);
+
+  /** Convert a ScannedCovenant to PendingCovenant for the cancel flow */
+  const scannedToPendingCovenant = (scanned: ScannedCovenant): PendingCovenant => ({
+    lockTxid: scanned.lockTxid,
+    lockVout: scanned.lockVout,
+    covenantAddress: scanned.covenantAddress,
+    covenantType: scanned.covenantType,
+    covenantParams: scanned.covenantParams,
+    marketId: scanned.marketId,
+    marketQuestion: scanned.marketQuestion,
+    tokenType: scanned.tokenType,
+    amount: scanned.amount,
+    musdLocked: scanned.musdLocked,
+    timestamp: scanned.timestamp,
+    source: 'on-chain',
+  });
+
   // =============================================================================
   // Formatting Helpers
   // =============================================================================
@@ -380,7 +510,7 @@ export default function Portfolio() {
 
   const handleViewOnExplorer = (e: React.MouseEvent, txid: string) => {
     e.stopPropagation();
-    window.open(`https://chipnet.imaginary.cash/tx/${txid}`, '_blank');
+    window.open(`https://chipnet.chaingraph.cash/tx/${txid}`, '_blank');
   };
 
   // =============================================================================
@@ -475,6 +605,22 @@ export default function Portfolio() {
         >
           <History size={18} />
           Order History
+        </button>
+        <button
+          onClick={() => setActiveTab('locked')}
+          className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors border-b-2 ${
+            activeTab === 'locked'
+              ? 'text-white border-bch-green'
+              : 'text-slate-400 border-transparent hover:text-white'
+          }`}
+        >
+          <Lock size={18} />
+          Locked Funds
+          {(pendingCovenants.length + scanResults.length) > 0 && (
+            <span className="bg-amber-500 text-white text-xs px-2 py-0.5 rounded-full">
+              {pendingCovenants.length + scanResults.length}
+            </span>
+          )}
         </button>
       </div>
 
@@ -788,6 +934,190 @@ export default function Portfolio() {
             )}
           </div>
         )}
+
+        {/* Locked Funds Tab */}
+        {activeTab === 'locked' && (() => {
+          // Merge localStorage entries with on-chain scan results
+          const allCovenants: Array<PendingCovenant & { fromScan?: boolean }> = [
+            ...pendingCovenants.map(c => ({ ...c, fromScan: false })),
+            ...scanResults.map(s => ({ ...scannedToPendingCovenant(s), fromScan: true })),
+          ];
+          const hasAny = allCovenants.length > 0;
+
+          return (
+            <div>
+              {isLoadingLocked ? (
+                <div className="text-center py-12">
+                  <RefreshCw size={24} className="mx-auto text-slate-500 animate-spin mb-3" />
+                  <p className="text-slate-400">Verifying locked covenants on-chain...</p>
+                </div>
+              ) : hasAny ? (
+                <div className="divide-y divide-slate-700">
+                  {/* Info banner */}
+                  <div className="px-6 py-3 bg-amber-900/20 border-b border-amber-700/30">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-amber-400 text-sm">
+                        <AlertTriangle size={16} className="shrink-0" />
+                        <span>
+                          These covenants were locked on-chain but not submitted to the orderbook.
+                          Cancel them to reclaim your funds.
+                        </span>
+                      </div>
+                      <button
+                        onClick={handleScanWallet}
+                        disabled={isScanning}
+                        className="shrink-0 ml-4 flex items-center gap-1.5 px-3 py-1.5 bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 border border-blue-600/30"
+                      >
+                        {isScanning ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Search size={12} />
+                        )}
+                        Check for Lost Funds
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Scan progress */}
+                  {isScanning && scanProgress && (
+                    <div className="px-6 py-2 bg-blue-900/10 text-xs text-blue-400">
+                      {scanProgress.message}
+                    </div>
+                  )}
+
+                  {allCovenants.map((covenant) => {
+                    const key = `${covenant.lockTxid}:${covenant.lockVout}`;
+                    const isCancellingThis = cancellingCovenantId === key;
+                    const age = Date.now() - covenant.timestamp;
+                    const ageMinutes = Math.floor(age / 60000);
+                    const ageStr = ageMinutes < 60
+                      ? `${ageMinutes}m ago`
+                      : ageMinutes < 1440
+                        ? `${Math.floor(ageMinutes / 60)}h ago`
+                        : `${Math.floor(ageMinutes / 1440)}d ago`;
+
+                    return (
+                      <div key={key} className="p-4 md:px-6">
+                        <div className="flex flex-col md:flex-row md:items-center gap-3">
+                          {/* Left: Type badges */}
+                          <div className="flex items-center gap-2 md:w-32 shrink-0">
+                            <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                              covenant.covenantType === 'buy'
+                                ? 'bg-emerald-500/20 text-emerald-400'
+                                : 'bg-rose-500/20 text-rose-400'
+                            }`}>
+                              {covenant.covenantType.toUpperCase()}
+                            </span>
+                            <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                              covenant.tokenType === 'YES'
+                                ? 'bg-emerald-500/10 text-emerald-300'
+                                : 'bg-rose-500/10 text-rose-300'
+                            }`}>
+                              {covenant.tokenType}
+                            </span>
+                            {covenant.fromScan && (
+                              <span className="text-xs px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-400">
+                                recovered
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Center: Market + details */}
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm text-slate-300 truncate">
+                              {covenant.marketQuestion || covenant.marketId}
+                            </p>
+                            <div className="flex items-center gap-3 mt-1 text-xs text-slate-500">
+                              <span>
+                                {formatTokens(BigInt(covenant.amount))} shares
+                              </span>
+                              {covenant.musdLocked && (
+                                <span>
+                                  ${formatMusd(BigInt(covenant.musdLocked))} locked
+                                </span>
+                              )}
+                              <span>{ageStr}</span>
+                            </div>
+                          </div>
+
+                          {/* Right: Actions */}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              onClick={(e) => handleViewOnExplorer(e, covenant.lockTxid)}
+                              className="p-2 text-slate-500 hover:text-bch-green transition-colors"
+                              title="View on explorer"
+                            >
+                              <ExternalLink size={16} />
+                            </button>
+                            <button
+                              onClick={() => handleCancelCovenant(covenant)}
+                              disabled={isCancellingThis}
+                              className={`text-xs px-3 py-1.5 rounded font-medium transition-colors flex items-center gap-1.5 ${
+                                isCancellingThis
+                                  ? 'bg-slate-700 text-slate-400 cursor-wait'
+                                  : 'bg-amber-600/20 text-amber-400 hover:bg-amber-600/30 border border-amber-600/30'
+                              }`}
+                            >
+                              {isCancellingThis ? (
+                                <>
+                                  <Loader2 size={12} className="animate-spin" />
+                                  {cancelStep === 'signing' ? 'Signing...' : cancelStep === 'confirming' ? 'Broadcasting...' : 'Cancelling...'}
+                                </>
+                              ) : (
+                                <>
+                                  <Lock size={12} />
+                                  Cancel & Reclaim
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-center py-12">
+                  <Lock size={32} className="mx-auto text-slate-600 mb-3" />
+                  <p className="text-slate-400 mb-1">No locked funds detected</p>
+                  <p className="text-sm text-slate-500 mb-6">
+                    Orphaned covenants from interrupted trades will appear here
+                  </p>
+                  <button
+                    onClick={handleScanWallet}
+                    disabled={isScanning}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 border border-blue-600/30"
+                  >
+                    {isScanning ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin" />
+                        {scanProgress?.message || 'Checking...'}
+                      </>
+                    ) : (
+                      <>
+                        <Search size={16} />
+                        Check for Lost Funds
+                      </>
+                    )}
+                  </button>
+                  <p className="text-xs text-slate-600 mt-3">
+                    Works across devices — checks server for unfinished order intents
+                  </p>
+                </div>
+              )}
+
+              {/* Error Messages */}
+              {(cancelError || scanError) && (
+                <div className="mx-6 mb-4 p-3 bg-rose-900/30 border border-rose-700/50 rounded-lg">
+                  <div className="flex items-center gap-2 text-rose-400 text-sm">
+                    <AlertTriangle size={16} />
+                    <span>{cancelError || scanError}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Order History Tab */}
         {activeTab === 'history' && (

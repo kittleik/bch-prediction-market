@@ -641,7 +641,7 @@ export class MarketFactory {
     const txid = typeof result === 'string' ? result : result.txid;
     
     console.log(`  Activation TX: ${txid}`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${txid}`);
     
     return {
       txid,

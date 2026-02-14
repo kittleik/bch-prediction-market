@@ -189,7 +189,7 @@ async function main() {
   console.log('- https://tbch.googol.cash/');
   console.log('- https://faucet.fullstack.cash/');
   console.log('\n=== Block Explorer ===');
-  console.log('https://chipnet.imaginary.cash/');
+  console.log('https://chipnet.chaingraph.cash/');
 }
 
 // Run if executed directly

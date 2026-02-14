@@ -76,7 +76,7 @@ async function main() {
           const result = await tx.send();
           const txid = typeof result === 'string' ? result : result.txid;
           console.log(`\n✅ Consolidation TX: ${txid}`);
-          console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
+          console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${txid}`);
         } catch (e: any) {
           console.error(`\n❌ Consolidation failed: ${e.message}`);
         }

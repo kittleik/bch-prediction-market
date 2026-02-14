@@ -495,8 +495,6 @@ linkedMarketRoutes.post('/', async (c) => {
             storedMarket.yesCategoryTxid,
             storedMarket.noCategoryTxid,
             storedMarket.contractAddress,
-            0.5, // Initial YES price
-            0.5  // Initial NO price
           );
         }
       } catch (dbErr) {

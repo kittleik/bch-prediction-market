@@ -202,10 +202,10 @@ async function main() {
     console.log(`   3. Market Resolved: ${resolveTxid}`);
     
     console.log('\n🔗 Explorer Links:');
-    console.log(`   Contract: https://chipnet.imaginary.cash/address/${market.address}`);
-    console.log(`   Deploy TX: https://chipnet.imaginary.cash/tx/${result.deployTxid}`);
-    console.log(`   Mint TX: https://chipnet.imaginary.cash/tx/${mintResult.txid}`);
-    console.log(`   Resolve TX: https://chipnet.imaginary.cash/tx/${resolveTxid}`);
+    console.log(`   Contract: https://chipnet.chaingraph.cash/address/${market.address}`);
+    console.log(`   Deploy TX: https://chipnet.chaingraph.cash/tx/${result.deployTxid}`);
+    console.log(`   Mint TX: https://chipnet.chaingraph.cash/tx/${mintResult.txid}`);
+    console.log(`   Resolve TX: https://chipnet.chaingraph.cash/tx/${resolveTxid}`);
     
   } catch (error) {
     console.error('\n❌ Error:', error);

@@ -96,7 +96,7 @@ async function main() {
     
     console.log(`\n✅ SUCCESS! Minted ${mintAmount} tokens`);
     console.log(`   TX: ${txid}`);
-    console.log(`   Explorer: https://chipnet.imaginary.cash/tx/${txid}`);
+    console.log(`   Explorer: https://chipnet.chaingraph.cash/tx/${txid}`);
     
   } catch (error: any) {
     console.log(`\n❌ FAILED: ${error.message}`);

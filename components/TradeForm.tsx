@@ -14,13 +14,14 @@ import {
 } from '../src/wallet';
 import { OrderSide, OrderTokenType, OrderType } from '../src/sdk/types';
 import { submitOrder as submitToOrderBook, checkOrderBookHealth, getOrderBook, getMarketPrice, checkFeeType, createOrderIntent, confirmOrderIntent } from '../src/services/orderBookApi';
-import { 
-  buildBuyOrderLockTx, 
-  buildSellOrderLockTx, 
+import {
+  buildBuyOrderLockTx,
+  buildSellOrderLockTx,
   usdPriceToSatsPerToken,
   type CovenantOrderParams,
   type CovenantInfo,
 } from '../src/services/covenantService';
+import { savePendingCovenant, removePendingCovenant, getPendingCovenantCount } from '../src/services/pendingCovenantStore';
 
 interface TradeFormProps {
   market: Market;
@@ -236,6 +237,14 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const isPendingMarket = false;
   const requiresPendingCovenant = false; // No more MintingOrder covenants needed
   
+  // Orphaned covenant count (for warning banner)
+  const [orphanedCovenantCount, setOrphanedCovenantCount] = useState(0);
+  useEffect(() => {
+    if (address) {
+      setOrphanedCovenantCount(getPendingCovenantCount(address));
+    }
+  }, [address]);
+
   // For active markets, limit orders require BuyOrder/SellOrder covenant locking
   const requiresCovenant = orderType === 'limit';
 
@@ -739,6 +748,21 @@ const TradeForm: React.FC<TradeFormProps> = ({
         console.log('[TradeForm] SellOrder tokens locked:', result.lockTxid);
       }
 
+      // Safety net: persist lock data to localStorage before submitting
+      savePendingCovenant(address, {
+        lockTxid: lockResult.lockTxid,
+        lockVout: lockResult.lockVout,
+        covenantAddress: lockResult.covenantAddress,
+        covenantType: lockResult.covenantType as 'buy' | 'sell',
+        covenantParams: lockResult.covenantParams,
+        marketId: effectiveMarketId,
+        marketQuestion: market.question,
+        tokenType: outcome === OutcomeType.YES ? 'YES' : 'NO',
+        amount: tokenAmount.toString(),
+        musdLocked: 'musdLocked' in lockResult ? lockResult.musdLocked?.toString() : undefined,
+        timestamp: Date.now(),
+      });
+
       // Step 4: Confirm intent with covenant proof
       console.log(`[TradeForm] Step 4: Confirming intent ${intent.intentId}...`);
       const confirmation = await confirmOrderIntent(intent.intentId, {
@@ -757,6 +781,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
       if (confirmation.mintingMatches && confirmation.mintingMatches.length > 0) {
         console.log(`[TradeForm] ${confirmation.mintingMatches.length} match(es) executed`);
       }
+
+      // Order submitted successfully — remove from safety net
+      removePendingCovenant(address, lockResult.lockTxid, lockResult.lockVout);
+      setOrphanedCovenantCount(getPendingCovenantCount(address));
 
       setSubmitSuccess(true);
       setAmount('');
@@ -981,6 +1009,21 @@ const TradeForm: React.FC<TradeFormProps> = ({
                </button>
              </div>
         </div>
+
+        {/* Orphaned covenant warning */}
+        {orphanedCovenantCount > 0 && (
+          <div className="mb-4 p-3 bg-amber-900/20 border border-amber-700/30 rounded-lg">
+            <div className="flex items-center gap-2 text-amber-400 text-sm">
+              <AlertCircle size={16} className="shrink-0" />
+              <span>
+                You have {orphanedCovenantCount} locked covenant{orphanedCovenantCount > 1 ? 's' : ''} not yet submitted.{' '}
+                <a href="/portfolio" className="underline hover:text-amber-300">
+                  View in Portfolio
+                </a>
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Buy/Sell Tabs with Order Type */}
         <div className="flex items-center justify-between mb-5">

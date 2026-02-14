@@ -426,7 +426,7 @@ eventRoutes.post('/:id/activate', async (c) => {
     const genesisTxid = await provider.sendRawTransaction(txHex);
 
     console.log(`  Genesis TX: ${genesisTxid}`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${genesisTxid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${genesisTxid}`);
 
     // Update database
     const marketActivations = event.marketIds?.map((marketId, i) => ({
@@ -456,7 +456,7 @@ eventRoutes.post('/:id/activate', async (c) => {
       success: true,
       event,
       genesisTxid,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${genesisTxid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${genesisTxid}`,
     });
 
   } catch (error: any) {
@@ -580,7 +580,7 @@ eventRoutes.post('/:id/resolve', async (c) => {
     const resolutionTxid = await provider.sendRawTransaction(txHex);
 
     console.log(`  Resolution TX: ${resolutionTxid}`);
-    console.log(`  Explorer: https://chipnet.imaginary.cash/tx/${resolutionTxid}`);
+    console.log(`  Explorer: https://chipnet.chaingraph.cash/tx/${resolutionTxid}`);
 
     // Update database
     await dbResolveEvent(id, winningOutcome, resolutionTxid);
@@ -601,7 +601,7 @@ eventRoutes.post('/:id/resolve', async (c) => {
       winningOutcome,
       winningOutcomeName: event.outcomes[winningOutcome],
       resolutionTxid,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${resolutionTxid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${resolutionTxid}`,
     });
 
   } catch (error: any) {
@@ -820,7 +820,7 @@ eventRoutes.post('/:id/redeem', async (c) => {
       eventId: id,
       txid: redeemTxid,
       musdReceived: amount,
-      explorerUrl: `https://chipnet.imaginary.cash/tx/${redeemTxid}`,
+      explorerUrl: `https://chipnet.chaingraph.cash/tx/${redeemTxid}`,
     });
 
   } catch (error: any) {

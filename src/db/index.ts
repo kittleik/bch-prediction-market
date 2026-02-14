@@ -108,7 +108,7 @@ export interface Order {
   signature: string;
   nonce: string;
   expiry: number;
-  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent';
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent' | 'expired';
   filled_amount: string;
   created_at: number;
   // Event timestamps
@@ -206,7 +206,7 @@ interface OrderDoc {
   signature: string;
   nonce: string;
   expiry: number;
-  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent';
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent' | 'expired';
   filledAmount: string;
   createdAt: number;
   // Event timestamps
@@ -1045,7 +1045,7 @@ export async function getOpenOrdersByMarket(marketId: string): Promise<Order[]> 
   return getOrdersByMarket(marketId, 'open');
 }
 
-export async function getOrdersByMaker(maker: string, status?: 'open' | 'filled' | 'partial' | 'cancelled'): Promise<Order[]> {
+export async function getOrdersByMaker(maker: string, status?: 'open' | 'filled' | 'partial' | 'cancelled' | 'expired'): Promise<Order[]> {
   await ensureDb();
   
   const query: any = { maker };
@@ -1063,7 +1063,7 @@ export async function getOrdersByMaker(maker: string, status?: 'open' | 'filled'
 
 export async function updateOrderStatus(
   id: string,
-  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent',
+  status: 'open' | 'filled' | 'partial' | 'cancelled' | 'locking' | 'intent' | 'expired',
   filledAmount?: string
 ): Promise<Order | null> {
   await ensureDb();
@@ -1547,12 +1547,16 @@ export async function confirmIntent(
 export async function cleanExpiredIntents(): Promise<number> {
   await ensureDb();
 
-  const result = await ordersCollection.deleteMany({
-    status: 'intent',
-    intentExpiresAt: { $lt: Date.now() },
-  });
+  // Mark expired intents as 'expired' instead of deleting them.
+  // This preserves the record for orphan covenant recovery — if the user
+  // locked funds on-chain but crashed before confirming, we can reconstruct
+  // the covenant address from the intent's stored params and check for UTXOs.
+  const result = await ordersCollection.updateMany(
+    { status: 'intent', intentExpiresAt: { $lt: Date.now() } },
+    { $set: { status: 'expired' } },
+  );
 
-  return result.deletedCount;
+  return result.modifiedCount;
 }
 
 export async function getPendingMarketOrders(marketId: string): Promise<{ yesOrders: Order[]; noOrders: Order[] }> {

@@ -150,7 +150,7 @@ async function main() {
     const txid = typeof result === 'string' ? result : result.txid;
     console.log('✅ SUCCESS! TX:', txid);
     console.log('   This proves we CAN spend the minting NFT!');
-    console.log('   Explorer:', `https://chipnet.imaginary.cash/tx/${txid}`);
+    console.log('   Explorer:', `https://chipnet.chaingraph.cash/tx/${txid}`);
   } catch (error: any) {
     console.log('❌ Error:', error.message);
     if (error.reason) console.log('   Reason:', error.reason);

@@ -155,7 +155,7 @@ async function main() {
     
     console.log(`\n✅ SUCCESS! Minted ${mintAmount} fungible tokens!`);
     console.log(`TX: ${mintTxid}`);
-    console.log(`Explorer: https://chipnet.imaginary.cash/tx/${mintTxid}`);
+    console.log(`Explorer: https://chipnet.chaingraph.cash/tx/${mintTxid}`);
     
   } catch (error: any) {
     console.log(`\n❌ FAILED: ${error.message}`);
