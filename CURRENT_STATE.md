@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** February 14, 2026
+**Last Updated:** February 15, 2026
 **Status:** 🚧 In Development - Core functionality working on Chipnet
 **Network:** Chipnet (testnet)
 **Payment:** MUSD Stablecoin (CashToken)
@@ -17,6 +17,7 @@ The BCH Prediction Market is a decentralized prediction market platform using Bi
 - **Instant Market Creation**: Markets are immediately active with pre-minted token supply
 - **Pre-minted Tokens**: 1 billion YES + 1 billion NO tokens created at genesis
 - **Cross-Book Matching**: Complementary YES/NO buy orders trigger token distribution
+- **Secondary Market Matching**: BUY vs SELL on same token type (coordinator-mediated two-TX fill)
 - **Price Sum Validation**: Guarantees 1:1 collateral (YES + NO prices = 1 MUSD)
 - **Linked Binary Markets**: Multi-outcome events via multiple linked YES/NO markets
 - **Multi-Outcome Market View**: Unified detail page with outcome switching and multi-line charts
@@ -55,7 +56,9 @@ The BCH Prediction Market is a decentralized prediction market platform using Bi
 │                    SECONDARY TRADING (Order Book)                   │
 │  • Central Limit Order Book (CLOB) for YES/NO tokens               │
 │  • Covenant-locked orders for trustless trading                    │
+│  • Secondary matching: BUY vs SELL on same token (two-TX fill)     │
 │  • Atomic swaps between buy/sell covenants                         │
+│  • Market orders with depth pre-computation                        │
 └─────────────────────────────────────────────────────────────────────┘
                                   │
                                   ▼
@@ -306,6 +309,7 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 | POST | `/markets/:id/redeem` | Redeem winning tokens for MUSD (coordinator-only) |
 | POST | `/markets/:id/prepare-redemption` | Prepare redemption TX for user signing via WalletConnect |
 | POST | `/markets/:id/prepare-consolidation` | Consolidate multiple token UTXOs into one (for batch redemption) |
+| POST | `/markets/:id/secondary-fill` | Execute secondary fill (BUY vs SELL on same token) |
 
 #### Linked Markets (Multi-Outcome)
 
@@ -456,7 +460,8 @@ bch-prediction-market/
 │   ├── check-coordinator-utxos.ts   # Check coordinator wallet
 │   └── common.ts                    # Wallet utilities
 ├── docs/
-│   └── market-manager-refactor-plan.md  # MarketManager architecture plan
+│   ├── market-manager-refactor-plan.md  # MarketManager architecture plan
+│   └── claude/                          # Implementation plans and bug reports
 └── CURRENT_STATE.md                 # This file
 ```
 
@@ -622,6 +627,16 @@ npm run mint:tmusd
   - ≤3 outcomes: preserve creation order via `sortOrder` (e.g., sports matches)
   - >3 outcomes: sort by probability descending (e.g., tournament winners)
 - [x] **Block Explorer URL Migration** — Updated from `chipnet.imaginary.cash` to `chipnet.chaingraph.cash`
+- [x] **Secondary Market Matching** — BUY vs SELL on same token type via coordinator two-TX fill
+  - Coordinator fills SellOrder (collects tokens), then fills BuyOrder (delivers tokens)
+  - Coordinator is net-zero: tokens flow through, not held
+  - Iterative matching with database as source of truth
+  - Runs before cross-book matching on order confirmation
+- [x] **Market Order Support** — Market orders with depth pre-computation
+  - Intent endpoint scans opposite side of book for fillable depth
+  - Only locks fillable amount at worst fill price (not unlimited)
+  - MUSD budget support for BUY orders (spend limit)
+  - Unfilled remainder becomes resting limit order at worst fill price
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -777,6 +792,19 @@ Miner fee: 39,700 sats (everything else burned!)
 **Files involved:**
 - `components/RedemptionPanel.tsx` — Consolidate-then-redeem flow with step-by-step UI
 - `src/coordinator/routes/marketActions.ts` — `prepare-consolidation` endpoint + multi-MUSD-UTXO redemption
+
+### Market Order Depth Race Condition
+
+**Issue:** Market orders pre-compute fill depth at intent creation, then lock a covenant for the fillable amount only. If the orderbook changes between depth pre-computation and covenant confirmation (e.g., another user fills the resting sell orders), the market order may have a small unfilled remainder locked at the worst fill price.
+
+**Behavior:** The remainder becomes a resting limit order at the worst fill price (a real market price, not an exploitable high price). This is acceptable since the worst fill price was already within the book's range when the user placed the order.
+
+**Mitigation:** This is a narrow race window (typically <5 seconds between intent and confirm). The resting order can be cancelled by the user if desired.
+
+**Files involved:**
+- `src/orderbook/routes/orders.ts` — `POST /orders/intent` computes depth, `PUT /orders/intent/:id/confirm` triggers matching
+- `src/db/index.ts` — `computeMarketOrderDepth()` scans opposite side of book
+- `components/TradeForm.tsx` — Frontend shows depth-limited explanation to user
 
 ### Single Coordinator Wallet Scalability (Future)
 
@@ -959,6 +987,62 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 15, 2026: Secondary Market Matching & Market Order Bug Fixes
+
+**Feature: Secondary Market Matching (BUY vs SELL on Same Token)**
+
+Implemented coordinator-mediated secondary fills between BUY and SELL orders on the same outcome token. Previously, only cross-book matching (YES BUY + NO BUY) was supported. Now when a user places a BUY order and a resting SELL order exists on the same token at a compatible price, they are matched via a two-transaction fill:
+
+```
+Secondary Fill Flow (BUY 10 YES @ $0.60 vs SELL 10 YES @ $0.55):
+
+  TX1: Coordinator fills SellOrder covenant
+  ├── Input 0: SellOrder (10 YES tokens locked)
+  ├── Input 1: Coordinator MUSD (5.5 MUSD)
+  ├── Output 0: MUSD to seller ($5.5 - fees)
+  └── Output 1: YES tokens to coordinator (intermediate)
+
+  TX2: Coordinator fills BuyOrder covenant
+  ├── Input 0: BuyOrder (6.03 MUSD locked)
+  ├── Input 1: Coordinator YES tokens (from TX1)
+  ├── Output 0: YES tokens to buyer
+  └── Output 1: MUSD to coordinator ($6.0 - fees)
+
+  Net: Coordinator is net-zero (tokens and MUSD flow through)
+```
+
+**Feature: Market Order Depth Pre-computation**
+
+Market orders now pre-compute fillable depth at intent creation. The intent endpoint scans the opposite side of the book, determines how many tokens can be filled at what prices, and only locks the fillable amount at the worst fill price. This prevents users from locking more MUSD than necessary.
+
+For market BUY orders, a `musdBudget` field limits spending. The depth computation respects both token limits and MUSD budget, breaking early when either is exhausted.
+
+**Bug Fix: Market BUY Amount Conversion (Critical)**
+
+The UI label says "Amount (MUSD)" for market BUY orders, but the code was treating the input as a token count. Entering "6" (meaning 6 MUSD) would send 600,000 raw tokens (6 tokens) instead of converting to the correct token count based on price (6 MUSD / $0.60 = 10 tokens).
+
+**Bug Fix: Depth Computation Buy Branch (Moderate)**
+
+`computeMarketOrderDepth()` had two issues in the buy branch:
+1. Break condition only checked `remainingMusd`, ignoring `remainingTokens`
+2. `remainingTokens` was never decremented in the buy branch
+
+Both limits are now checked and decremented correctly.
+
+**Bug Fix: Frontend Always Uses Covenant Path**
+
+Changed `requiresCovenant` from conditional (`orderType === 'limit'`) to `true` for all orders. Market orders were falling through to the legacy direct-submit path that doesn't support covenant locking or matching.
+
+**Files Changed:**
+- `src/db/index.ts` — `findSecondaryMatches()`, `computeMarketOrderDepth()` dual-limit fix
+- `src/coordinator/routes/marketActions.ts` — `POST /markets/:id/secondary-fill` endpoint
+- `src/orderbook/helpers/distribution.ts` — `executeSecondaryFillFromDb()` helper
+- `src/orderbook/routes/orders.ts` — `runSecondaryMatching()`, market order depth in intent, `musdBudget` support
+- `src/services/orderBookApi.ts` — `musdBudget` field in `CreateIntentRequest`
+- `components/TradeForm.tsx` — `requiresCovenant=true`, MUSD→token conversion fix, `musdBudget` in intent
+
+---
 
 ### February 14, 2026: Orphaned Covenant Recovery, Explorer Migration & Outcome Sorting
 
@@ -1788,4 +1872,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: February 9, 2026*
+*Report generated: February 15, 2026*

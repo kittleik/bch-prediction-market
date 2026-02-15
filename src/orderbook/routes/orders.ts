@@ -45,7 +45,7 @@ import {
   triggerMarketActivation,
   migrateRemainingOrdersToActiveMarket,
 } from '../helpers/activation.js';
-import { executeDistribution, executeDistributionFromDb } from '../helpers/distribution.js';
+import { executeDistribution, executeDistributionFromDb, executeSecondaryFillFromDb } from '../helpers/distribution.js';
 import {
   broadcastOrderBookUpdate,
   broadcastMatchPending,
@@ -688,6 +688,104 @@ async function runCrossBookMatching(
 }
 
 /**
+ * Run secondary matching (BUY vs SELL on same token) for a market after an order is confirmed.
+ *
+ * This handles the case where a BUY and SELL order exist for the same token type
+ * at compatible prices. The coordinator mediates a two-TX fill:
+ * TX 1: Fill SellOrder (coordinator provides MUSD, gets tokens)
+ * TX 2: Fill BuyOrder (coordinator provides tokens from TX 1, gets MUSD back)
+ *
+ * @returns Array of executed secondary matches
+ */
+async function runSecondaryMatching(
+  marketId: string,
+  side: string,
+  tokenType: string,
+): Promise<db.DbSecondaryMatch[]> {
+  const executedMatches: db.DbSecondaryMatch[] = [];
+  let secondaryMatches = await db.findSecondaryMatches(marketId, tokenType as 'yes' | 'no');
+
+  if (secondaryMatches.length === 0) return [];
+
+  // Pre-flight check: ensure coordinator has enough fee UTXOs
+  try {
+    const feeCheckResponse = await fetch(`${COORDINATOR_URL}/markets/fee-utxos?marketId=${encodeURIComponent(marketId)}`);
+    const feeCheck = await feeCheckResponse.json() as { available: number; minSatoshis: number; totalSatoshis: string };
+    if (feeCheck.available < 1) {
+      console.error(`[Orders] Secondary pre-flight check failed: no fee UTXOs available`);
+      return [];
+    }
+    console.log(`[Orders] Secondary pre-flight check passed: ${feeCheck.available} fee UTXOs (${feeCheck.totalSatoshis} sats) for ${secondaryMatches.length} match(es)`);
+  } catch (err) {
+    console.warn(`[Orders] Could not check fee UTXOs for secondary matching, proceeding anyway:`, err);
+  }
+
+  // Continue matching while there are valid matches
+  while (secondaryMatches.length > 0) {
+    console.log(`[Orders] Found ${secondaryMatches.length} secondary match(es) for ${tokenType.toUpperCase()}`);
+
+    const bestMatch = secondaryMatches[0];
+    const execPrice = Number(bestMatch.executionPrice) / 100_000_000;
+    console.log(`[Orders]   Best secondary match: ${bestMatch.matchAmount} tokens @ $${execPrice.toFixed(4)}`);
+    console.log(`[Orders]   BUY order: ${bestMatch.buyOrder.id} (filled: ${bestMatch.buyOrder.filled_amount}/${bestMatch.buyOrder.amount})`);
+    console.log(`[Orders]   SELL order: ${bestMatch.sellOrder.id} (filled: ${bestMatch.sellOrder.filled_amount}/${bestMatch.sellOrder.amount})`);
+
+    try {
+      const fillResult = await executeSecondaryFillFromDb(marketId, bestMatch);
+      console.log(`[Orders] Secondary fill executed: sellTx=${fillResult.sellFillTxid}, buyTx=${fillResult.buyFillTxid}`);
+
+      if (fillResult.totalFees > 0n) {
+        await db.recordSecondaryTradingFees(marketId, bestMatch, fillResult.buyerFee, fillResult.sellerFee);
+        console.log(`[Orders] Secondary trading fees recorded: buyer=${fillResult.buyerFee}, seller=${fillResult.sellerFee}`);
+      }
+
+      executedMatches.push(bestMatch);
+
+      // Update buy order status
+      const buyFilledAmount = BigInt(bestMatch.buyOrder.filled_amount) + bestMatch.matchAmount;
+      const buyAmount = BigInt(bestMatch.buyOrder.amount);
+      const buyStatus = buyFilledAmount >= buyAmount ? 'filled' : 'partial';
+      await db.updateOrderStatus(bestMatch.buyOrder.id, buyStatus, buyFilledAmount.toString());
+
+      // Update sell order status
+      const sellFilledAmount = BigInt(bestMatch.sellOrder.filled_amount) + bestMatch.matchAmount;
+      const sellAmount = BigInt(bestMatch.sellOrder.amount);
+      const sellStatus = sellFilledAmount >= sellAmount ? 'filled' : 'partial';
+      await db.updateOrderStatus(bestMatch.sellOrder.id, sellStatus, sellFilledAmount.toString());
+
+      console.log(`[Orders]   After fill - BUY: ${buyFilledAmount}/${buyAmount} (${buyStatus})`);
+      console.log(`[Orders]   After fill - SELL: ${sellFilledAmount}/${sellAmount} (${sellStatus})`);
+
+      // Update market prices based on execution price
+      const price = Number(bestMatch.executionPrice) / 100_000_000;
+      const complementPrice = 1 - price;
+      if (tokenType === 'yes') {
+        await db.updatePrices(marketId, price, complementPrice);
+      } else {
+        await db.updatePrices(marketId, complementPrice, price);
+      }
+      console.log(`[Orders] Updated market prices from secondary fill @ $${price.toFixed(4)}`);
+
+      // Re-query for more matches
+      console.log(`[Orders] Re-checking for more secondary matches...`);
+      secondaryMatches = await db.findSecondaryMatches(marketId, tokenType as 'yes' | 'no');
+      console.log(`[Orders]   Found ${secondaryMatches.length} more potential secondary match(es)`);
+    } catch (fillError: any) {
+      console.error(`[Orders] Secondary fill execution failed:`, fillError.message);
+      break;
+    }
+  }
+
+  if (executedMatches.length > 0) {
+    console.log(`[Orders] Completed ${executedMatches.length} secondary match(es)`);
+    const tokenTypeEnum = tokenType === 'yes' ? OrderTokenType.YES : OrderTokenType.NO;
+    broadcastOrderBookUpdate(marketId, tokenTypeEnum);
+  }
+
+  return executedMatches;
+}
+
+/**
  * POST /orders/intent - Create an order intent for atomic lock+submit
  *
  * Atomically determines fee type and reserves a slot on the book.
@@ -702,7 +800,7 @@ orderRoutes.post('/intent', async (c) => {
   try {
     const body = await c.req.json();
 
-    const { marketId, side, tokenType, amount, price, maker, makerPk } = body;
+    const { marketId, side, tokenType, amount, price, maker, makerPk, orderType } = body;
 
     // Validate required fields
     if (!marketId || !side || !tokenType || !amount || !price || !maker || !makerPk) {
@@ -726,27 +824,84 @@ orderRoutes.post('/intent', async (c) => {
     // Normalize tokenType
     const normalizedTokenType = (tokenType as string).toLowerCase() as 'yes' | 'no';
     const normalizedSide = (side as string).toLowerCase() as 'buy' | 'sell';
+    const isMarketOrder = orderType === 'market';
 
     // Determine fee type based on current book state (includes existing intents)
     const priceBigInt = BigInt(price);
     let feeType: 'maker' | 'taker' = 'taker'; // default safe
     try {
       if (normalizedSide === 'buy') {
-        const hasMatch = await db.checkForCrossBookMatch(marketId, normalizedTokenType, priceBigInt);
-        feeType = hasMatch ? 'taker' : 'maker';
+        // Check cross-book match (YES BUY + NO BUY minting)
+        const hasCrossBookMatch = await db.checkForCrossBookMatch(marketId, normalizedTokenType, priceBigInt);
+        // Check secondary match (BUY vs SELL on same token)
+        const hasSecondaryMatch = await db.checkForSecondaryMatch(marketId, normalizedSide, normalizedTokenType, priceBigInt);
+        feeType = (hasCrossBookMatch || hasSecondaryMatch) ? 'taker' : 'maker';
+      } else {
+        // Sell orders: check if there's a matching buy order on the same token
+        const hasSecondaryMatch = await db.checkForSecondaryMatch(marketId, normalizedSide, normalizedTokenType, priceBigInt);
+        feeType = hasSecondaryMatch ? 'taker' : 'maker';
       }
-      // Sell orders don't need fee type determination (fee comes from proceeds)
     } catch {
       // Default to taker on error (safer)
       feeType = 'taker';
     }
 
+    // Market order depth pre-computation
+    let fillableAmount: string | undefined;
+    let fillableTokens: string | undefined;
+    let worstFillPrice: string | undefined;
+    let depthLevels: { price: string; amount: string }[] | undefined;
+
+    if (isMarketOrder) {
+      try {
+        const tokenAmountForDepth = BigInt(amount);
+        const musdBudget = body.musdBudget ? BigInt(body.musdBudget) : undefined;
+        const depth = await db.computeMarketOrderDepth(
+          marketId, normalizedSide, normalizedTokenType,
+          normalizedSide === 'buy' ? musdBudget : undefined,  // MUSD limit for BUY
+          tokenAmountForDepth,
+        );
+
+        if (depth.fillableTokens === 0n) {
+          return c.json({
+            code: 'NO_LIQUIDITY',
+            message: `No ${normalizedSide === 'buy' ? 'sell' : 'buy'} orders available for ${normalizedTokenType.toUpperCase()} tokens`,
+          }, 400);
+        }
+
+        fillableAmount = depth.fillableMusd.toString();
+        fillableTokens = depth.fillableTokens.toString();
+        worstFillPrice = depth.worstFillPrice.toString();
+        depthLevels = depth.levels.map(l => ({
+          price: l.price.toString(),
+          amount: l.amount.toString(),
+        }));
+
+        console.log(`[OrderBook] Market order depth: ${depth.fillableTokens} tokens fillable at worst price $${Number(depth.worstFillPrice) / 100_000_000}`);
+      } catch (depthErr: any) {
+        console.error(`[OrderBook] Market order depth computation failed:`, depthErr.message);
+        return c.json({
+          code: 'DEPTH_COMPUTATION_FAILED',
+          message: depthErr.message,
+        }, 500);
+      }
+    }
+
     // Calculate required MUSD for buy orders
-    const tokenAmountBigInt = BigInt(amount);
+    const tokenAmountBigInt = isMarketOrder && fillableTokens
+      ? BigInt(fillableTokens)  // Market orders: only lock fillable amount
+      : BigInt(amount);
+    const effectivePrice = isMarketOrder && worstFillPrice
+      ? BigInt(worstFillPrice)  // Market orders: use worst fill price
+      : priceBigInt;
     let requiredMusd = '0';
     if (normalizedSide === 'buy') {
-      requiredMusd = calculateRequiredMusd(tokenAmountBigInt, priceBigInt, feeType).toString();
+      requiredMusd = calculateRequiredMusd(tokenAmountBigInt, effectivePrice, feeType).toString();
     }
+
+    // For market orders, use the fillable amount and worst fill price
+    const intentAmount = isMarketOrder && fillableTokens ? fillableTokens : amount.toString();
+    const intentPrice = isMarketOrder && worstFillPrice ? worstFillPrice : price.toString();
 
     // Create intent in database
     const intentId = `intent_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -757,8 +912,8 @@ orderRoutes.post('/intent', async (c) => {
       marketId,
       side: normalizedSide,
       tokenType: normalizedTokenType,
-      amount: amount.toString(),
-      price: price.toString(),
+      amount: intentAmount,
+      price: intentPrice,
       maker,
       makerPk,
       feeType,
@@ -766,7 +921,7 @@ orderRoutes.post('/intent', async (c) => {
       expiresAt,
     });
 
-    console.log(`[OrderBook] Intent created: ${intentId} (${normalizedTokenType.toUpperCase()} ${normalizedSide.toUpperCase()}) feeType=${feeType} requiredMusd=${requiredMusd}`);
+    console.log(`[OrderBook] Intent created: ${intentId} (${normalizedTokenType.toUpperCase()} ${normalizedSide.toUpperCase()}${isMarketOrder ? ' MARKET' : ''}) feeType=${feeType} requiredMusd=${requiredMusd}`);
 
     return c.json({
       intentId,
@@ -776,8 +931,13 @@ orderRoutes.post('/intent', async (c) => {
       marketId,
       side: normalizedSide,
       tokenType: normalizedTokenType,
-      amount: amount.toString(),
-      price: price.toString(),
+      amount: intentAmount,
+      price: intentPrice,
+      // Market order depth info
+      ...(fillableAmount && { fillableAmount }),
+      ...(fillableTokens && { fillableTokens }),
+      ...(worstFillPrice && { worstFillPrice }),
+      ...(depthLevels && { depthLevels }),
     });
   } catch (err: any) {
     console.error('[OrderBook] Create intent error:', err);
@@ -886,26 +1046,56 @@ orderRoutes.put('/intent/:intentId/confirm', async (c) => {
 
     const result = orderBookManager.submitOrder(order.market_id, bookOrder);
 
-    // Run cross-book matching
+    // Run secondary matching first (BUY vs SELL on same token)
+    // Wrapped in try/catch so cross-book matching still runs if this fails
+    let executedSecondaryMatches: db.DbSecondaryMatch[] = [];
+    try {
+      executedSecondaryMatches = await runSecondaryMatching(
+        order.market_id, order.side, order.token_type,
+      );
+      if (executedSecondaryMatches.length > 0) {
+        console.log(`[Orders] Secondary matching completed: ${executedSecondaryMatches.length} fill(s)`);
+      }
+    } catch (err: any) {
+      console.error('[Orders] Secondary matching failed, continuing to cross-book:', err.message);
+    }
+
+    // Run cross-book matching (completely unchanged)
     const executedDbMatches = await runCrossBookMatching(order.market_id, order.side);
 
     // Broadcast updates
     broadcastOrderBookUpdate(order.market_id, tokenType);
 
+    // Determine final order status considering both secondary and cross-book matches
+    let finalStatus: string = 'open';
+    if (executedSecondaryMatches.length > 0 || executedDbMatches.length > 0) {
+      // Re-read order from DB to get updated filled_amount
+      const updatedOrder = await db.getOrder(intentId);
+      if (updatedOrder) {
+        const filledAmount = BigInt(updatedOrder.filled_amount);
+        const totalAmount = BigInt(updatedOrder.amount);
+        finalStatus = filledAmount >= totalAmount ? 'filled' : 'partial';
+      } else {
+        finalStatus = 'partial';
+      }
+    }
+
     const response = {
       orderId: intentId,
-      status: executedDbMatches.length > 0
-        ? (executedDbMatches.some(m =>
-            (m.yesOrder.id === intentId && BigInt(m.yesOrder.filled_amount) + m.matchAmount >= BigInt(m.yesOrder.amount)) ||
-            (m.noOrder.id === intentId && BigInt(m.noOrder.filled_amount) + m.matchAmount >= BigInt(m.noOrder.amount))
-          ) ? 'filled' : 'partial')
-        : 'open',
+      status: finalStatus,
       mintingMatches: executedDbMatches.length > 0 ? executedDbMatches.map(m => ({
         yesOrderId: m.yesOrder.id,
         noOrderId: m.noOrder.id,
         matchAmount: bigIntToString(m.matchAmount),
         yesMusdAmount: bigIntToString(m.yesMusdAmount),
         noMusdAmount: bigIntToString(m.noMusdAmount),
+      })) : undefined,
+      secondaryMatches: executedSecondaryMatches.length > 0 ? executedSecondaryMatches.map(m => ({
+        buyOrderId: m.buyOrder.id,
+        sellOrderId: m.sellOrder.id,
+        matchAmount: bigIntToString(m.matchAmount),
+        musdAmount: bigIntToString(m.musdAmount),
+        executionPrice: bigIntToString(m.executionPrice),
       })) : undefined,
     };
 

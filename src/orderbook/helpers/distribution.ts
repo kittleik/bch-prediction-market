@@ -12,7 +12,7 @@
 
 import { MintingMatch } from '../OrderBook.js';
 import { COORDINATOR_URL } from '../state.js';
-import { type DbMintingMatch, getMarket } from '../../db/index.js';
+import { type DbMintingMatch, type DbSecondaryMatch, getMarket } from '../../db/index.js';
 import { calculateMakerFee, calculateTakerFee } from '../../config/fees.js';
 
 /**
@@ -246,4 +246,122 @@ export async function executeDistributionFromDb(
     noFee,
     totalFees,
   };
+}
+
+/**
+ * Execute a secondary market fill via the coordinator (BUY vs SELL on same token)
+ *
+ * This performs a two-TX coordinator-mediated fill:
+ * TX 1: Fill SellOrder (coordinator provides MUSD, gets tokens)
+ * TX 2: Fill BuyOrder (coordinator provides tokens from TX 1, gets MUSD back)
+ *
+ * The coordinator is net-zero after both TXs complete.
+ *
+ * Fee Model:
+ * - Maker fee: 0.5% - paid by order placed first (provides liquidity)
+ * - Taker fee: 1.5% - paid by order that matched (removes liquidity)
+ * - Fees enforced on-chain via covenant fee output
+ */
+export async function executeSecondaryFillFromDb(
+  marketId: string,
+  match: DbSecondaryMatch,
+): Promise<SecondaryFillResult> {
+  console.log(`[SecondaryFill] Executing secondary fill for market ${marketId}`);
+  console.log(`[SecondaryFill]   Match amount: ${match.matchAmount} tokens`);
+  console.log(`[SecondaryFill]   Execution price: ${match.executionPrice} (PRICE_SCALE)`);
+  console.log(`[SecondaryFill]   MUSD amount: ${match.musdAmount}`);
+  console.log(`[SecondaryFill]   BUY order: ${match.buyOrder.id} by ${match.buyOrder.maker}`);
+  console.log(`[SecondaryFill]   SELL order: ${match.sellOrder.id} by ${match.sellOrder.maker}`);
+
+  // Calculate fees based on maker/taker status
+  const buyerFee = match.buyerMakerOrTaker === 'maker'
+    ? calculateMakerFee(match.musdAmount)
+    : calculateTakerFee(match.musdAmount);
+  const sellerFee = match.sellerMakerOrTaker === 'maker'
+    ? calculateMakerFee(match.musdAmount)
+    : calculateTakerFee(match.musdAmount);
+  const totalFees = buyerFee + sellerFee;
+
+  console.log(`[SecondaryFill]   Buyer fee: ${buyerFee} (${match.buyerMakerOrTaker})`);
+  console.log(`[SecondaryFill]   Seller fee: ${sellerFee} (${match.sellerMakerOrTaker})`);
+  console.log(`[SecondaryFill]   Total fees: ${totalFees} raw MUSD`);
+
+  // Fetch market for token category fallback
+  const market = await getMarket(marketId);
+  const buyTokenCategory = match.buyOrder.covenant_token_category || market?.yes_category || market?.no_category || null;
+  const sellTokenCategory = match.sellOrder.covenant_token_category || market?.yes_category || market?.no_category || null;
+
+  // Build covenant info from database Order objects (snake_case fields)
+  const buyCovenant = match.buyOrder.covenant_address ? {
+    lockTxid: match.buyOrder.lock_txid,
+    lockVout: match.buyOrder.lock_vout,
+    address: match.buyOrder.covenant_address,
+    makerPkh: match.buyOrder.maker_pkh,
+    price: match.buyOrder.price,
+    orderId: match.buyOrder.id,
+    tokenCategory: buyTokenCategory,
+  } : undefined;
+
+  const sellCovenant = match.sellOrder.covenant_address ? {
+    lockTxid: match.sellOrder.lock_txid,
+    lockVout: match.sellOrder.lock_vout,
+    address: match.sellOrder.covenant_address,
+    makerPkh: match.sellOrder.maker_pkh,
+    price: match.sellOrder.price,
+    orderId: match.sellOrder.id,
+    tokenCategory: sellTokenCategory,
+  } : undefined;
+
+  if (buyCovenant) {
+    console.log(`[SecondaryFill]   BUY covenant: ${buyCovenant.lockTxid}:${buyCovenant.lockVout}`);
+  }
+  if (sellCovenant) {
+    console.log(`[SecondaryFill]   SELL covenant: ${sellCovenant.lockTxid}:${sellCovenant.lockVout}`);
+  }
+
+  // Call coordinator's secondary-fill endpoint
+  const response = await fetch(`${COORDINATOR_URL}/markets/${marketId}/secondary-fill`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      amount: match.matchAmount.toString(),
+      executionPrice: match.executionPrice.toString(),
+      musdAmount: match.musdAmount.toString(),
+      buyerMakerOrTaker: match.buyerMakerOrTaker,
+      sellerMakerOrTaker: match.sellerMakerOrTaker,
+      buyCovenant,
+      sellCovenant,
+    }),
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ message: 'Unknown error' }));
+    throw new Error(`Coordinator secondary fill failed: ${error.message || error.error || response.statusText}`);
+  }
+
+  const result = await response.json();
+
+  console.log(`[SecondaryFill] Completed secondary fill of ${match.matchAmount} tokens`);
+  console.log(`[SecondaryFill]   Sell fill TX: ${result.sellFillTxid}`);
+  console.log(`[SecondaryFill]   Buy fill TX: ${result.buyFillTxid}`);
+
+  return {
+    sellFillTxid: result.sellFillTxid,
+    buyFillTxid: result.buyFillTxid,
+    buyerFee,
+    sellerFee,
+    totalFees,
+  };
+}
+
+/** Secondary fill result including fee information */
+export interface SecondaryFillResult {
+  sellFillTxid: string;
+  buyFillTxid: string;
+  /** Fee charged to buyer (in MUSD raw units) */
+  buyerFee: bigint;
+  /** Fee charged to seller (in MUSD raw units) */
+  sellerFee: bigint;
+  /** Total fees collected (in MUSD raw units) */
+  totalFees: bigint;
 }

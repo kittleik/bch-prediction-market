@@ -387,6 +387,8 @@ export interface CreateIntentRequest {
   price: string;
   maker: string;
   makerPk: string;
+  orderType?: 'limit' | 'market';
+  musdBudget?: string;
 }
 
 export interface CreateIntentResponse {
@@ -399,6 +401,11 @@ export interface CreateIntentResponse {
   tokenType: 'yes' | 'no';
   amount: string;
   price: string;
+  // Market order depth pre-computation (only present for market orders)
+  fillableAmount?: string;
+  fillableTokens?: string;
+  worstFillPrice?: string;
+  depthLevels?: { price: string; amount: string }[];
 }
 
 export interface ConfirmIntentRequest {
@@ -422,6 +429,13 @@ export interface ConfirmIntentResponse {
     matchAmount: string;
     yesMusdAmount: string;
     noMusdAmount: string;
+  }[];
+  secondaryMatches?: {
+    buyOrderId: string;
+    sellOrderId: string;
+    matchAmount: string;
+    musdAmount: string;
+    executionPrice: string;
   }[];
 }
 

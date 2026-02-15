@@ -1397,6 +1397,320 @@ export async function checkForCrossBookMatch(
   return hasMatch;
 }
 
+// =============================================================================
+// Secondary Market Matching (BUY vs SELL on Same Token)
+// =============================================================================
+
+/**
+ * Secondary market match result from database
+ */
+export interface DbSecondaryMatch {
+  buyOrder: Order;
+  sellOrder: Order;
+  matchAmount: bigint;        // min(buyRemaining, sellRemaining) in token units
+  executionPrice: bigint;     // Resting (maker) order's price — PRICE_SCALE
+  musdAmount: bigint;         // (matchAmount * executionPrice) / 10_000_000
+  buyerMakerOrTaker: MakerOrTaker;  // FIFO: earlier = maker
+  sellerMakerOrTaker: MakerOrTaker;
+}
+
+/**
+ * Find secondary market matches from database (BUY vs SELL on same token)
+ *
+ * Queries active BUY and SELL orders on the same token type where
+ * buyPrice >= sellPrice. This is the source of truth for matching.
+ *
+ * Price Scale: 100,000,000 = $1.00
+ */
+export async function findSecondaryMatches(
+  marketId: string,
+  tokenType: 'yes' | 'no',
+): Promise<DbSecondaryMatch[]> {
+  await ensureDb();
+
+  // Get all active orders with locked covenants for this token type
+  const docs = await ordersCollection
+    .find({
+      marketId,
+      tokenType,
+      status: { $in: ['open', 'partial'] as const },
+      lockTxid: { $ne: null },
+    })
+    .sort({ createdAt: 1 })  // FIFO order
+    .toArray() as OrderDoc[];
+
+  const orders = docs.map(docToOrder);
+
+  // Separate into BUY and SELL arrays
+  const buys = orders.filter(o => o.side === 'buy');
+  const sells = orders.filter(o => o.side === 'sell');
+
+  console.log(`[DB] findSecondaryMatches: ${buys.length} buys, ${sells.length} sells for ${tokenType.toUpperCase()}`);
+
+  if (buys.length === 0 || sells.length === 0) {
+    return [];
+  }
+
+  const matches: DbSecondaryMatch[] = [];
+
+  // Check all pairs for compatible prices (buyPrice >= sellPrice)
+  for (const buyOrder of buys) {
+    const buyAmount = BigInt(buyOrder.amount);
+    const buyFilled = BigInt(buyOrder.filled_amount);
+    const buyRemaining = buyAmount - buyFilled;
+    if (buyRemaining <= 0n) continue;
+
+    const buyPrice = BigInt(buyOrder.price);
+
+    for (const sellOrder of sells) {
+      const sellAmount = BigInt(sellOrder.amount);
+      const sellFilled = BigInt(sellOrder.filled_amount);
+      const sellRemaining = sellAmount - sellFilled;
+      if (sellRemaining <= 0n) continue;
+
+      const sellPrice = BigInt(sellOrder.price);
+
+      // Buy price must be >= sell price for a match
+      if (buyPrice < sellPrice) continue;
+
+      // Match amount = minimum of both remaining amounts
+      const matchAmount = buyRemaining < sellRemaining ? buyRemaining : sellRemaining;
+
+      // Execution price = resting (maker) order's price
+      // FIFO: earlier order is the maker
+      const buyTime = buyOrder.created_at;
+      const sellTime = sellOrder.created_at;
+      const executionPrice = buyTime <= sellTime ? buyPrice : sellPrice;
+
+      // Calculate MUSD amount: (matchAmount * executionPrice) / 10_000_000
+      const musdAmount = (matchAmount * executionPrice) / 10_000_000n;
+
+      // Determine maker/taker based on FIFO
+      const buyerMakerOrTaker = determineMakerOrTaker(buyTime, sellTime);
+      const sellerMakerOrTaker: MakerOrTaker = sellTime < buyTime ? 'maker' : 'taker';
+
+      matches.push({
+        buyOrder,
+        sellOrder,
+        matchAmount,
+        executionPrice,
+        musdAmount,
+        buyerMakerOrTaker,
+        sellerMakerOrTaker,
+      });
+    }
+  }
+
+  // Sort by best price for incoming order, FIFO tiebreaker
+  // Best execution = lowest sell price (for buyer) or highest buy price (for seller)
+  matches.sort((a, b) => {
+    // Best execution price first (lower execution price = better for buyer)
+    const priceDiff = Number(a.executionPrice - b.executionPrice);
+    if (priceDiff !== 0) return priceDiff;
+    // FIFO tiebreaker: earlier resting order first
+    const makerTimeA = Math.min(a.buyOrder.created_at, a.sellOrder.created_at);
+    const makerTimeB = Math.min(b.buyOrder.created_at, b.sellOrder.created_at);
+    return makerTimeA - makerTimeB;
+  });
+
+  console.log(`[DB] findSecondaryMatches: found ${matches.length} potential match(es)`);
+
+  return matches;
+}
+
+/**
+ * Check if a new order would match in the secondary market (BUY vs SELL on same token)
+ *
+ * Used for pre-flight fee type determination alongside checkForCrossBookMatch().
+ *
+ * @param marketId - Market to check
+ * @param side - Side of the NEW order ('buy' or 'sell')
+ * @param tokenType - Token type ('yes' or 'no')
+ * @param price - Price of the NEW order (in PRICE_SCALE)
+ * @returns true if matching orders exist (new order will be TAKER)
+ */
+export async function checkForSecondaryMatch(
+  marketId: string,
+  side: 'buy' | 'sell',
+  tokenType: 'yes' | 'no',
+  price: bigint,
+): Promise<boolean> {
+  await ensureDb();
+
+  const now = Date.now();
+
+  if (side === 'buy') {
+    // Buying: look for sell orders at or below our price
+    const matchingSell = await ordersCollection.findOne({
+      marketId,
+      side: 'sell',
+      tokenType,
+      $or: [
+        { status: { $in: ['open', 'partial'] as const }, lockTxid: { $ne: null } },
+        { status: 'intent' as const, intentExpiresAt: { $gt: now } },
+      ],
+    });
+    if (!matchingSell) return false;
+    const sellPrice = BigInt(matchingSell.price);
+    return price >= sellPrice;
+  } else {
+    // Selling: look for buy orders at or above our price
+    const matchingBuy = await ordersCollection.findOne({
+      marketId,
+      side: 'buy',
+      tokenType,
+      $or: [
+        { status: { $in: ['open', 'partial'] as const }, lockTxid: { $ne: null } },
+        { status: 'intent' as const, intentExpiresAt: { $gt: now } },
+      ],
+    });
+    if (!matchingBuy) return false;
+    const buyPrice = BigInt(matchingBuy.price);
+    return buyPrice >= price;
+  }
+}
+
+/**
+ * Market order depth result
+ */
+export interface MarketOrderDepth {
+  fillableMusd: bigint;
+  fillableTokens: bigint;
+  worstFillPrice: bigint;
+  levels: { price: bigint; amount: bigint; musd: bigint }[];
+}
+
+/**
+ * Compute market order fill depth by scanning the opposite side of the book.
+ *
+ * For a BUY market order, scans SELL orders from lowest to highest price.
+ * For a SELL market order, scans BUY orders from highest to lowest price.
+ *
+ * @param marketId - Market to check
+ * @param side - Side of the incoming market order ('buy' or 'sell')
+ * @param tokenType - Token type ('yes' or 'no')
+ * @param maxMusd - Maximum MUSD the user wants to spend (for buys) or undefined
+ * @param maxTokens - Maximum tokens the user wants to sell (for sells) or undefined
+ */
+export async function computeMarketOrderDepth(
+  marketId: string,
+  side: 'buy' | 'sell',
+  tokenType: 'yes' | 'no',
+  maxMusd?: bigint,
+  maxTokens?: bigint,
+): Promise<MarketOrderDepth> {
+  await ensureDb();
+
+  const oppositeSide = side === 'buy' ? 'sell' : 'buy';
+
+  // Get all active orders on the opposite side with locked covenants
+  const docs = await ordersCollection
+    .find({
+      marketId,
+      side: oppositeSide,
+      tokenType,
+      status: { $in: ['open', 'partial'] as const },
+      lockTxid: { $ne: null },
+    })
+    .sort({ createdAt: 1 })
+    .toArray() as OrderDoc[];
+
+  const orders = docs.map(docToOrder);
+
+  // Sort by price: lowest first for sells (best for buyer), highest first for buys (best for seller)
+  if (oppositeSide === 'sell') {
+    orders.sort((a, b) => Number(BigInt(a.price) - BigInt(b.price)));
+  } else {
+    orders.sort((a, b) => Number(BigInt(b.price) - BigInt(a.price)));
+  }
+
+  let remainingMusd = maxMusd ?? BigInt(Number.MAX_SAFE_INTEGER);
+  let remainingTokens = maxTokens ?? BigInt(Number.MAX_SAFE_INTEGER);
+  let totalMusd = 0n;
+  let totalTokens = 0n;
+  let worstFillPrice = 0n;
+  const levels: { price: bigint; amount: bigint; musd: bigint }[] = [];
+
+  for (const order of orders) {
+    if (remainingMusd <= 0n || remainingTokens <= 0n) break;
+
+    const orderPrice = BigInt(order.price);
+    const orderAmount = BigInt(order.amount);
+    const orderFilled = BigInt(order.filled_amount);
+    const orderRemaining = orderAmount - orderFilled;
+    if (orderRemaining <= 0n) continue;
+
+    if (side === 'buy') {
+      // For buying: how many tokens can we get with remaining MUSD at this price?
+      // musd = (tokens * price) / 10_000_000
+      // tokens = (musd * 10_000_000) / price
+      const maxTokensAtPrice = (remainingMusd * 10_000_000n) / orderPrice;
+      const fillByMusd = orderRemaining < maxTokensAtPrice ? orderRemaining : maxTokensAtPrice;
+      const fillAmount = fillByMusd < remainingTokens ? fillByMusd : remainingTokens;
+      if (fillAmount <= 0n) break;
+
+      const musdCost = (fillAmount * orderPrice) / 10_000_000n;
+      totalMusd += musdCost;
+      totalTokens += fillAmount;
+      remainingMusd -= musdCost;
+      remainingTokens -= fillAmount;
+      worstFillPrice = orderPrice;
+      levels.push({ price: orderPrice, amount: fillAmount, musd: musdCost });
+    } else {
+      // For selling: how many tokens can we sell at this price?
+      const fillAmount = orderRemaining < remainingTokens ? orderRemaining : remainingTokens;
+      if (fillAmount <= 0n) break;
+
+      const musdReceived = (fillAmount * orderPrice) / 10_000_000n;
+      totalMusd += musdReceived;
+      totalTokens += fillAmount;
+      remainingTokens -= fillAmount;
+      worstFillPrice = orderPrice;
+      levels.push({ price: orderPrice, amount: fillAmount, musd: musdReceived });
+    }
+  }
+
+  console.log(`[DB] computeMarketOrderDepth: ${levels.length} levels, ${totalTokens} tokens, ${totalMusd} MUSD, worst price ${worstFillPrice}`);
+
+  return {
+    fillableMusd: totalMusd,
+    fillableTokens: totalTokens,
+    worstFillPrice,
+    levels,
+  };
+}
+
+/**
+ * Record trading fees from a secondary market fill
+ */
+export async function recordSecondaryTradingFees(
+  marketId: string,
+  match: DbSecondaryMatch,
+  buyerFee: bigint,
+  sellerFee: bigint,
+): Promise<void> {
+  await ensureDb();
+
+  // Reuse the same trading fees collection — store buyer as "yes" and seller as "no"
+  // to keep the schema consistent (the analytics sum total fees regardless)
+  const doc: TradingFeeDoc = {
+    marketId,
+    yesOrderId: match.buyOrder.id,    // buyer
+    noOrderId: match.sellOrder.id,    // seller
+    yesFeeAmount: buyerFee.toString(),
+    noFeeAmount: sellerFee.toString(),
+    yesMakerOrTaker: match.buyerMakerOrTaker,
+    noMakerOrTaker: match.sellerMakerOrTaker,
+    createdAt: Date.now(),
+  };
+
+  await tradingFeesCollection.insertOne(doc);
+  console.log(
+    `[DB] Recorded secondary trading fees: buyer ${buyerFee} (${match.buyerMakerOrTaker}), ` +
+    `seller ${sellerFee} (${match.sellerMakerOrTaker}), market ${marketId}`
+  );
+}
+
 /**
  * Get orders that are pending covenant lock
  */

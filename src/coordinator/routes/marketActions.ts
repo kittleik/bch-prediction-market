@@ -48,6 +48,7 @@ import {
 } from '../utils.js';
 import { fundMarketWallet } from './markets.js';
 import BuyOrderArtifact from '../../../artifacts/BuyOrder.json' with { type: 'json' };
+import SellOrderArtifact from '../../../artifacts/SellOrder.json' with { type: 'json' };
 import ConditionalTokensArtifact from '../../../artifacts/ConditionalTokensMVP.json' with { type: 'json' };
 import {
   resolveMarket as dbResolveMarket,
@@ -1945,6 +1946,562 @@ marketActionRoutes.post('/:id/distribute', async (c) => {
     console.error('[Coordinator] Distribution failed:', error);
     return c.json({
       error: 'Distribution failed',
+      message: error.message,
+    }, 500);
+  }
+});
+
+// =============================================================================
+// SECONDARY MARKET FILL (BUY vs SELL on Same Token)
+// =============================================================================
+
+/**
+ * Fill a secondary market match (BUY order matched with SELL order on same token)
+ *
+ * Two-TX coordinator-mediated fill:
+ *   TX 1: Fill SellOrder — coordinator provides MUSD, gets tokens
+ *   TX 2: Fill BuyOrder — coordinator provides tokens (from TX 1), gets MUSD back
+ *
+ * Coordinator is net-zero on both MUSD and tokens.
+ *
+ * Body: {
+ *   amount: string,           // Token amount to fill
+ *   executionPrice: string,   // Price in PRICE_SCALE
+ *   musdAmount: string,       // MUSD amount for the trade
+ *   buyerMakerOrTaker: 'maker' | 'taker',
+ *   sellerMakerOrTaker: 'maker' | 'taker',
+ *   buyCovenant: { lockTxid, lockVout, address, makerPkh, price, orderId, tokenCategory },
+ *   sellCovenant: { lockTxid, lockVout, address, makerPkh, price, orderId, tokenCategory },
+ * }
+ */
+marketActionRoutes.post('/:id/secondary-fill', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const {
+      amount, executionPrice: execPriceStr, musdAmount: musdAmountStr,
+      buyerMakerOrTaker, sellerMakerOrTaker,
+      buyCovenant, sellCovenant,
+    } = body;
+
+    console.log(`\n[Coordinator] ========== SECONDARY FILL: Market ${id} ==========`);
+    console.log(`[Coordinator]   Amount: ${amount} tokens`);
+    console.log(`[Coordinator]   Execution price: ${execPriceStr}`);
+    console.log(`[Coordinator]   MUSD amount: ${musdAmountStr}`);
+    console.log(`[Coordinator]   Buyer: ${buyerMakerOrTaker}, Seller: ${sellerMakerOrTaker}`);
+
+    // Get market wallet
+    const wallet = getMarketWallet(id);
+    if (!wallet) {
+      return c.json({ error: `Market wallet not found for ${id}` }, 404);
+    }
+
+    const sigTemplate = new SignatureTemplate(wallet.privateKey);
+    const tokenAmount = BigInt(amount);
+    const executionPrice = BigInt(execPriceStr);
+    const musdAmount = BigInt(musdAmountStr);
+
+    // Get shared config
+    const musdCategoryBytes = getMusdCategoryBytes();
+    const feeRecipientPkhBytes = getFeeWalletPkhBytes();
+    const feeWalletTokenAddr = getFeeWalletTokenAddress();
+    const walletPkhBytes = wallet.publicKeyHash;
+
+    // =========================================================================
+    // TX 1: Fill SellOrder — coordinator provides MUSD, gets tokens
+    // =========================================================================
+    console.log(`[Coordinator] --- TX 1: Filling SellOrder ---`);
+
+    // Reconstruct SellOrder contract
+    const sellerMakerPkhBytes = hexToBin(sellCovenant.makerPkh);
+    const sellTokenCategoryBytes = hexToBin(sellCovenant.tokenCategory);
+    const sellPricePerToken = BigInt(sellCovenant.price);
+
+    const sellOrderContract = new Contract(
+      SellOrderArtifact,
+      [
+        sellerMakerPkhBytes,        // makerPkh
+        sellTokenCategoryBytes,     // tokenCategory
+        sellPricePerToken,          // pricePerShare
+        sellerMakerPkhBytes,        // makerMusdPkh (same as maker — MUSD goes back to seller)
+        musdCategoryBytes,          // musdCategory
+        walletPkhBytes,             // coordinatorPkh
+        feeRecipientPkhBytes,       // feeRecipientPkh
+        BigInt(TRADING_FEES.makerFeeBps),
+        BigInt(TRADING_FEES.takerFeeBps),
+      ],
+      { provider },
+    );
+
+    console.log(`[Coordinator]   Reconstructed SellOrder at: ${sellOrderContract.address}`);
+
+    // Find SellOrder covenant UTXO
+    const storedSellAddr = sellCovenant.address || sellOrderContract.address;
+    let sellCovenantUtxos = await provider.getUtxos(storedSellAddr);
+    let sellCovenantUtxo = sellCovenantUtxos.find(u =>
+      u.txid === sellCovenant.lockTxid && u.vout === sellCovenant.lockVout
+    );
+
+    if (!sellCovenantUtxo && storedSellAddr !== sellOrderContract.address) {
+      sellCovenantUtxos = await provider.getUtxos(sellOrderContract.address);
+      sellCovenantUtxo = sellCovenantUtxos.find(u =>
+        u.txid === sellCovenant.lockTxid && u.vout === sellCovenant.lockVout
+      );
+    }
+
+    if (!sellCovenantUtxo) {
+      // Fallback: any token UTXO with sufficient tokens
+      sellCovenantUtxo = sellCovenantUtxos.find(u =>
+        u.token && !u.token.nft && u.token.amount >= tokenAmount
+      );
+    }
+
+    if (!sellCovenantUtxo) {
+      return c.json({ error: `SellOrder covenant UTXO not found at ${storedSellAddr}` }, 404);
+    }
+
+    console.log(`[Coordinator]   SellOrder UTXO: ${sellCovenantUtxo.txid}:${sellCovenantUtxo.vout} (${sellCovenantUtxo.token?.amount} tokens)`);
+
+    // Find MUSD UTXO in market wallet (coordinator provides MUSD to fill the sell order)
+    const walletTokenUtxos = await provider.getUtxos(wallet.tokenAddress);
+
+    // Calculate how much MUSD the coordinator needs to provide
+    // SellOrder.fill() requires input 1 to have >= tradeMusd (the trade value)
+    // tradeMusd = (fillAmount * pricePerShare) / 10_000_000 — uses SELL order's embedded price
+    const sellTradeMusd = (tokenAmount * sellPricePerToken) / 10_000_000n;
+
+    const musdUtxo = walletTokenUtxos.find(u =>
+      u.token?.category === MUSD_CATEGORY_TXID && u.token.amount >= sellTradeMusd
+    );
+
+    if (!musdUtxo) {
+      return c.json({ error: `Insufficient MUSD in market wallet (need ${sellTradeMusd}, for sell fill)` }, 500);
+    }
+
+    console.log(`[Coordinator]   MUSD UTXO: ${musdUtxo.txid}:${musdUtxo.vout} (${musdUtxo.token?.amount} MUSD)`);
+
+    // Get BCH fee UTXO (auto-refill if needed)
+    let bchUtxos = await provider.getUtxos(wallet.address);
+    let feeUtxo = bchUtxos.find(u => u.satoshis >= 10000n && !u.token);
+
+    if (!feeUtxo) {
+      console.log(`[Coordinator] ⚠️ Market wallet low on BCH, auto-refilling...`);
+      try {
+        await fundMarketWallet(wallet, 50000n);
+        bchUtxos = await provider.getUtxos(wallet.address);
+        feeUtxo = bchUtxos.find(u => u.satoshis >= 10000n && !u.token);
+      } catch (err) {
+        console.error('[Coordinator] BCH auto-refill failed:', err);
+      }
+    }
+
+    if (!feeUtxo) {
+      return c.json({ error: 'Market wallet needs BCH for fees' }, 500);
+    }
+
+    // Calculate seller fee
+    const sellerIsMaker = sellerMakerOrTaker === 'maker';
+    const sellerIsMakerBigInt = sellerIsMaker ? 1n : 0n;
+    const sellerFee = sellerIsMaker
+      ? calculateMakerFee(sellTradeMusd)
+      : calculateTakerFee(sellTradeMusd);
+
+    // SellOrder.fill(): seller receives tradeMusd - feeForFill
+    // feeForFill is computed inside the contract
+    const sellerReceives = sellTradeMusd - sellerFee;
+    const covenantTokens = sellCovenantUtxo.token?.amount || 0n;
+    const remainingTokens = covenantTokens - tokenAmount;
+    const isPartialSellFill = remainingTokens > 0n;
+
+    console.log(`[Coordinator]   Sell trade MUSD: ${formatMusd(sellTradeMusd)}`);
+    console.log(`[Coordinator]   Seller is ${sellerIsMaker ? 'MAKER' : 'TAKER'}: fee ${formatMusd(sellerFee)}`);
+    console.log(`[Coordinator]   Seller receives: ${formatMusd(sellerReceives)} MUSD`);
+    console.log(`[Coordinator]   Partial fill: ${isPartialSellFill} (${remainingTokens} tokens remaining)`);
+
+    // Derive seller's MUSD address from makerMusdPkh (same as makerPkh for sell orders)
+    const sellerMusdAddrResult = encodeCashAddress({
+      prefix: 'bchtest',
+      type: CashAddressType.p2pkhWithTokens,
+      payload: sellerMakerPkhBytes,
+    });
+    const sellerMusdAddr = typeof sellerMusdAddrResult === 'string'
+      ? sellerMusdAddrResult
+      : (sellerMusdAddrResult as any).address;
+
+    // Build TX 1: Fill SellOrder
+    const tokenCategory = sellCovenantUtxo.token!.category;
+    const musdCategory = musdUtxo.token!.category;
+
+    let sellFillTx = new TransactionBuilder({ provider })
+      .addInput(sellCovenantUtxo, sellOrderContract.unlock.fill(tokenAmount, sellerIsMakerBigInt))
+      .addInput(musdUtxo, sigTemplate.unlockP2PKH())
+      .addInput(feeUtxo, sigTemplate.unlockP2PKH());
+
+    if (isPartialSellFill) {
+      // Partial fill: covenant continues
+      sellFillTx = sellFillTx
+        // Output 0: Covenant continues with remaining tokens
+        .addOutput({
+          to: sellOrderContract.tokenAddress,
+          amount: 1000n,
+          token: { category: tokenCategory, amount: remainingTokens },
+        })
+        // Output 1: MUSD to seller
+        .addOutput({
+          to: sellerMusdAddr,
+          amount: 1000n,
+          token: { category: musdCategory, amount: sellerReceives },
+        })
+        // Output 2: Tokens to coordinator (filler = input 1's locking bytecode)
+        .addOutput({
+          to: wallet.tokenAddress,
+          amount: 1000n,
+          token: { category: tokenCategory, amount: tokenAmount },
+        })
+        // Output 3: Fee to fee wallet
+        .addOutput({
+          to: feeWalletTokenAddr,
+          amount: 1000n,
+          token: { category: musdCategory, amount: sellerFee },
+        });
+    } else {
+      // Full fill: covenant consumed
+      sellFillTx = sellFillTx
+        // Output 0: MUSD to seller
+        .addOutput({
+          to: sellerMusdAddr,
+          amount: 1000n,
+          token: { category: musdCategory, amount: sellerReceives },
+        })
+        // Output 1: Tokens to coordinator (filler = input 1's locking bytecode)
+        .addOutput({
+          to: wallet.tokenAddress,
+          amount: 1000n,
+          token: { category: tokenCategory, amount: tokenAmount },
+        })
+        // Output 2: Fee to fee wallet
+        .addOutput({
+          to: feeWalletTokenAddr,
+          amount: 1000n,
+          token: { category: musdCategory, amount: sellerFee },
+        });
+    }
+
+    // MUSD change back to market wallet (coordinator had more MUSD than needed)
+    const musdChange = musdUtxo.token!.amount - sellTradeMusd;
+    if (musdChange > 0n) {
+      sellFillTx = sellFillTx.addOutput({
+        to: wallet.tokenAddress,
+        amount: 1000n,
+        token: { category: musdCategory, amount: musdChange },
+      });
+    }
+
+    // BCH change
+    const sellNumOutputs = (isPartialSellFill ? 4 : 3) + (musdChange > 0n ? 1 : 0);
+    const sellBchIn = sellCovenantUtxo.satoshis + musdUtxo.satoshis + feeUtxo.satoshis;
+    const sellBchUsed = BigInt(sellNumOutputs) * 1000n + 2000n; // outputs + estimated miner fee
+    const sellBchChange = sellBchIn - sellBchUsed;
+    if (sellBchChange > 546n) {
+      sellFillTx = sellFillTx.addOutput({ to: wallet.address, amount: sellBchChange });
+    }
+
+    const sellResult = await sellFillTx.send();
+    const sellFillTxid = typeof sellResult === 'string' ? sellResult : sellResult.txid;
+
+    console.log(`[Coordinator] ✅ TX 1 SellOrder filled: ${sellFillTxid}`);
+
+    // Notify orderbook of partial sell fill if applicable
+    if (isPartialSellFill && sellCovenant.orderId) {
+      await notifyOrderbookPartialFill(sellCovenant.orderId, sellFillTxid, 0, tokenAmount.toString());
+    }
+
+    // Wait for mempool propagation before TX 2
+    console.log(`[Coordinator]   Waiting 3s for mempool propagation...`);
+    await new Promise(resolve => setTimeout(resolve, 3000));
+
+    // =========================================================================
+    // TX 2: Fill BuyOrder — coordinator provides tokens (from TX 1), gets MUSD
+    // =========================================================================
+    console.log(`[Coordinator] --- TX 2: Filling BuyOrder ---`);
+
+    // Reconstruct BuyOrder contract
+    const buyerMakerPkhBytes = hexToBin(buyCovenant.makerPkh);
+    const buyTokenCategoryBytes = hexToBin(buyCovenant.tokenCategory);
+    const buyPricePerToken = BigInt(buyCovenant.price);
+
+    const buyOrderContract = new Contract(
+      BuyOrderArtifact,
+      [
+        buyerMakerPkhBytes,         // makerPkh
+        buyTokenCategoryBytes,      // tokenCategory
+        buyPricePerToken,           // pricePerShare
+        buyerMakerPkhBytes,         // makerTokenPkh (same as maker — tokens go to buyer)
+        musdCategoryBytes,          // musdCategory
+        walletPkhBytes,             // coordinatorPkh
+        feeRecipientPkhBytes,       // feeRecipientPkh
+        BigInt(TRADING_FEES.makerFeeBps),
+        BigInt(TRADING_FEES.takerFeeBps),
+      ],
+      { provider },
+    );
+
+    console.log(`[Coordinator]   Reconstructed BuyOrder at: ${buyOrderContract.address}`);
+
+    // Find BuyOrder covenant UTXO
+    const storedBuyAddr = buyCovenant.address || buyOrderContract.address;
+    let buyCovenantUtxos = await provider.getUtxos(storedBuyAddr);
+    let buyCovenantUtxo = buyCovenantUtxos.find(u =>
+      u.txid === buyCovenant.lockTxid && u.vout === buyCovenant.lockVout
+    );
+
+    if (!buyCovenantUtxo && storedBuyAddr !== buyOrderContract.address) {
+      buyCovenantUtxos = await provider.getUtxos(buyOrderContract.address);
+      buyCovenantUtxo = buyCovenantUtxos.find(u =>
+        u.txid === buyCovenant.lockTxid && u.vout === buyCovenant.lockVout
+      );
+    }
+
+    if (!buyCovenantUtxo) {
+      // Fallback: any MUSD UTXO with sufficient amount
+      const buyLimitMusd = (tokenAmount * buyPricePerToken) / 10_000_000n;
+      buyCovenantUtxo = buyCovenantUtxos.find(u =>
+        u.token?.category === MUSD_CATEGORY_TXID && u.token.amount >= buyLimitMusd
+      );
+    }
+
+    if (!buyCovenantUtxo) {
+      return c.json({ error: `BuyOrder covenant UTXO not found at ${storedBuyAddr}` }, 404);
+    }
+
+    console.log(`[Coordinator]   BuyOrder UTXO: ${buyCovenantUtxo.txid}:${buyCovenantUtxo.vout} (${buyCovenantUtxo.token?.amount} MUSD)`);
+
+    // Find the tokens in market wallet (received from TX 1)
+    const refreshedTokenUtxos = await provider.getUtxos(wallet.tokenAddress);
+    // Need to find the token UTXO with the right category (matching the sell order's token)
+    // Look for exact txid match from TX 1 first, then fallback to any matching token
+    let tokenUtxo = refreshedTokenUtxos.find(u =>
+      u.txid === sellFillTxid && u.token && u.token.category !== MUSD_CATEGORY_TXID && u.token.amount >= tokenAmount
+    );
+    if (!tokenUtxo) {
+      // Fallback: any token UTXO with the right category and enough tokens
+      // The token category from the sell covenant is in LE hex format
+      const targetCategory = sellCovenant.tokenCategory;
+      // Electrum returns categories in display (BE) format, but we stored LE
+      // Need to reverse for comparison
+      const targetCategoryBE = targetCategory.match(/../g)!.reverse().join('');
+      tokenUtxo = refreshedTokenUtxos.find(u =>
+        u.token && u.token.category === targetCategoryBE && u.token.amount >= tokenAmount
+      );
+    }
+
+    if (!tokenUtxo) {
+      return c.json({ error: `Token UTXO not found in market wallet after TX 1` }, 500);
+    }
+
+    console.log(`[Coordinator]   Token UTXO (from TX 1): ${tokenUtxo.txid}:${tokenUtxo.vout} (${tokenUtxo.token?.amount} tokens)`);
+
+    // Get BCH fee UTXO for TX 2
+    const bchUtxos2 = await provider.getUtxos(wallet.address);
+    let feeUtxo2 = bchUtxos2.find(u => u.satoshis >= 10000n && !u.token);
+
+    if (!feeUtxo2) {
+      console.log(`[Coordinator] ⚠️ Market wallet low on BCH for TX 2, auto-refilling...`);
+      try {
+        await fundMarketWallet(wallet, 50000n);
+        const refreshedBch = await provider.getUtxos(wallet.address);
+        feeUtxo2 = refreshedBch.find(u => u.satoshis >= 10000n && !u.token);
+      } catch (err) {
+        console.error('[Coordinator] BCH auto-refill failed for TX 2:', err);
+      }
+    }
+
+    if (!feeUtxo2) {
+      return c.json({ error: 'Market wallet needs BCH for TX 2 fees' }, 500);
+    }
+
+    // Calculate buyer fee and effective price
+    const buyerIsMaker = buyerMakerOrTaker === 'maker';
+    const buyerIsMakerBigInt = buyerIsMaker ? 1n : 0n;
+
+    // BuyOrder.fill() uses effectivePrice for MUSD calculation
+    // In secondary match, effectivePrice = executionPrice (the resting order's price)
+    // effectivePrice must be <= pricePerShare (the buyer's limit price)
+    const effectivePrice = executionPrice;
+
+    const buyTradeMusd = (tokenAmount * effectivePrice) / 10_000_000n;
+    const buyLimitMusd = (tokenAmount * buyPricePerToken) / 10_000_000n;
+
+    // Honor locked fee type: if covenant was locked with maker fee, force maker
+    const takerFeeRequired = calculateTakerFee(buyTradeMusd);
+    const covenantMusd = buyCovenantUtxo.token?.amount || 0n;
+    const canSupportTakerFee = covenantMusd >= buyLimitMusd + takerFeeRequired;
+    const effectiveBuyerIsMaker = canSupportTakerFee ? buyerIsMaker : true;
+
+    if (!canSupportTakerFee && !buyerIsMaker) {
+      console.log(`[Coordinator]   ⚠️ BUY covenant can only support maker fee, forcing maker status`);
+    }
+
+    const effectiveBuyerIsMakerBigInt = effectiveBuyerIsMaker ? 1n : 0n;
+    const buyerFee = effectiveBuyerIsMaker
+      ? calculateMakerFee(buyLimitMusd)
+      : calculateTakerFee(buyTradeMusd);
+
+    const buyRemainingMusd = covenantMusd - buyLimitMusd - buyerFee;
+    const isPartialBuyFill = buyRemainingMusd > 0n;
+    const improvementAmount = buyLimitMusd - buyTradeMusd;
+    const hasImprovement = improvementAmount > 0n;
+    const marketWalletMusd = buyTradeMusd; // MUSD coordinator receives
+
+    console.log(`[Coordinator]   Covenant MUSD: ${formatMusd(covenantMusd)}`);
+    console.log(`[Coordinator]   Limit MUSD: ${formatMusd(buyLimitMusd)}, Effective MUSD: ${formatMusd(buyTradeMusd)}`);
+    console.log(`[Coordinator]   Buyer is ${effectiveBuyerIsMaker ? 'MAKER' : 'TAKER'}: fee ${formatMusd(buyerFee)}`);
+    if (hasImprovement) {
+      console.log(`[Coordinator]   Price improvement: ${formatMusd(improvementAmount)} MUSD returned to buyer`);
+    }
+    console.log(`[Coordinator]   Partial fill: ${isPartialBuyFill}`);
+
+    // Derive buyer's token address
+    const buyerTokenAddrResult = encodeCashAddress({
+      prefix: 'bchtest',
+      type: CashAddressType.p2pkhWithTokens,
+      payload: buyerMakerPkhBytes,
+    });
+    const buyerTokenAddr = typeof buyerTokenAddrResult === 'string'
+      ? buyerTokenAddrResult
+      : (buyerTokenAddrResult as any).address;
+
+    // Derive buyer's regular address for improvement refund
+    const buyerAddrResult = encodeCashAddress({
+      prefix: 'bchtest',
+      type: CashAddressType.p2pkhWithTokens,
+      payload: buyerMakerPkhBytes,
+    });
+    const buyerAddr = typeof buyerAddrResult === 'string'
+      ? buyerAddrResult
+      : (buyerAddrResult as any).address;
+
+    // Build TX 2: Fill BuyOrder (same pattern as distribute endpoint)
+    const buyMusdCategory = buyCovenantUtxo.token!.category;
+
+    let buyFillTx = new TransactionBuilder({ provider })
+      .addInput(buyCovenantUtxo, buyOrderContract.unlock.fill(tokenAmount, effectivePrice, effectiveBuyerIsMakerBigInt))
+      .addInput(tokenUtxo, sigTemplate.unlockP2PKH())
+      .addInput(feeUtxo2, sigTemplate.unlockP2PKH());
+
+    if (isPartialBuyFill) {
+      // Partial fill: covenant continues
+      buyFillTx = buyFillTx
+        // Output 0: Covenant continues with remaining MUSD
+        .addOutput({
+          to: buyOrderContract.tokenAddress,
+          amount: 1000n,
+          token: { category: buyMusdCategory, amount: buyRemainingMusd },
+        })
+        // Output 1: Tokens to buyer
+        .addOutput({
+          to: buyerTokenAddr,
+          amount: 1000n,
+          token: { category: tokenUtxo.token!.category, amount: tokenAmount },
+        })
+        // Output 2: MUSD to coordinator (market wallet)
+        .addOutput({
+          to: wallet.tokenAddress,
+          amount: 1000n,
+          token: { category: buyMusdCategory, amount: marketWalletMusd },
+        })
+        // Output 3: Fee to fee wallet
+        .addOutput({
+          to: feeWalletTokenAddr,
+          amount: 1000n,
+          token: { category: buyMusdCategory, amount: buyerFee },
+        });
+
+      // Output 4: Price improvement to buyer (if any)
+      if (hasImprovement) {
+        buyFillTx = buyFillTx.addOutput({
+          to: buyerAddr,
+          amount: 1000n,
+          token: { category: buyMusdCategory, amount: improvementAmount },
+        });
+      }
+    } else {
+      // Full fill: covenant consumed
+      buyFillTx = buyFillTx
+        // Output 0: Tokens to buyer
+        .addOutput({
+          to: buyerTokenAddr,
+          amount: 1000n,
+          token: { category: tokenUtxo.token!.category, amount: tokenAmount },
+        })
+        // Output 1: MUSD to coordinator (market wallet)
+        .addOutput({
+          to: wallet.tokenAddress,
+          amount: 1000n,
+          token: { category: buyMusdCategory, amount: marketWalletMusd },
+        })
+        // Output 2: Fee to fee wallet
+        .addOutput({
+          to: feeWalletTokenAddr,
+          amount: 1000n,
+          token: { category: buyMusdCategory, amount: buyerFee },
+        });
+
+      // Output 3: Price improvement to buyer (if any)
+      if (hasImprovement) {
+        buyFillTx = buyFillTx.addOutput({
+          to: buyerAddr,
+          amount: 1000n,
+          token: { category: buyMusdCategory, amount: improvementAmount },
+        });
+      }
+    }
+
+    // Token change (if coordinator got more tokens than needed)
+    const tokenChange = tokenUtxo.token!.amount - tokenAmount;
+    if (tokenChange > 0n) {
+      buyFillTx = buyFillTx.addOutput({
+        to: wallet.tokenAddress,
+        amount: 1000n,
+        token: { category: tokenUtxo.token!.category, amount: tokenChange },
+      });
+    }
+
+    // BCH change for TX 2
+    let buyNumOutputs = isPartialBuyFill ? 4 : 3;
+    if (hasImprovement) buyNumOutputs++;
+    if (tokenChange > 0n) buyNumOutputs++;
+    const buyBchIn = buyCovenantUtxo.satoshis + tokenUtxo.satoshis + feeUtxo2.satoshis;
+    const buyBchUsed = BigInt(buyNumOutputs) * 1000n + 2000n;
+    const buyBchChange = buyBchIn - buyBchUsed;
+    if (buyBchChange > 546n) {
+      buyFillTx = buyFillTx.addOutput({ to: wallet.address, amount: buyBchChange });
+    }
+
+    const buyResult = await buyFillTx.send();
+    const buyFillTxid = typeof buyResult === 'string' ? buyResult : buyResult.txid;
+
+    console.log(`[Coordinator] ✅ TX 2 BuyOrder filled: ${buyFillTxid}`);
+
+    // Notify orderbook of partial buy fill if applicable
+    if (isPartialBuyFill && buyCovenant.orderId) {
+      await notifyOrderbookPartialFill(buyCovenant.orderId, buyFillTxid, 0, tokenAmount.toString());
+    }
+
+    console.log(`[Coordinator] ========== SECONDARY FILL COMPLETE ==========\n`);
+
+    return c.json({
+      sellFillTxid,
+      buyFillTxid,
+      amount: amount.toString(),
+      executionPrice: execPriceStr,
+      musdAmount: musdAmountStr,
+    });
+
+  } catch (error: any) {
+    console.error('[Coordinator] Secondary fill failed:', error);
+    return c.json({
+      error: 'Secondary fill failed',
       message: error.message,
     }, 500);
   }

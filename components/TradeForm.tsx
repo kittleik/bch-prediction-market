@@ -245,8 +245,8 @@ const TradeForm: React.FC<TradeFormProps> = ({
     }
   }, [address]);
 
-  // For active markets, limit orders require BuyOrder/SellOrder covenant locking
-  const requiresCovenant = orderType === 'limit';
+  // All orders require BuyOrder/SellOrder covenant locking for matching
+  const requiresCovenant = true;
 
   // Use live order book price if available, fallback to last traded price, then market.prob, then 0.5
   // Buy: use ask price (what you pay), Sell: use bid price (what you get)
@@ -492,8 +492,8 @@ const TradeForm: React.FC<TradeFormProps> = ({
         // For BUY: amount is MUSD, need to convert to shares
         // For SELL: amount is already in shares
         if (mode === 'buy') {
-          // Buy: amount is MUSD, convert to shares for the order
-          amountValue = BigInt(Math.floor(parseFloat(amount) * 100000));
+          // Buy: amount is MUSD, convert to shares using current price
+          amountValue = BigInt(Math.floor((parseFloat(amount) / currentPrice) * 100000));
         } else {
           // Sell: amount is already shares
           amountValue = BigInt(Math.floor(parseFloat(amount) * 100000));
@@ -686,8 +686,16 @@ const TradeForm: React.FC<TradeFormProps> = ({
     setSubmitError(null);
 
     try {
-      const tokenAmount = BigInt(Math.floor(parseFloat(shares) * 100000)); // TOKEN_SCALE
-      const priceValue = BigInt(Math.floor(parseFloat(limitPrice) * 100000000)); // PRICE_SCALE
+      // Calculate token amount and price based on order type
+      const isMarketOrder = orderType === 'market';
+      const tokenAmount = isMarketOrder
+        ? (mode === 'buy'
+          ? BigInt(Math.floor((parseFloat(amount) / currentPrice) * 100000))  // Market BUY: MUSD → tokens
+          : BigInt(Math.floor(parseFloat(amount) * 100000)))                   // Market SELL: already tokens
+        : BigInt(Math.floor(parseFloat(shares) * 100000)); // Limit: shares in TOKEN_SCALE
+      const priceValue = isMarketOrder
+        ? BigInt(Math.floor(currentPrice * 100000000))     // Market: use current market price
+        : BigInt(Math.floor(parseFloat(limitPrice) * 100000000)); // Limit: PRICE_SCALE
 
       // Step 1: Sign to get public key
       console.log('[TradeForm] Step 1: Creating and signing order...');
@@ -698,7 +706,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
         side: mode === 'buy' ? OrderSide.Buy : OrderSide.Sell,
         amount: tokenAmount,
         price: priceValue,
-        orderType: OrderType.Limit,
+        orderType: isMarketOrder ? OrderType.Market : OrderType.Limit,
       });
 
       if (!signedOrder.makerPk) {
@@ -716,16 +724,37 @@ const TradeForm: React.FC<TradeFormProps> = ({
         price: priceValue.toString(),
         maker: address,
         makerPk: signedOrder.makerPk,
+        orderType: isMarketOrder ? 'market' : 'limit',
+        // Pass MUSD budget for market BUY so depth computation respects spending limit
+        musdBudget: isMarketOrder && mode === 'buy'
+          ? BigInt(Math.floor(parseFloat(amount) * 1000000)).toString()
+          : undefined,
       });
       console.log(`[TradeForm] Intent created: ${intent.intentId} (feeType=${intent.feeType}, requiredMusd=${intent.requiredMusd})`);
+
+      // For market orders, use depth-adjusted values from intent
+      const effectiveTokenAmount = intent.fillableTokens
+        ? BigInt(intent.fillableTokens)
+        : tokenAmount;
+      const effectivePrice = intent.worstFillPrice
+        ? BigInt(intent.worstFillPrice)
+        : priceValue;
+
+      if (isMarketOrder && intent.fillableTokens) {
+        const fillableShares = Number(intent.fillableTokens) / 100000;
+        const requestedShares = Number(tokenAmount) / 100000;
+        if (fillableShares < requestedShares) {
+          console.log(`[TradeForm] Market order depth limited: ${fillableShares} of ${requestedShares} shares fillable`);
+        }
+      }
 
       // Step 3: Lock covenant with exact amount from intent
       let lockResult: BuyOrderLockResult | SellOrderLockResult;
       if (mode === 'buy') {
         console.log(`[TradeForm] Step 3: Locking ${intent.requiredMusd} MUSD in BuyOrder covenant...`);
         const result = await lockBuyOrder({
-          tokenAmount,
-          pricePerToken: priceValue,
+          tokenAmount: effectiveTokenAmount,
+          pricePerToken: effectivePrice,
           makerPublicKey: signedOrder.makerPk,
           tokenCategory,
           coordinatorPkh: market.walletPublicKeyHash,
@@ -737,8 +766,8 @@ const TradeForm: React.FC<TradeFormProps> = ({
       } else {
         console.log('[TradeForm] Step 3: Locking tokens in SellOrder covenant...');
         const result = await lockSellOrder({
-          tokenAmount,
-          pricePerToken: priceValue,
+          tokenAmount: effectiveTokenAmount,
+          pricePerToken: effectivePrice,
           makerPublicKey: signedOrder.makerPk,
           tokenCategory,
           coordinatorPkh: market.walletPublicKeyHash,
@@ -758,7 +787,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
         marketId: effectiveMarketId,
         marketQuestion: market.question,
         tokenType: outcome === OutcomeType.YES ? 'YES' : 'NO',
-        amount: tokenAmount.toString(),
+        amount: effectiveTokenAmount.toString(),
         musdLocked: 'musdLocked' in lockResult ? lockResult.musdLocked?.toString() : undefined,
         timestamp: Date.now(),
       });
@@ -779,7 +808,10 @@ const TradeForm: React.FC<TradeFormProps> = ({
 
       console.log(`[TradeForm] Order placed successfully: ${confirmation.orderId} (status: ${confirmation.status})`);
       if (confirmation.mintingMatches && confirmation.mintingMatches.length > 0) {
-        console.log(`[TradeForm] ${confirmation.mintingMatches.length} match(es) executed`);
+        console.log(`[TradeForm] ${confirmation.mintingMatches.length} minting match(es) executed`);
+      }
+      if (confirmation.secondaryMatches && confirmation.secondaryMatches.length > 0) {
+        console.log(`[TradeForm] ${confirmation.secondaryMatches.length} secondary match(es) executed`);
       }
 
       // Order submitted successfully — remove from safety net
