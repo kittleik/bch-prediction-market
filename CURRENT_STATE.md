@@ -988,6 +988,30 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 
 ## Recent Changes
 
+### February 15, 2026: Depth Warning Dialog, PKH Fallback Warning & Docker Env Fix
+
+**Fix: Depth-Limited Market Order Warning Dialog**
+
+Market orders that exceed available liquidity now show a `window.confirm()` dialog before locking the covenant, informing the user of the reduced fill amount:
+> "Insufficient liquidity: Only 4 of 16.7 shares available. You'll spend ~2.44 MUSD instead of 10 MUSD. Continue with partial fill?"
+
+Also added a zero-depth error when no orders exist on the opposite side of the book.
+
+**Fix: Market-Specific PKH Fallback Warning**
+
+Added `console.warn` in TradeForm when `market.walletPublicKeyHash` is not set, making it visible when the global coordinator fallback is used instead of a per-market wallet.
+
+**Fix: Docker Compose Missing Environment Variables (Critical)**
+
+`docker-compose.yml` was not passing `USE_MARKET_MANAGERS` and `COORDINATOR_MASTER_SEED` to the coordinator container. Even with correct `.env` values, the coordinator never saw them and always used the legacy global wallet. Added both env vars to the coordinator service's `environment` block.
+
+**Files Changed:**
+- `components/TradeForm.tsx` — Depth warning dialog, zero-depth error, PKH fallback warning
+- `docker-compose.yml` — Added `USE_MARKET_MANAGERS` and `COORDINATOR_MASTER_SEED` to coordinator service
+- `docs/claude/depth-warning-and-pkh-fix.md` — Analysis report for Feb 15 secondary fill test
+
+---
+
 ### February 15, 2026: Secondary Market Matching & Market Order Bug Fixes
 
 **Feature: Secondary Market Matching (BUY vs SELL on Same Token)**

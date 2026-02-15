@@ -52,6 +52,8 @@ services:
       - NODE_ENV=development
       - MONGO_URI=${MONGO_URI}
       - ORDERBOOK_URL=http://orderbook:3003
+      - USE_MARKET_MANAGERS=${USE_MARKET_MANAGERS:-false}
+      - COORDINATOR_MASTER_SEED=${COORDINATOR_MASTER_SEED:-}
     command: ["npx", "tsx", "src/coordinator/server.ts"]
     networks:
       - bch-predict-network
