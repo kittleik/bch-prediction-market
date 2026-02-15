@@ -216,6 +216,19 @@ const TradeForm: React.FC<TradeFormProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // Depth confirmation state — stores Phase 1 results while awaiting user confirmation
+  const [depthConfirmation, setDepthConfirmation] = useState<{
+    intent: any;
+    signedOrder: any;
+    effectiveTokenAmount: bigint;
+    effectivePrice: bigint;
+    tokenCategory: string;
+    fillableShares: number;
+    requestedShares: number;
+    fillableMusd: string;
+    requestedMusd: string;
+  } | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Covenant state for secondary trading
@@ -756,18 +769,34 @@ const TradeForm: React.FC<TradeFormProps> = ({
           const requestedMusd = parseFloat(amount).toFixed(2);
           console.log(`[TradeForm] Market order depth limited: ${fillableShares} of ${requestedShares} shares fillable`);
 
-          const proceed = window.confirm(
-            `Insufficient liquidity: Only ${fillableShares} of ${requestedShares.toFixed(1)} shares available.\n\n` +
-            `You'll spend ~${fillableMusd} MUSD instead of ${requestedMusd} MUSD.\n\n` +
-            `Continue with partial fill?`
-          );
-          if (!proceed) {
-            setIsSubmitting(false);
-            return;
-          }
+          // Show inline confirmation UI instead of window.confirm (Chrome suppresses it when tab is not focused)
+          setDepthConfirmation({
+            intent, signedOrder, effectiveTokenAmount, effectivePrice,
+            tokenCategory, fillableShares, requestedShares,
+            fillableMusd, requestedMusd,
+          });
+          return; // Keep isSubmitting=true so form stays locked
         }
       }
 
+      // Continue to Phase 2 (covenant lock + confirm)
+      await continueAfterDepthCheck(intent, signedOrder, effectiveTokenAmount, effectivePrice, tokenCategory);
+    } catch (error: any) {
+      console.error('[TradeForm] Atomic lock+submit failed:', error);
+      setSubmitError(error.message || `Failed to place ${mode} order`);
+      setIsSubmitting(false);
+    }
+  };
+
+  // Phase 2: Lock covenant + confirm intent (shared between direct flow and depth confirmation)
+  const continueAfterDepthCheck = async (
+    intent: any,
+    signedOrder: any,
+    effectiveTokenAmount: bigint,
+    effectivePrice: bigint,
+    tokenCategory: string,
+  ) => {
+    try {
       // Step 3: Lock covenant with exact amount from intent
       if (!market.walletPublicKeyHash) {
         console.warn('[TradeForm] WARNING: market.walletPublicKeyHash is not set, using global coordinator fallback');
@@ -853,6 +882,19 @@ const TradeForm: React.FC<TradeFormProps> = ({
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  // Depth confirmation handlers
+  const handleDepthConfirm = async () => {
+    if (!depthConfirmation) return;
+    const { intent, signedOrder, effectiveTokenAmount, effectivePrice, tokenCategory } = depthConfirmation;
+    setDepthConfirmation(null);
+    await continueAfterDepthCheck(intent, signedOrder, effectiveTokenAmount, effectivePrice, tokenCategory);
+  };
+
+  const handleDepthCancel = () => {
+    setDepthConfirmation(null);
+    setIsSubmitting(false);
   };
 
   // Determine button state and text
@@ -1425,7 +1467,31 @@ const TradeForm: React.FC<TradeFormProps> = ({
           </div>
         )}
 
-{/* Removed: Liquidity warning moved to outcome selector area */}
+        {/* Depth-Limited Confirmation (inline, replaces window.confirm) */}
+        {depthConfirmation && (
+          <div className="mb-4 p-4 bg-amber-900/20 border border-amber-700/50 rounded-lg">
+            <div className="flex items-start gap-2 mb-3">
+              <AlertCircle className="text-amber-400 flex-shrink-0 mt-0.5" size={16} />
+              <div className="text-sm">
+                <p className="text-amber-300 font-medium">Insufficient liquidity</p>
+                <p className="text-slate-300 mt-1">
+                  Only {depthConfirmation.fillableShares} of {depthConfirmation.requestedShares.toFixed(1)} shares available.
+                  You&apos;ll spend ~{depthConfirmation.fillableMusd} MUSD instead of {depthConfirmation.requestedMusd} MUSD.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={handleDepthConfirm}
+                className="flex-1 py-2 px-3 bg-bch-green/20 border border-bch-green/50 rounded-lg text-bch-green text-sm font-medium hover:bg-bch-green/30 transition-colors">
+                Continue with partial fill
+              </button>
+              <button onClick={handleDepthCancel}
+                className="flex-1 py-2 px-3 bg-slate-700/50 border border-slate-600/50 rounded-lg text-slate-300 text-sm font-medium hover:bg-slate-700 transition-colors">
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Limit Order Info - Different for pending vs activated markets */}
         {orderType === 'limit' && (
