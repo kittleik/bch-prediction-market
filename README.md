@@ -28,40 +28,123 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 
 ## Architecture
 
+```mermaid
+graph TB
+    %% ── Styling ──
+    classDef frontend fill:#1e3a5f,stroke:#60a5fa,color:#e2e8f0
+    classDef backend fill:#1e3b1e,stroke:#4ade80,color:#e2e8f0
+    classDef contract fill:#4a1e1e,stroke:#f87171,color:#e2e8f0
+    classDef data fill:#3b1e3b,stroke:#c084fc,color:#e2e8f0
+    classDef wallet fill:#3b3b1e,stroke:#facc15,color:#e2e8f0
+    classDef external fill:#1e2e3e,stroke:#94a3b8,color:#e2e8f0
+
+    %% ── User & Wallet ──
+    User((User)):::external
+    Cashonize[Cashonize Wallet<br/>WalletConnect v2]:::wallet
+
+    %% ── Frontend ──
+    subgraph Frontend["Frontend (React + Vite, :3001)"]
+        TradeForm[TradeForm<br/>Order Placement]:::frontend
+        OrderBookUI[OrderBook<br/>Display]:::frontend
+        RedemptionUI[RedemptionPanel<br/>Token Redemption]:::frontend
+        Portfolio[Portfolio<br/>Holdings & History]:::frontend
+        CovenantLocking[useCovenantLocking<br/>Covenant Creation]:::frontend
+    end
+
+    %% ── Backend Services ──
+    subgraph Coordinator["Coordinator Server (:3002)"]
+        MarketRoutes[Market Routes<br/>Create / Resolve / Redeem]:::backend
+        OrderRoutes[Order Routes<br/>Cancel Covenants]:::backend
+        Faucet[Faucet<br/>tMUSD Claims]:::backend
+        subgraph MarketMgmt["Market Management"]
+            MarketManager[MarketManager<br/>Per-Market HD Wallet<br/>BIP-44 Derivation]:::backend
+            LinkedGroup[LinkedGroupCoordinator<br/>Multi-Outcome Events]:::backend
+        end
+        FeeWallet[Fee Wallet<br/>Global MUSD Collection]:::wallet
+    end
+
+    subgraph Orderbook["Orderbook Server (:3003)"]
+        OBEngine[OrderBook Engine<br/>Price-Time Priority]:::backend
+        Matching[Cross-Book Matching<br/>YES BUY + NO BUY ≥ $1]:::backend
+        Distribution[Distribution<br/>Sequential Fills]:::backend
+        IntentFlow[Intent Flow<br/>Atomic Lock+Submit]:::backend
+        Validation[Covenant Validation<br/>On-Chain UTXO Check]:::backend
+    end
+
+    %% ── Smart Contracts (On-Chain) ──
+    subgraph Contracts["Smart Contracts (Bitcoin Cash)"]
+        BuyOrder[BuyOrder.cash<br/>MUSD-Locked Buy Orders<br/>fill / cancel / coordinatorCancel]:::contract
+        SellOrder[SellOrder.cash<br/>Token-Locked Sell Orders<br/>fill / cancel / coordinatorCancel]:::contract
+        CTM[ConditionalTokensMVP.cash<br/>State NFT + Resolution<br/>redeem / resolve]:::contract
+    end
+
+    %% ── Data Layer ──
+    subgraph Data["Data Layer"]
+        MongoDB[(MongoDB<br/>markets, orders, trades<br/>events, redemptions)]:::data
+        Electrum[Electrum Server<br/>Chipnet Node<br/>UTXO Queries]:::data
+    end
+
+    %% ── User Interactions ──
+    User -->|Browse & Trade| Frontend
+    User <-->|Sign TXs| Cashonize
+    Cashonize <-->|WalletConnect| CovenantLocking
+
+    %% ── Frontend → Backend ──
+    TradeForm -->|POST /orders/intent| IntentFlow
+    TradeForm -->|PUT /orders/intent/:id/confirm| IntentFlow
+    OrderBookUI -->|GET /markets/:id/orderbook| OBEngine
+    RedemptionUI -->|POST /markets/:id/redeem| MarketRoutes
+    Portfolio -->|GET /orders/history| OBEngine
+    CovenantLocking -->|Lock MUSD/Tokens| BuyOrder & SellOrder
+
+    %% ── Orderbook ↔ Coordinator ──
+    Matching -->|POST /distribute<br/>Token Distribution| MarketRoutes
+    MarketRoutes -->|POST /markets<br/>Register Market| OBEngine
+    Distribution -->|Fill Covenants<br/>Collect MUSD| BuyOrder & SellOrder
+
+    %% ── Coordinator Internals ──
+    MarketRoutes --> MarketManager
+    MarketRoutes --> LinkedGroup
+    MarketManager -->|Distribute YES/NO Tokens| Contracts
+    MarketManager -->|Hold MUSD Collateral| CTM
+
+    %% ── Fee Flow ──
+    BuyOrder -->|Maker/Taker Fees<br/>0.5% / 1.5%| FeeWallet
+    SellOrder -->|Maker/Taker Fees<br/>0.5% / 1.5%| FeeWallet
+
+    %% ── Data Access ──
+    Coordinator --> MongoDB
+    Orderbook --> MongoDB
+    Validation --> Electrum
+    MarketManager --> Electrum
+    Distribution --> Electrum
+
+    %% ── Contract Operations ──
+    CTM -->|Winning Tokens → MUSD| User
+    MarketRoutes -->|Oracle Signature| CTM
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    MARKET CREATION (Instant)                        │
-│  Coordinator creates market with pre-minted token supply:           │
-│  • 1 billion YES tokens + 1 billion NO tokens at genesis            │
-│  • Contract deployed with state NFT                                 │
-│  • All tokens held by coordinator for distribution                  │
-│  → Market IMMEDIATELY ACTIVE for trading                            │
-└─────────────────────────────────────────────────────────────────────┘
-                                  │
-                                  ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                    CROSS-BOOK MATCHING                              │
-│  When YES BUY + NO BUY orders sum to >= $1.00:                      │
-│  • Orderbook detects complementary match                            │
-│  • Coordinator distributes tokens from pre-minted supply            │
-│  • Both buyers receive their outcome tokens                         │
-└─────────────────────────────────────────────────────────────────────┘
-                                  │
-                                  ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                    SECONDARY TRADING (Order Book)                   │
-│  • Central Limit Order Book for YES/NO tokens                       │
-│  • Covenant-locked orders for trustless trading                     │
-│  • Atomic swaps between buy/sell orders                             │
-└─────────────────────────────────────────────────────────────────────┘
-                                  │
-                                  ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                    RESOLUTION & REDEMPTION                          │
-│  • Oracle resolves market (YES or NO wins)                          │
-│  • Winners redeem tokens for MUSD (1 MUSD per token)                │
-└─────────────────────────────────────────────────────────────────────┘
-```
+
+### Component Summary
+
+| Component | Role | Key Responsibilities |
+|-----------|------|---------------------|
+| **Frontend** | React SPA (Vite) | Order placement, portfolio, redemption UI |
+| **Coordinator** | Market lifecycle API (:3002) | Create markets, distribute tokens, resolve, redeem |
+| **Orderbook** | Trading engine API (:3003) | Order matching, price discovery, trade history |
+| **MarketManager** | Per-market HD wallet | Isolated UTXOs, token custody, BIP-44 derivation |
+| **Fee Wallet** | Global fee collection | Receives all maker/taker fees as MUSD |
+| **BuyOrder / SellOrder** | CashScript covenants | Lock MUSD/tokens, enforce fees on-chain |
+| **ConditionalTokensMVP** | Market state contract | State NFT, oracle resolution, token redemption |
+| **MongoDB** | Persistent storage | Markets, orders, trades, events, redemptions |
+| **Electrum** | Blockchain access | UTXO queries, TX broadcast, covenant validation |
+| **Cashonize** | User wallet | WalletConnect v2, TX signing |
+
+### Lifecycle Flow
+
+1. **Market Creation** — Coordinator pre-mints 1B YES + 1B NO tokens, deploys ConditionalTokensMVP contract, market immediately active
+2. **Cross-Book Matching** — When YES BUY + NO BUY prices sum to >= $1.00, orderbook triggers coordinator to distribute tokens
+3. **Secondary Trading** — Users lock tokens/MUSD in BuyOrder/SellOrder covenants for trustless P2P trading
+4. **Resolution & Redemption** — Oracle resolves market, winners redeem tokens for MUSD (1 MUSD per winning token)
 
 ## Economic Model (MUSD Stablecoin)
 
