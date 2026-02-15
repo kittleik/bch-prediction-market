@@ -740,15 +740,38 @@ const TradeForm: React.FC<TradeFormProps> = ({
         ? BigInt(intent.worstFillPrice)
         : priceValue;
 
+      // Zero-depth check: no orders available at all
+      if (isMarketOrder && intent.fillableTokens && BigInt(intent.fillableTokens) === 0n) {
+        setSubmitError('No orders available to fill your market order.');
+        setIsSubmitting(false);
+        return;
+      }
+
+      // Depth-limited warning: market order exceeds available liquidity
       if (isMarketOrder && intent.fillableTokens) {
         const fillableShares = Number(intent.fillableTokens) / 100000;
         const requestedShares = Number(tokenAmount) / 100000;
         if (fillableShares < requestedShares) {
+          const fillableMusd = (Number(intent.requiredMusd) / 1000000).toFixed(2);
+          const requestedMusd = parseFloat(amount).toFixed(2);
           console.log(`[TradeForm] Market order depth limited: ${fillableShares} of ${requestedShares} shares fillable`);
+
+          const proceed = window.confirm(
+            `Insufficient liquidity: Only ${fillableShares} of ${requestedShares.toFixed(1)} shares available.\n\n` +
+            `You'll spend ~${fillableMusd} MUSD instead of ${requestedMusd} MUSD.\n\n` +
+            `Continue with partial fill?`
+          );
+          if (!proceed) {
+            setIsSubmitting(false);
+            return;
+          }
         }
       }
 
       // Step 3: Lock covenant with exact amount from intent
+      if (!market.walletPublicKeyHash) {
+        console.warn('[TradeForm] WARNING: market.walletPublicKeyHash is not set, using global coordinator fallback');
+      }
       let lockResult: BuyOrderLockResult | SellOrderLockResult;
       if (mode === 'buy') {
         console.log(`[TradeForm] Step 3: Locking ${intent.requiredMusd} MUSD in BuyOrder covenant...`);
