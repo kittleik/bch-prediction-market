@@ -188,6 +188,16 @@ export interface CoordinatorInfo {
   balanceError?: string;
 }
 
+export interface FeeWalletInfo {
+  address: string;
+  pkh: string;
+  balance?: {
+    satoshis: string;
+    utxoCount: number;
+  };
+  balanceError?: string;
+}
+
 export interface BuyTokensRequest {
   amount: number;
   tokenType: 'yes' | 'no';
@@ -242,6 +252,17 @@ export async function getCoordinatorInfo(): Promise<CoordinatorInfo> {
 }
 
 /**
+ * Get fee wallet info
+ */
+export async function getFeeWalletInfo(): Promise<FeeWalletInfo> {
+  const response = await fetch(`${COORDINATOR_URL}/fee-wallet`);
+  if (!response.ok) {
+    throw new Error(`Failed to get fee wallet info: ${response.status}`);
+  }
+  return response.json();
+}
+
+/**
  * List all markets
  */
 export async function listMarkets(): Promise<StoredMarket[]> {
@@ -259,6 +280,35 @@ export async function getMarket(id: string): Promise<StoredMarket> {
   const response = await fetch(`${COORDINATOR_URL}/markets/${id}`);
   if (!response.ok) {
     throw new Error(`Market not found: ${id}`);
+  }
+  return response.json();
+}
+
+/**
+ * Update off-chain market metadata
+ */
+export interface UpdateMarketMetadataRequest {
+  question?: string;
+  category?: string;
+  subcategory?: string;
+  description?: string;
+  resolutionDate?: string;
+  resolutionCriteria?: string;
+  groupName?: string;
+}
+
+export async function updateMarketMetadata(
+  id: string,
+  fields: UpdateMarketMetadataRequest,
+): Promise<StoredMarket> {
+  const response = await fetch(`${COORDINATOR_URL}/markets/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: 'Unknown error' }));
+    throw new Error(err.error || `Failed to update market: ${response.status}`);
   }
   return response.json();
 }

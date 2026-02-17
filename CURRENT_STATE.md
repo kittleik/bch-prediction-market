@@ -263,6 +263,7 @@ Cross-book matching only occurs when YES + NO buy prices sum to >= $1.00:
 | `MarketDetailPage.tsx` | Individual market view (multi-outcome aware) | ✅ Working |
 | `MarketDetail.tsx` | Market detail with outcome switching, multi-line charts | ✅ Working |
 | `PlaygroundGroupedMarketCard.tsx` | Grouped linked market card with resolve-all | ✅ Working |
+| `EditMarketModal.tsx` | Edit off-chain market metadata (category, dates, etc.) | ✅ Working |
 | `RedemptionPanel.tsx` | Token redemption for resolved markets | ✅ Working |
 | `TradeForm.tsx` | Order placement with outcome switching | ✅ Working |
 | `OrderBook.tsx` | Live order book display | ✅ Working |
@@ -300,9 +301,12 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 |--------|----------|---------|
 | GET | `/` | Health check |
 | GET | `/config` | Get coordinator config (addresses, MUSD category) |
+| GET | `/coordinator` | Coordinator wallet info |
+| GET | `/fee-wallet` | Fee wallet address and balance |
 | GET | `/markets` | List all markets |
 | POST | `/markets` | Create new instant market (pre-minted tokens) |
 | GET | `/markets/:id` | Get market details |
+| PATCH | `/markets/:id` | Update off-chain market metadata (category, description, etc.) |
 | GET | `/markets/:id/supply` | Get token supply status |
 | POST | `/markets/:id/distribute` | Distribute tokens (called by orderbook) |
 | POST | `/markets/:id/resolve` | Resolve market (oracle) |
@@ -363,6 +367,13 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
   lastNoPrice: number | null,
   linkedGroupId: string | null,   // For linked markets
   linkedOutcomeIndex: number | null,
+  linkedOutcomeName: string | null, // Display name for outcome
+  category: string | null,        // Off-chain: market category
+  subcategory: string | null,     // Off-chain: market subcategory
+  description: string | null,     // Off-chain: market description
+  resolutionDate: number | null,  // Off-chain: expected resolution timestamp
+  resolutionCriteria: string | null, // Off-chain: how outcome is determined
+  groupName: string | null,       // Off-chain: linked group display name
   createdAt: number,
   activatedAt: number,            // Same as createdAt (instant)
   resolvedAt: number | null
@@ -444,11 +455,13 @@ bch-prediction-market/
 │   │   ├── server.ts                # Order book API (cross-book matching, intent cleanup)
 │   │   ├── OrderBook.ts             # Matching engine
 │   │   └── settlement.ts            # Trade settlement
+│   ├── constants/
+│   │   └── categories.ts             # Market category definitions
 │   ├── services/
 │   │   ├── onChainCovenantScanner.ts  # DB-based orphaned covenant recovery
 │   │   ├── pendingCovenantStore.ts    # localStorage safety net for locked covenants
 │   │   ├── orderBookApi.ts            # Order book API client
-│   │   ├── coordinatorApi.ts          # Coordinator API client
+│   │   ├── coordinatorApi.ts          # Coordinator API client (incl. updateMarketMetadata, getFeeWalletInfo)
 │   │   └── frontendMintingOrderService.ts  # Frontend minting order service
 │   ├── db/
 │   │   └── index.ts                 # MongoDB module (markets, orders, derivationCounters)
@@ -642,6 +655,24 @@ npm run mint:tmusd
   - Scenarios: cross-book, price improvement, cancellation, secondary, lifecycle, market orders, stress, multi-outcome
   - `npm run test:chipnet` runs all scenarios and generates timestamped markdown reports
   - Testing uncovered and fixed 5 bugs: market wallet BCH depletion, LE/BE token category mismatch, market order depth zero-value, linked market resolution, stale order tracking
+
+- [x] **Unified Frontpage Market Cards** — Home page and Playground share identical market card components
+  - PlaygroundMarketCard and PlaygroundGroupedMarketCard reused on frontpage
+  - Resolve/edit controls conditionally rendered (admin-only on Playground)
+  - Route-based navigation to `/market/:id` on click (replaces in-place MarketDetail)
+  - useMarkets hook exposes raw StoredMarket data and price/volume Maps
+- [x] **Edit Market Metadata** — Update off-chain market fields via PATCH API
+  - PATCH /markets/:id endpoint with category/subcategory validation
+  - Editable fields: question, groupName, category, subcategory, description, resolutionDate, resolutionCriteria
+  - Updates both in-memory registry and MongoDB
+  - Group-level changes (groupName, category) propagate to all sibling markets
+  - EditMarketModal component with pencil icon on Playground cards
+- [x] **Fee Wallet Display** — Playground shows fee wallet address and balance
+  - GET /fee-wallet endpoint returns address, PKH, and BCH balance
+  - Replaced Commands info card with Fee Wallet status card
+- [x] **Linked Market Outcome Index Fix** — Fixed reversed outcome ordering on market cards
+  - DB persistence: outcomeIndex and outcomeName now saved to MongoDB on linked market creation
+  - Frontend fallback: sort by createdAt ascending when linkedOutcomeIndex is undefined
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -992,6 +1023,72 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 17, 2026: Unified Market Cards, Metadata Editing & Fee Wallet
+
+**Feature: Unified Frontpage Market Cards**
+
+The Home page now uses the same market card components as the Playground (`PlaygroundMarketCard`, `PlaygroundGroupedMarketCard`). This ensures identical look and functionality across both views. Admin controls (resolve, edit) are conditionally rendered only on the Playground.
+
+**Key Changes:**
+- `pages/Home.tsx` rewritten to use Playground card components instead of the old `MarketCard`
+- `PlaygroundMarketCard` and `PlaygroundGroupedMarketCard` updated with optional `onResolve`, `isResolving`, and `onEdit` props
+- `useMarkets` hook now exposes raw `StoredMarket[]`, `Map<string, MarketPrice>`, and `Map<string, MarketVolume>` for data consumers
+- Card clicks navigate to `/market/:id` (replaced in-page MarketDetail)
+
+**Feature: Edit Off-Chain Market Metadata**
+
+Added ability to edit off-chain market fields from the Playground via pencil icon on market cards.
+
+**Editable Fields:**
+| Field | Scope |
+|-------|-------|
+| question | Per-market |
+| groupName | Group-level (propagates to siblings) |
+| category | Group-level (propagates to siblings) |
+| subcategory | Per-market |
+| description | Per-market |
+| resolutionDate | Per-market |
+| resolutionCriteria | Per-market |
+
+**Stack:**
+- `src/db/index.ts` — New `updateMarketMetadata()` DB function
+- `src/coordinator/routes/markets.ts` — New `PATCH /markets/:id` endpoint with field validation and sibling propagation
+- `src/services/coordinatorApi.ts` — New `updateMarketMetadata()` frontend API client
+- `components/EditMarketModal.tsx` — New modal component with category picker and date input
+- `pages/Playground.tsx` — Wired `onEdit` handler and modal state
+
+**Feature: Fee Wallet Display**
+
+Replaced the "Commands" info card in the Playground with a "Fee Wallet" display showing the fee wallet's address and BCH balance.
+
+- `src/coordinator/routes/health.ts` — New `GET /fee-wallet` endpoint
+- `src/services/coordinatorApi.ts` — New `getFeeWalletInfo()` client function
+- `pages/Playground.tsx` — Fee wallet status card with auto-refresh
+
+**Fix: Linked Market Outcome Index Persistence**
+
+Multi-outcome market cards were displaying outcomes in reversed order after server restart because `outcomeIndex` and `outcomeName` were not persisted to MongoDB.
+
+- `src/coordinator/routes/linkedMarkets.ts` — Added `outcomeIndex` and `outcomeName` to `dbCreateMarket()` call
+- `components/PlaygroundGroupedMarketCard.tsx` — Added `createdAt` ascending fallback sort for markets without `linkedOutcomeIndex`
+
+**Files Created:**
+- `components/EditMarketModal.tsx` — Market metadata editing modal
+
+**Files Modified:**
+- `components/PlaygroundGroupedMarketCard.tsx` — Optional resolve/edit props, outcome sort fix
+- `components/PlaygroundMarketCard.tsx` — Optional resolve/edit props, pencil icon
+- `pages/Home.tsx` — Rewritten to use Playground card components
+- `pages/Playground.tsx` — Edit modal integration, fee wallet display
+- `src/coordinator/routes/health.ts` — Fee wallet endpoint
+- `src/coordinator/routes/markets.ts` — PATCH metadata endpoint
+- `src/coordinator/routes/linkedMarkets.ts` — outcomeIndex DB persistence
+- `src/db/index.ts` — `updateMarketMetadata()` function
+- `src/services/coordinatorApi.ts` — `updateMarketMetadata()`, `getFeeWalletInfo()` clients
+- `src/hooks/useMarkets.ts` — Expose storedMarkets, marketPrices, marketVolumes
+
+---
 
 ### February 17, 2026: Trading Simulator & Automated Chipnet Test Runner
 

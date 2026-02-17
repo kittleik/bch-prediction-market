@@ -10,6 +10,7 @@ import { coordinator } from '../../../scripts/common.js';
 import { MUSD_CATEGORY_TXID } from '../../config/musd.js';
 import { TOTAL_TOKEN_SUPPLY } from '../../sdk/types.js';
 import { getMarketRegistry } from '../state.js';
+import { getFeeWalletAddress, FEE_WALLET_PKH_HEX } from '../../config/feeWallet.js';
 
 export const healthRoutes = new Hono();
 
@@ -76,6 +77,32 @@ healthRoutes.get('/coordinator', async (c) => {
       tokenAddress: coordinator.tokenAddress,
       balanceError: error.message,
       architecture: 'on-the-fly-minting',
+    });
+  }
+});
+
+/**
+ * GET /fee-wallet - Fee wallet info with balance
+ */
+healthRoutes.get('/fee-wallet', async (c) => {
+  const address = getFeeWalletAddress();
+  try {
+    const { fetchBalance } = await import('../../wallet/electrum.js');
+    const balance = await fetchBalance(address);
+
+    return c.json({
+      address,
+      pkh: FEE_WALLET_PKH_HEX,
+      balance: {
+        satoshis: balance.satoshis.toString(),
+        utxoCount: balance.utxoCount,
+      },
+    });
+  } catch (error: any) {
+    return c.json({
+      address,
+      pkh: FEE_WALLET_PKH_HEX,
+      balanceError: error.message,
     });
   }
 });

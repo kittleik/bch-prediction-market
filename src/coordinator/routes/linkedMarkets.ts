@@ -482,6 +482,8 @@ linkedMarketRoutes.post('/', async (c) => {
           groupId: linkedId,
           groupName: name,
           totalOutcomes: normalizedOutcomes.length,
+          outcomeIndex: i,
+          outcomeName: outcome.name,
           status: storedMarket.status === 'active' ? 'active' : 'pending',
           walletDerivationIndex: storedMarket.walletDerivationIndex,
           walletDerivationType: storedMarket.walletDerivationType,

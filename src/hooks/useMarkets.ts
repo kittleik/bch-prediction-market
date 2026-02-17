@@ -12,11 +12,17 @@ import {
   transformStoredMarketsToMarkets,
   type StoredMarket,
 } from '../services/coordinatorApi';
-import { getMarketPrice, getMarketVolume } from '../services/orderBookApi';
+import { getMarketPrice, getMarketVolume, type MarketPrice, type MarketVolume } from '../services/orderBookApi';
 
 interface UseMarketsResult {
   markets: Market[];
   groupedMarkets: Record<string, Market[]>;
+  /** Raw StoredMarket[] from the coordinator API */
+  storedMarkets: StoredMarket[];
+  /** Price data keyed by market ID */
+  marketPrices: Map<string, MarketPrice>;
+  /** Volume data keyed by market ID */
+  marketVolumes: Map<string, MarketVolume>;
   isLoading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
@@ -29,6 +35,9 @@ interface UseMarketsResult {
  */
 export function useMarkets(autoFetch = true): UseMarketsResult {
   const [markets, setMarkets] = useState<Market[]>([]);
+  const [storedMarkets, setStoredMarkets] = useState<StoredMarket[]>([]);
+  const [marketPrices, setMarketPrices] = useState<Map<string, MarketPrice>>(new Map());
+  const [marketVolumes, setMarketVolumes] = useState<Map<string, MarketVolume>>(new Map());
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,22 +47,18 @@ export function useMarkets(autoFetch = true): UseMarketsResult {
 
     try {
       // Fetch stored markets from coordinator
-      const storedMarkets = await listMarkets();
-      // Debug: Find linked markets (those with "Does X win?" pattern indicating multi-outcome)
-      const linkedMarkets = storedMarkets.filter(m => m.question.includes('Does "'));
-      console.log(`[useMarkets] Found ${linkedMarkets.length} linked markets out of ${storedMarkets.length} total`);
-      if (linkedMarkets.length > 0) {
-        console.log('[useMarkets] Sample linked market RAW:', JSON.stringify(linkedMarkets[0], null, 2));
-      }
+      const fetchedStoredMarkets = await listMarkets();
 
       // Fetch price/volume data for each market in parallel
-      const priceData = new Map<
+      const priceTransformData = new Map<
         string,
         { probYes: number | null; probNo: number | null; volume?: number; liquidity?: number }
       >();
+      const prices = new Map<string, MarketPrice>();
+      const volumes = new Map<string, MarketVolume>();
 
       await Promise.all(
-        storedMarkets.map(async (market: StoredMarket) => {
+        fetchedStoredMarkets.map(async (market: StoredMarket) => {
           try {
             const [price, volume] = await Promise.all([
               getMarketPrice(market.id).catch(() => null),
@@ -61,13 +66,16 @@ export function useMarkets(autoFetch = true): UseMarketsResult {
             ]);
 
             if (price) {
-              // Preserve null for markets without trades (don't default to 0.5)
-              priceData.set(market.id, {
+              prices.set(market.id, price);
+              priceTransformData.set(market.id, {
                 probYes: price.yesPrice,
                 probNo: price.noPrice,
                 volume: volume?.totalVolume ?? 0,
-                liquidity: 0, // Could be calculated from order book depth
+                liquidity: 0,
               });
+            }
+            if (volume) {
+              volumes.set(market.id, volume);
             }
           } catch {
             // Silently ignore price fetch errors
@@ -75,9 +83,12 @@ export function useMarkets(autoFetch = true): UseMarketsResult {
         }),
       );
 
-      // Transform to frontend Market type
-      const transformedMarkets = transformStoredMarketsToMarkets(storedMarkets, priceData);
-      console.log('[useMarkets] Transformed markets:', transformedMarkets.map(m => ({ id: m.id.slice(0,8), groupId: m.groupId, groupName: m.groupName })));
+      // Transform to frontend Market type (for backward compatibility)
+      const transformedMarkets = transformStoredMarketsToMarkets(fetchedStoredMarkets, priceTransformData);
+
+      setStoredMarkets(fetchedStoredMarkets);
+      setMarketPrices(prices);
+      setMarketVolumes(volumes);
       setMarkets(transformedMarkets);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to fetch markets';
@@ -111,6 +122,9 @@ export function useMarkets(autoFetch = true): UseMarketsResult {
   return {
     markets,
     groupedMarkets,
+    storedMarkets,
+    marketPrices,
+    marketVolumes,
     isLoading,
     error,
     refresh: fetchMarkets,

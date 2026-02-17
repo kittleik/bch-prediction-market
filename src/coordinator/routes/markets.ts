@@ -33,6 +33,7 @@ import {
   getNextDerivationIndex,
   createMarket as dbCreateMarket,
   activateMarket as dbActivateMarket,
+  updateMarketMetadata as dbUpdateMarketMetadata,
 } from '../../db/index.js';
 
 // Feature flag for new MarketManager architecture
@@ -102,6 +103,139 @@ marketRoutes.get('/:id', (c) => {
   }
 
   return c.json(market);
+});
+
+/**
+ * Update market metadata (off-chain fields only)
+ *
+ * PATCH /markets/:id
+ * Body: { question?, category?, subcategory?, description?, resolutionDate?, resolutionCriteria?, groupName? }
+ */
+marketRoutes.patch('/:id', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const market = marketRegistry.get(id);
+
+    if (!market) {
+      return c.json({ error: 'Market not found' }, 404);
+    }
+
+    const body = await c.req.json();
+    const {
+      question,
+      category,
+      subcategory,
+      description,
+      resolutionDate,
+      resolutionCriteria,
+      groupName,
+    } = body;
+
+    // Validate category if provided
+    if (category !== undefined && category !== null && category !== '' && !isValidCategory(category)) {
+      return c.json({
+        error: 'Invalid category',
+        validCategories: Object.keys(MARKET_CATEGORIES),
+      }, 400);
+    }
+
+    // Validate subcategory if provided (must match category)
+    const effectiveCategory = category !== undefined ? category : market.category;
+    if (subcategory !== undefined && subcategory !== null && subcategory !== '' && effectiveCategory) {
+      if (!isValidSubcategory(effectiveCategory, subcategory)) {
+        return c.json({
+          error: 'Invalid subcategory for category',
+          category: effectiveCategory,
+          validSubcategories: MARKET_CATEGORIES[effectiveCategory as keyof typeof MARKET_CATEGORIES],
+        }, 400);
+      }
+    }
+
+    // Validate resolutionDate if provided
+    let parsedResolutionDate: string | undefined;
+    if (resolutionDate !== undefined && resolutionDate !== null) {
+      const date = new Date(resolutionDate);
+      if (isNaN(date.getTime())) {
+        return c.json({ error: 'Invalid resolutionDate format' }, 400);
+      }
+      parsedResolutionDate = date.toISOString();
+    }
+
+    // Build updates for the in-memory registry
+    const registryUpdates: Partial<StoredMarket> = {};
+    if (question !== undefined) registryUpdates.question = question;
+    if (category !== undefined) registryUpdates.category = category || undefined;
+    if (subcategory !== undefined) registryUpdates.subcategory = subcategory || undefined;
+    if (description !== undefined) registryUpdates.description = description || undefined;
+    if (resolutionDate !== undefined) registryUpdates.resolutionDate = parsedResolutionDate || undefined;
+    if (resolutionCriteria !== undefined) registryUpdates.resolutionCriteria = resolutionCriteria || undefined;
+    if (groupName !== undefined) registryUpdates.groupName = groupName || undefined;
+
+    if (Object.keys(registryUpdates).length === 0) {
+      return c.json(market);
+    }
+
+    // Update in-memory registry
+    const updatedMarket = { ...market, ...registryUpdates };
+    marketRegistry.set(id, updatedMarket);
+
+    // Update database
+    const dbFields: Record<string, unknown> = {};
+    if (question !== undefined) dbFields.question = question;
+    if (category !== undefined) dbFields.category = category || null;
+    if (subcategory !== undefined) dbFields.subcategory = subcategory || null;
+    if (description !== undefined) dbFields.description = description || null;
+    if (resolutionDate !== undefined) dbFields.resolutionDate = parsedResolutionDate ? new Date(parsedResolutionDate).getTime() : null;
+    if (resolutionCriteria !== undefined) dbFields.resolutionCriteria = resolutionCriteria || null;
+    if (groupName !== undefined) dbFields.groupName = groupName || null;
+
+    try {
+      await dbUpdateMarketMetadata(id, dbFields as Parameters<typeof dbUpdateMarketMetadata>[1]);
+    } catch (dbErr) {
+      console.warn(`[Coordinator] Failed to persist metadata update to DB: ${dbErr}`);
+    }
+
+    // If groupName changed on a grouped market, update all siblings
+    if (groupName !== undefined && market.groupId) {
+      for (const [siblingId, sibling] of marketRegistry) {
+        if (siblingId !== id && sibling.groupId === market.groupId) {
+          sibling.groupName = groupName || undefined;
+          marketRegistry.set(siblingId, sibling);
+          try {
+            await dbUpdateMarketMetadata(siblingId, { groupName: groupName || null });
+          } catch (dbErr) {
+            console.warn(`[Coordinator] Failed to update sibling ${siblingId} groupName: ${dbErr}`);
+          }
+        }
+      }
+    }
+
+    // If category/subcategory changed on a grouped market, update all siblings
+    if ((category !== undefined || subcategory !== undefined) && market.groupId) {
+      for (const [siblingId, sibling] of marketRegistry) {
+        if (siblingId !== id && sibling.groupId === market.groupId) {
+          if (category !== undefined) sibling.category = category || undefined;
+          if (subcategory !== undefined) sibling.subcategory = subcategory || undefined;
+          marketRegistry.set(siblingId, sibling);
+          const siblingDbFields: Record<string, unknown> = {};
+          if (category !== undefined) siblingDbFields.category = category || null;
+          if (subcategory !== undefined) siblingDbFields.subcategory = subcategory || null;
+          try {
+            await dbUpdateMarketMetadata(siblingId, siblingDbFields as Parameters<typeof dbUpdateMarketMetadata>[1]);
+          } catch (dbErr) {
+            console.warn(`[Coordinator] Failed to update sibling ${siblingId} category: ${dbErr}`);
+          }
+        }
+      }
+    }
+
+    console.log(`[Coordinator] Updated metadata for market ${id}: ${Object.keys(registryUpdates).join(', ')}`);
+
+    return c.json(updatedMarket);
+  } catch (error: any) {
+    console.error('[Coordinator] Market metadata update failed:', error);
+    return c.json({ error: error.message }, 500);
+  }
 });
 
 /**

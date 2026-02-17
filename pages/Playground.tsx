@@ -6,10 +6,12 @@ import {
   createMarket,
   createLinkedMarket,
   getCoordinatorInfo,
+  getFeeWalletInfo,
   getMarketSupply,
   resolveMarket,
   type StoredMarket,
   type CoordinatorInfo,
+  type FeeWalletInfo,
   type MarketSupply,
   type OutcomeInput,
 } from '../src/services/coordinatorApi';
@@ -35,6 +37,7 @@ import {
 import { MARKET_CATEGORIES, type CategoryName, hasCompetitions, getCompetitions } from '../src/constants/categories';
 import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
 import PlaygroundGroupedMarketCard from '../components/PlaygroundGroupedMarketCard';
+import EditMarketModal from '../components/EditMarketModal';
 import SimulatorPanel from '../components/SimulatorPanel';
 import { getMarketPrice, getMarketVolume, type MarketPrice, type MarketVolume } from '../src/services/orderBookApi';
 
@@ -44,6 +47,7 @@ export default function Playground() {
   // Coordinator state
   const [coordinatorOnline, setCoordinatorOnline] = useState(false);
   const [coordinatorInfo, setCoordinatorInfo] = useState<CoordinatorInfo | null>(null);
+  const [feeWalletInfo, setFeeWalletInfo] = useState<FeeWalletInfo | null>(null);
   const [markets, setMarkets] = useState<StoredMarket[]>([]);
   const [marketSupplies, setMarketSupplies] = useState<Map<string, MarketSupply>>(new Map());
   const [marketPrices, setMarketPrices] = useState<Map<string, MarketPrice>>(new Map());
@@ -167,6 +171,9 @@ export default function Playground() {
   // Market filter
   const [marketFilter, setMarketFilter] = useState<'active' | 'resolved'>('active');
 
+  // Edit modal state
+  const [editingMarket, setEditingMarket] = useState<StoredMarket | null>(null);
+
   // Check coordinator on mount
   useEffect(() => {
     checkCoordinator();
@@ -178,8 +185,12 @@ export default function Playground() {
     
     if (online) {
       try {
-        const info = await getCoordinatorInfo();
+        const [info, feeInfo] = await Promise.all([
+          getCoordinatorInfo(),
+          getFeeWalletInfo().catch(() => null),
+        ]);
         setCoordinatorInfo(info);
+        setFeeWalletInfo(feeInfo);
         await loadMarkets();
       } catch (e) {
         console.error('Failed to get coordinator info:', e);
@@ -432,15 +443,42 @@ export default function Playground() {
 
       {/* Info Cards */}
       <div className="grid md:grid-cols-2 gap-4 mb-6">
-        <div className="bg-gradient-to-br from-blue-500/10 to-purple-500/10 border border-blue-500/20 rounded-xl p-4">
-          <h3 className="text-white font-semibold mb-2 flex items-center gap-2 text-sm">
-            <FileText size={16} className="text-blue-400" />
-            Commands
-          </h3>
-          <div className="space-y-1.5 text-xs">
-            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run coordinator</code>
-            <code className="block text-slate-300 bg-slate-900/50 px-2 py-1.5 rounded">npm run orderbook</code>
+        {/* Fee Wallet */}
+        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-5">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <Coins className="text-bch-green" size={18} />
+              <span className="font-medium text-white">Fee Wallet</span>
+            </div>
+            <span className={`px-2 py-0.5 rounded-full text-xs ${
+              feeWalletInfo
+                ? 'bg-green-500/20 text-green-400'
+                : 'bg-slate-500/20 text-slate-400'
+            }`}>
+              {feeWalletInfo ? 'Loaded' : 'N/A'}
+            </span>
           </div>
+
+          {feeWalletInfo ? (
+            <div className="space-y-2 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Address</span>
+                <code className="text-slate-300 text-xs">{feeWalletInfo.address.slice(0, 18)}...</code>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Balance</span>
+                <span className="text-white font-mono">
+                  {feeWalletInfo.balance
+                    ? `${Number(feeWalletInfo.balance.satoshis).toLocaleString()} sats`
+                    : feeWalletInfo.balanceError
+                    ? '—'
+                    : '—'}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <p className="text-slate-500 text-sm">Start coordinator to see fee wallet</p>
+          )}
         </div>
 
         <div className="bg-gradient-to-br from-amber-500/10 to-orange-500/10 border border-amber-500/20 rounded-xl p-4">
@@ -570,6 +608,7 @@ export default function Playground() {
                       volume={volumeData?.totalVolume ?? 0}
                       onResolve={handleResolveMarket}
                       isResolving={resolvingMarket === market.id}
+                      onEdit={setEditingMarket}
                     />
                   );
                 } else {
@@ -582,6 +621,7 @@ export default function Playground() {
                       volumeData={marketVolumes}
                       onResolve={handleResolveMarket}
                       isResolving={resolvingMarket !== null}
+                      onEdit={setEditingMarket}
                     />
                   );
                 }
@@ -1051,6 +1091,15 @@ export default function Playground() {
             )}
           </div>
         </div>
+      )}
+
+      {/* Edit Market Metadata Modal */}
+      {editingMarket && (
+        <EditMarketModal
+          market={editingMarket}
+          onClose={() => setEditingMarket(null)}
+          onSaved={loadMarkets}
+        />
       )}
 
     </div>

@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { StoredMarket } from '../src/services/coordinatorApi';
-import { TrendingUp, Clock, ExternalLink, Gavel, Trophy, Loader2, Tag } from 'lucide-react';
+import { TrendingUp, Clock, ExternalLink, Gavel, Trophy, Loader2, Tag, Pencil } from 'lucide-react';
 import type { MarketPrice, MarketVolume } from '../src/services/orderBookApi';
 
 interface PlaygroundGroupedMarketCardProps {
   markets: StoredMarket[];
   priceData: Map<string, MarketPrice>;
   volumeData: Map<string, MarketVolume>;
-  onResolve: (marketId: string, outcome: 0 | 1) => Promise<void>;
-  isResolving: boolean;
+  onResolve?: (marketId: string, outcome: 0 | 1) => Promise<void>;
+  isResolving?: boolean;
+  onEdit?: (market: StoredMarket) => void;
 }
 
 /** Extract outcome label from question "Does 'X' win?" */
@@ -30,21 +31,21 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
   volumeData,
   onResolve,
   isResolving,
+  onEdit,
 }) => {
   const navigate = useNavigate();
   const [selectedWinner, setSelectedWinner] = useState<string>('');
   const [isResolvingGroup, setIsResolvingGroup] = useState(false);
   const [hoveredButton, setHoveredButton] = useState<string | null>(null); // e.g., "marketId-yes" or "marketId-no"
 
-  // Sort markets by linkedOutcomeIndex if available, otherwise by probability
-  // This ensures the first outcome (home team, first option) is always first
+  // Sort markets by linkedOutcomeIndex if available, otherwise by createdAt ascending
+  // (linked markets are created sequentially, so earlier = lower outcome index)
   const sortedMarkets = [...markets].sort((a, b) => {
     if (a.linkedOutcomeIndex !== undefined && b.linkedOutcomeIndex !== undefined) {
       return a.linkedOutcomeIndex - b.linkedOutcomeIndex;
     }
-    const aPrice = priceData.get(a.id)?.yesPrice ?? -1;
-    const bPrice = priceData.get(b.id)?.yesPrice ?? -1;
-    return bPrice - aPrice;
+    // Fallback: sort by createdAt ascending (preserves creation order = outcome order)
+    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
   });
 
   // Primary market for metadata and navigation (first in sorted order)
@@ -97,10 +98,19 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
     >
       <div className="p-4 pb-2">
         {/* Header */}
-        <div className="mb-2">
-          <h3 className="text-base font-semibold text-slate-100 group-hover:text-bch-green transition-colors line-clamp-2">
+        <div className="flex items-start gap-2 mb-2">
+          <h3 className="text-base font-semibold text-slate-100 group-hover:text-bch-green transition-colors line-clamp-2 flex-1">
             {groupName}
           </h3>
+          {onEdit && (
+            <button
+              onClick={(e) => { e.stopPropagation(); onEdit(primaryMarket); }}
+              className="text-slate-500 hover:text-blue-400 transition-colors flex-shrink-0 mt-0.5"
+              title="Edit metadata"
+            >
+              <Pencil size={14} />
+            </button>
+          )}
         </div>
 
         {/* Status Badge + Info Row */}
@@ -226,8 +236,8 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
         </div>
       </div>
 
-      {/* Resolve Section (Active markets only) */}
-      {activeMarkets.length > 0 && (
+      {/* Resolve Section (Active markets only, when onResolve provided) */}
+      {onResolve && activeMarkets.length > 0 && (
         <div
           className="px-4 pb-3"
           onClick={(e) => e.stopPropagation()}

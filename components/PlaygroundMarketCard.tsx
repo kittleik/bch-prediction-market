@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { StoredMarket } from '../src/services/coordinatorApi';
-import { TrendingUp, Clock, ExternalLink, Gavel, Trophy, Loader2 } from 'lucide-react';
+import { TrendingUp, Clock, ExternalLink, Gavel, Trophy, Loader2, Pencil } from 'lucide-react';
 
 interface PlaygroundMarketCardProps {
   market: StoredMarket;
   yesPrice: number | null;
   noPrice: number | null;
   volume?: number;
-  onResolve: (marketId: string, outcome: 0 | 1) => Promise<void>;
-  isResolving: boolean;
+  onResolve?: (marketId: string, outcome: 0 | 1) => Promise<void>;
+  isResolving?: boolean;
+  onEdit?: (market: StoredMarket) => void;
 }
 
 const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
@@ -19,6 +20,7 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
   volume = 0,
   onResolve,
   isResolving,
+  onEdit,
 }) => {
   const navigate = useNavigate();
   const [selectedOutcome, setSelectedOutcome] = useState<0 | 1 | null>(null);
@@ -47,9 +49,20 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
     >
       <div className="p-4 pb-2">
         {/* Title */}
-        <h3 className="text-base font-semibold text-slate-100 group-hover:text-bch-green transition-colors line-clamp-2 mb-2">
-          {market.question}
-        </h3>
+        <div className="flex items-start gap-2 mb-2">
+          <h3 className="text-base font-semibold text-slate-100 group-hover:text-bch-green transition-colors line-clamp-2 flex-1">
+            {market.question}
+          </h3>
+          {onEdit && (
+            <button
+              onClick={(e) => { e.stopPropagation(); onEdit(market); }}
+              className="text-slate-500 hover:text-blue-400 transition-colors flex-shrink-0 mt-0.5"
+              title="Edit metadata"
+            >
+              <Pencil size={14} />
+            </button>
+          )}
+        </div>
 
         {/* Status Badge + Info Row */}
         <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
@@ -185,8 +198,8 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
         )}
       </div>
 
-      {/* Resolve Section (Active markets only) */}
-      {market.status === 'active' && (
+      {/* Resolve Section (Active markets only, when onResolve provided) */}
+      {onResolve && market.status === 'active' && (
         <div
           className="px-4 pb-3"
           onClick={(e) => e.stopPropagation()}

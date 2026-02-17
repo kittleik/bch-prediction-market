@@ -70,6 +70,7 @@ User B: BUY 100 NO  @ $0.40  ─┘
 GET  /                  # Health check
 GET  /config            # Server configuration
 GET  /coordinator       # Coordinator wallet info
+GET  /fee-wallet        # Fee wallet address and balance
 ```
 
 ### Binary Markets
@@ -79,6 +80,7 @@ GET  /coordinator       # Coordinator wallet info
 GET  /markets                    # List all markets
 POST /markets                    # Create new market
 GET  /markets/:id                # Get market details
+PATCH /markets/:id               # Update off-chain metadata (category, description, etc.)
 
 # Market Actions
 POST /markets/:id/activate       # Activate market (first trade)

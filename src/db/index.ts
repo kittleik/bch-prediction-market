@@ -2388,6 +2388,49 @@ export async function updateMarketDerivationInfo(
 }
 
 /**
+ * Update off-chain market metadata fields
+ *
+ * Only updates fields that are explicitly provided (undefined fields are skipped).
+ * Pass null to clear a field.
+ */
+export async function updateMarketMetadata(
+  id: string,
+  fields: {
+    question?: string;
+    category?: string | null;
+    subcategory?: string | null;
+    description?: string | null;
+    resolutionDate?: number | null;
+    resolutionCriteria?: string | null;
+    groupName?: string | null;
+  }
+): Promise<Market | null> {
+  await ensureDb();
+
+  // Build $set object only for fields that are explicitly provided
+  const updates: Record<string, unknown> = {};
+  if (fields.question !== undefined) updates.question = fields.question;
+  if (fields.category !== undefined) updates.category = fields.category;
+  if (fields.subcategory !== undefined) updates.subcategory = fields.subcategory;
+  if (fields.description !== undefined) updates.description = fields.description;
+  if (fields.resolutionDate !== undefined) updates.resolutionDate = fields.resolutionDate;
+  if (fields.resolutionCriteria !== undefined) updates.resolutionCriteria = fields.resolutionCriteria;
+  if (fields.groupName !== undefined) updates.groupName = fields.groupName;
+
+  if (Object.keys(updates).length === 0) {
+    return getMarket(id);
+  }
+
+  const result = await marketsCollection.updateOne({ _id: id }, { $set: updates });
+  if (result.matchedCount === 0) {
+    return null;
+  }
+
+  console.log(`[DB] Updated market metadata for ${id}: ${Object.keys(updates).join(', ')}`);
+  return getMarket(id);
+}
+
+/**
  * Get all markets with derivation info (for loading MarketManagers on startup)
  */
 export async function getMarketsWithDerivation(): Promise<Market[]> {

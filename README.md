@@ -27,6 +27,9 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **Atomic Swaps**: Trustless covenant-to-covenant order matching for secondary trading
 - **Trading Simulator**: 8 automated chipnet test scenarios (53 assertions) for regression testing
 - **Chipnet Test Runner**: `npm run test:chipnet` — runs all scenarios with detailed timestamped reports
+- **Unified Market Cards**: Frontpage and Playground share identical market card components
+- **Edit Market Metadata**: Update off-chain fields (category, description, resolution date) via PATCH API
+- **Fee Wallet Display**: Playground shows fee wallet address and balance
 
 ## Architecture
 
@@ -356,6 +359,7 @@ bch-prediction-market/
 │   ├── OrderBook.tsx                # Order book display
 │   ├── MarketDetail.tsx             # Market detail view (multi-outcome aware)
 │   ├── PlaygroundGroupedMarketCard.tsx  # Grouped linked market card
+│   ├── EditMarketModal.tsx          # Edit off-chain market metadata
 │   └── RedemptionPanel.tsx          # Token redemption UI
 ├── pages/
 │   ├── Playground.tsx               # Main testing UI
@@ -378,8 +382,10 @@ bch-prediction-market/
 |--------|----------|---------|
 | GET | `/` | Health check & coordinator info |
 | GET | `/config` | Get coordinator config |
+| GET | `/fee-wallet` | Fee wallet address and balance |
 | POST | `/markets` | Create instant market (pre-minted tokens) |
 | GET | `/markets/:id` | Get market details |
+| PATCH | `/markets/:id` | Update off-chain market metadata |
 | GET | `/markets/:id/supply` | Get token supply status |
 | POST | `/markets/:id/distribute` | Distribute tokens (from orderbook) |
 | POST | `/markets/:id/resolve` | Resolve market with oracle signature |
@@ -481,6 +487,9 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - **Atomic Lock+Submit** - Single-click intent-based order flow, eliminates fee race condition
 - **Trading Simulator** - 8 automated chipnet scenarios covering cross-book, secondary, cancel, market orders, lifecycle, stress, and multi-outcome
 - **Chipnet Test Runner** - `npm run test:chipnet` runs all scenarios with timestamped detailed reports
+- **Unified frontpage/playground market cards** - Shared PlaygroundMarketCard and PlaygroundGroupedMarketCard components
+- **Edit market metadata** - PATCH API for off-chain fields with EditMarketModal UI
+- **Fee wallet display** - Playground shows fee wallet address and balance
 
 ### 📋 Planned
 - Production deployment with mainnet MUSD
