@@ -46,6 +46,9 @@ import { orderRoutes } from './routes/orders.js';
 import { faucetRoutes } from './routes/faucet.js';
 import { redemptionRoutes } from './routes/redemptions.js';
 
+// Simulator
+import { simulatorRoutes, initSimulatorEngine } from '../simulator/routes.js';
+
 // Database
 import {
   getAllMarketsFromDb,
@@ -88,6 +91,14 @@ app.route('/faucet', faucetRoutes);
 
 // Mount redemption routes (/redemptions/*)
 app.route('/redemptions', redemptionRoutes);
+
+// Mount simulator routes (/simulator/*)
+const ORDERBOOK_URL = process.env.ORDERBOOK_URL || 'http://localhost:3003';
+initSimulatorEngine({
+  coordinatorUrl: `http://localhost:${process.env.COORDINATOR_PORT || 3002}`,
+  orderbookUrl: ORDERBOOK_URL,
+});
+app.route('/simulator', simulatorRoutes);
 
 // Start server
 const PORT = 3002;

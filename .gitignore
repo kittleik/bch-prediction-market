@@ -33,6 +33,9 @@ yarn-error.log*
 # Test coverage
 coverage/
 
+# Chipnet test reports (contain run-specific addresses/txids)
+test-reports/chipnet/*.md
+
 # Temporary files
 tmp/
 temp/

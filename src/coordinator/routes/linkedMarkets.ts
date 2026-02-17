@@ -17,7 +17,7 @@ import {
   SignatureTemplate,
   Contract,
 } from 'cashscript';
-import { coordinator, oracle, hexToBin, type Wallet } from '../../../scripts/common.js';
+import { coordinator, oracle, hexToBin, signResolution, type Wallet } from '../../../scripts/common.js';
 import { getMusdCategoryBytes } from '../../config/musd.js';
 import { TOTAL_TOKEN_SUPPLY } from '../../sdk/types.js';
 import type { StoredMarket, LinkedMarkets } from '../types.js';
@@ -712,10 +712,6 @@ linkedMarketRoutes.post('/:id/resolve', async (c) => {
       const outcomeValue = isWinner ? 1 : 0;
 
       try {
-        // Build oracle message: 1 byte outcome
-        const oracleMessage = new Uint8Array([outcomeValue]);
-        const oracleSignature = oracle.signSchnorr(oracleMessage);
-
         // Get contract UTXO - use stored oracle public key
         const yesCategoryBytes = hexToBin(market.yesCategory!);
         const noCategoryBytes = hexToBin(market.noCategory!);
@@ -743,21 +739,42 @@ linkedMarketRoutes.post('/:id/resolve', async (c) => {
 
         // Get current block height for locktime
         const blockHeight = await provider.getBlockHeight();
+        const resolutionBlock = Math.max(blockHeight, market.minResolutionBlock);
+
+        // Build resolution message and signature (same pattern as single-market resolve)
+        const { message, signature } = signResolution(
+          oracle.privateKey,
+          resolutionBlock,
+          outcomeValue as 0 | 1,
+        );
+
+        // Create new state commitment: resolved=0x01, outcome, blockHeight
+        const newState = new Uint8Array(6);
+        newState[0] = 0x01;
+        newState[1] = outcomeValue;
+        new DataView(newState.buffer).setUint32(2, resolutionBlock, true);
+
+        const FEE = 1000n;
+        const DUST = 1000n;
+        const normalizedSats = BigInt(stateUtxo.satoshis);
+        const outputAmount = normalizedSats > (FEE + DUST) ? normalizedSats - FEE : DUST;
 
         // Build resolution transaction
         const tx = new TransactionBuilder({ provider })
-          .setLocktime(blockHeight)
-          .addInput(stateUtxo, contract.unlock.resolve(oracleSignature, oracleMessage))
+          .setLocktime(resolutionBlock)
+          .addInput(
+            { ...stateUtxo, satoshis: normalizedSats },
+            contract.unlock.resolve(signature, message),
+          )
           .addOutput({
             to: contract.tokenAddress,
-            amount: stateUtxo.satoshis > 2000n ? stateUtxo.satoshis - 1000n : 1000n,
+            amount: outputAmount,
             token: {
               category: stateUtxo.token!.category,
               amount: 0n,
               nft: {
                 capability: 'mutable',
-                // Update state: byte 0 = resolved (1), byte 1 = outcome
-                commitment: outcomeValue === 1 ? '0101' : '0100',
+                commitment: Buffer.from(newState).toString('hex'),
               },
             },
           });
@@ -766,6 +783,7 @@ linkedMarketRoutes.post('/:id/resolve', async (c) => {
         const txid = await provider.sendRawTransaction(txHex);
 
         // Update market
+        market.status = 'resolved';
         market.outcome = isWinner ? 'yes' : 'no';
         market.resolutionTxid = txid;
         market.resolvedAt = new Date().toISOString();

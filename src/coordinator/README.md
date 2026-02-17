@@ -126,6 +126,21 @@ GET  /orders/:id                 # Get order details
 POST /orders/:id/cancel          # Cancel order
 ```
 
+### Trading Simulator
+
+Automated chipnet testing infrastructure. Runs real transactions with programmatic agents.
+
+```bash
+GET  /simulator/scenarios            # List available scenarios
+POST /simulator/start                # Start a scenario (body: { scenarioId, config? })
+POST /simulator/stop                 # Stop running scenario
+GET  /simulator/status               # Get engine status + live logs
+GET  /simulator/results/:runId       # Get full results for a run
+GET  /simulator/history              # Past run summaries
+```
+
+See [src/simulator/README.md](../simulator/README.md) for scenario details.
+
 ### Faucet (Testing)
 
 Get test MUSD tokens for development:
@@ -204,6 +219,23 @@ src/coordinator/
     ├── linkedMarkets.ts # Linked binary market groups
     ├── orders.ts       # Order management
     └── faucet.ts       # Test MUSD faucet (POST /claim, GET /balance)
+
+src/simulator/
+├── engine.ts           # Simulator orchestrator (agent lifecycle, scenario execution)
+├── agent.ts            # TradingAgent (HD wallet, order placement, balance tracking)
+├── routes.ts           # Hono API routes (start, stop, status, results, history)
+├── types.ts            # TypeScript interfaces (ScenarioContext, SimulatorRun)
+├── logger.ts           # Structured logging with levels and txid tracking
+└── scenarios/
+    ├── index.ts        # Scenario registry
+    ├── crossBookBasic.ts
+    ├── priceImprovement.ts
+    ├── orderCancellation.ts
+    ├── secondaryTrading.ts
+    ├── marketOrders.ts
+    ├── fullLifecycle.ts
+    ├── stressTest.ts
+    └── multiOutcome.ts
 ```
 
 | File | Description |

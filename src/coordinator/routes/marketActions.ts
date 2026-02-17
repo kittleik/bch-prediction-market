@@ -181,6 +181,32 @@ marketActionRoutes.get('/fee-utxos', async (c) => {
 });
 
 // =============================================================================
+// MARKET WALLET FUNDING
+// =============================================================================
+
+/**
+ * POST /:id/fund-wallet - Fund a market wallet with BCH from global coordinator
+ *
+ * Used by simulator and admin tools to ensure market wallets have BCH for fees.
+ * Body: { amount?: number } — sats to send (default 50,000)
+ */
+marketActionRoutes.post('/:id/fund-wallet', async (c) => {
+  try {
+    const id = c.req.param('id');
+    const body = await c.req.json().catch(() => ({}));
+    const amount = BigInt(body.amount || 50000);
+
+    const wallet = getMarketWallet(id);
+    const txid = await fundMarketWallet(wallet, amount);
+
+    return c.json({ success: true, txid, amount: amount.toString() });
+  } catch (error: any) {
+    console.error('[Coordinator] Error funding market wallet:', error);
+    return c.json({ error: error.message }, 500);
+  }
+});
+
+// =============================================================================
 // MARKET ACTIVATION
 // =============================================================================
 

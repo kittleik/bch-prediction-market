@@ -25,6 +25,8 @@ BCH Prediction Market enables users to trade on the outcomes of events using YES
 - **Maker/Taker Fees**: 0.5% maker / 1.5% taker fees enforced on-chain via covenants
 - **Atomic Lock+Submit**: Intent-based single-click order placement (no fee race condition)
 - **Atomic Swaps**: Trustless covenant-to-covenant order matching for secondary trading
+- **Trading Simulator**: 8 automated chipnet test scenarios (53 assertions) for regression testing
+- **Chipnet Test Runner**: `npm run test:chipnet` — runs all scenarios with detailed timestamped reports
 
 ## Architecture
 
@@ -338,6 +340,10 @@ bch-prediction-market/
 │   ├── orderbook/
 │   │   ├── server.ts                # Order book API (cross-book matching)
 │   │   └── OrderBook.ts             # Order book logic
+│   ├── simulator/
+│   │   ├── engine.ts                # Simulator orchestrator
+│   │   ├── agent.ts                 # TradingAgent (programmatic wallet)
+│   │   └── scenarios/               # 8 test scenarios
 │   ├── db/
 │   │   └── index.ts                 # MongoDB (markets, orders, trades)
 │   ├── utils/
@@ -355,10 +361,12 @@ bch-prediction-market/
 │   ├── Playground.tsx               # Main testing UI
 │   ├── MarketDetailPage.tsx         # Market detail page
 │   └── Portfolio.tsx                # Portfolio with holdings, orders, history
-└── scripts/
-    ├── mint-tmusd.ts                # Mint test MUSD on chipnet
-    ├── test-instant-market.ts       # Test instant market creation
-    └── common.ts                    # Wallet utilities
+├── scripts/
+│   ├── run-chipnet-tests.sh         # Automated chipnet test runner
+│   ├── mint-tmusd.ts                # Mint test MUSD on chipnet
+│   ├── test-instant-market.ts       # Test instant market creation
+│   └── common.ts                    # Wallet utilities
+└── test-reports/chipnet/            # Timestamped test reports (gitignored)
 ```
 
 ## API Endpoints
@@ -471,17 +479,48 @@ See [CURRENT_STATE.md](./CURRENT_STATE.md) for detailed schemas.
 - **Fresh market price display** - Markets without trades show "—" instead of 50%
 - **Maker/taker trading fees** - 0.5% maker / 1.5% taker enforced on-chain via covenants
 - **Atomic Lock+Submit** - Single-click intent-based order flow, eliminates fee race condition
+- **Trading Simulator** - 8 automated chipnet scenarios covering cross-book, secondary, cancel, market orders, lifecycle, stress, and multi-outcome
+- **Chipnet Test Runner** - `npm run test:chipnet` runs all scenarios with timestamped detailed reports
 
 ### 📋 Planned
 - Production deployment with mainnet MUSD
 - Trade history UI
 - Multi-oracle consensus
 
+## Automated Testing (Chipnet)
+
+The trading simulator runs real transactions on BCH chipnet to validate the full stack — no mocks. Each scenario creates fresh markets, funds agents with tMUSD, and executes trading workflows end-to-end.
+
+```bash
+# Run all 8 scenarios (~25-30 minutes)
+npm run test:chipnet
+
+# Run specific scenarios
+bash scripts/run-chipnet-tests.sh crossBookBasic secondaryTrading
+```
+
+Reports are written to `test-reports/chipnet/YYYY-MM-DDTHH-MM-SS.md` with per-scenario breakdowns including steps, assertions, agent balances, and transaction IDs.
+
+| Scenario | What it tests | Assertions |
+|----------|--------------|------------|
+| crossBookBasic | YES+NO cross-book minting, maker/taker fees | 8 |
+| priceImprovement | Surplus distribution when prices sum > $1 | 6 |
+| orderCancellation | Buy + sell covenant cancel, MUSD/token return | 7 |
+| secondaryTrading | BUY vs SELL matching on same token | 6 |
+| fullLifecycle | Trade → resolve → verify resolution | 6 |
+| marketOrders | Multi-level depth sweeping with market orders | 4 |
+| stressTest | 15 rounds of random actions across 5 agents | 4 |
+| multiOutcome | 3-outcome linked market creation + resolution | 12 |
+
+**Prerequisites:** Coordinator (`npm run coordinator`) and orderbook (`npm run orderbook`) must be running.
+
 ## Documentation
 
 - [CURRENT_STATE.md](./CURRENT_STATE.md) - Detailed current state report
 - [contracts/README.md](./contracts/README.md) - Smart contract documentation
 - [src/sdk/README.md](./src/sdk/README.md) - SDK documentation
+- [src/simulator/README.md](./src/simulator/README.md) - Trading simulator documentation
+- [docs/claude/simulator-chipnet-testing-report.md](./docs/claude/simulator-chipnet-testing-report.md) - Chipnet testing report
 
 ---
 

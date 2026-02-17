@@ -13,6 +13,7 @@
     "test:unit": "NODE_OPTIONS='--experimental-vm-modules' jest tests/contracts",
     "test:contracts": "NODE_OPTIONS='--experimental-vm-modules' jest tests/contracts",
     "test:integration": "node --import tsx --test --test-reporter spec --test-force-exit --test-concurrency=1 tests/integration/*.test.ts",
+    "test:chipnet": "bash scripts/run-chipnet-tests.sh",
     "coordinator": "npx tsx --env-file=.env src/coordinator/server.ts",
     "orderbook": "npx tsx --env-file=.env scripts/start-orderbook.ts",
     "demo:trade": "npx tsx scripts/demo-secondary-trade.ts",

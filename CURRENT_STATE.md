@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** February 15, 2026
+**Last Updated:** February 17, 2026
 **Status:** 🚧 In Development - Core functionality working on Chipnet
 **Network:** Chipnet (testnet)
 **Payment:** MUSD Stablecoin (CashToken)
@@ -637,6 +637,11 @@ npm run mint:tmusd
   - Only locks fillable amount at worst fill price (not unlimited)
   - MUSD budget support for BUY orders (spend limit)
   - Unfilled remainder becomes resting limit order at worst fill price
+- [x] **Trading Simulator** — 8 automated chipnet test scenarios (53 assertions)
+  - Programmatic trading agents with HD wallets, MUSD funding, order placement
+  - Scenarios: cross-book, price improvement, cancellation, secondary, lifecycle, market orders, stress, multi-outcome
+  - `npm run test:chipnet` runs all scenarios and generates timestamped markdown reports
+  - Testing uncovered and fixed 5 bugs: market wallet BCH depletion, LE/BE token category mismatch, market order depth zero-value, linked market resolution, stale order tracking
 
 ### 📋 Future
 - [ ] Production MUSD integration (mainnet)
@@ -987,6 +992,53 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 17, 2026: Trading Simulator & Automated Chipnet Test Runner
+
+**Feature: Trading Simulator Infrastructure**
+
+Built an automated trading simulator that runs real transactions on BCH chipnet. Programmatic trading agents with HD wallets place orders, cancel, and verify balances through the coordinator and orderbook APIs — no mocks, no frontend needed.
+
+**8 Scenarios, 53 Assertions — All Passing:**
+
+| Scenario | Agents | Assertions | What it Tests |
+|----------|--------|------------|---------------|
+| crossBookBasic | 2 | 8 | YES+NO cross-book minting, maker/taker fees |
+| priceImprovement | 2 | 6 | Surplus distribution when prices sum > $1 |
+| orderCancellation | 2 | 7 | Buy + sell covenant cancel, MUSD/token return |
+| secondaryTrading | 3 | 6 | BUY vs SELL matching on same token type |
+| fullLifecycle | 2 | 6 | Trade → resolve → verify resolution status |
+| marketOrders | 4 | 4 | Multi-level depth sweeping with market orders |
+| stressTest | 5 | 4 | 15 rounds of random actions, stability validation |
+| multiOutcome | 3 | 12 | 3-outcome linked market creation + resolution |
+
+**Feature: Chipnet Test Runner (`npm run test:chipnet`)**
+
+Bash script that runs all 8 scenarios back-to-back, polls status, and generates a detailed timestamped markdown report in `test-reports/chipnet/`.
+
+**5 Bugs Discovered and Fixed:**
+
+1. **Market wallet BCH depletion** (`src/coordinator/routes/marketActions.ts`) — Cancel TX consumed market wallet BCH; pre-flight check blocked subsequent matching. Added `POST /markets/:id/fund-wallet` endpoint.
+2. **Sell order token UTXO lookup** (`src/simulator/agent.ts`) — LE/BE byte-order mismatch in `buildAndBroadcastSellLock`. Convert with `binToHex(hexToBin(tokenCategory).reverse())`.
+3. **Market order depth zero-value** (`src/db/index.ts`) — `maxTokens=0n` treated as "0 remaining" instead of "unlimited" in `computeMarketOrderDepth()`.
+4. **Linked markets resolution** (`src/coordinator/routes/linkedMarkets.ts`) — `oracle.signSchnorr` doesn't exist; replaced with `signResolution()` helper.
+5. **Stale order tracking** (`src/simulator/scenarios/orderCancellation.ts`) — Cross-book buy filled async but agent's `openOrders` not updated; fixed assertion to filter by side.
+
+**Files Created:**
+- `src/simulator/` — Engine, agents, logger, types, 8 scenario files
+- `scripts/run-chipnet-tests.sh` — Automated test runner
+- `test-reports/chipnet/` — Report output directory
+- `docs/claude/simulator-chipnet-testing-report.md` — Detailed testing report
+
+**Files Modified:**
+- `src/coordinator/routes/marketActions.ts` — `POST /:id/fund-wallet` endpoint
+- `src/coordinator/routes/linkedMarkets.ts` — Fixed resolution with `signResolution()`
+- `src/coordinator/server.ts` — Simulator route mounting
+- `src/db/index.ts` — Fixed `computeMarketOrderDepth()` zero-value handling
+- `package.json` — Added `test:chipnet` script
+- `.gitignore` — Exclude test report markdown files
+
+---
 
 ### February 15, 2026: Depth Warning Dialog, PKH Fallback Warning & Docker Env Fix
 
@@ -1896,4 +1948,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: February 15, 2026*
+*Report generated: February 17, 2026*

@@ -1624,8 +1624,9 @@ export async function computeMarketOrderDepth(
     orders.sort((a, b) => Number(BigInt(b.price) - BigInt(a.price)));
   }
 
-  let remainingMusd = maxMusd ?? BigInt(Number.MAX_SAFE_INTEGER);
-  let remainingTokens = maxTokens ?? BigInt(Number.MAX_SAFE_INTEGER);
+  // Treat 0 or undefined as "no limit" (market orders send amount=0)
+  let remainingMusd = (maxMusd && maxMusd > 0n) ? maxMusd : BigInt(Number.MAX_SAFE_INTEGER);
+  let remainingTokens = (maxTokens && maxTokens > 0n) ? maxTokens : BigInt(Number.MAX_SAFE_INTEGER);
   let totalMusd = 0n;
   let totalTokens = 0n;
   let worstFillPrice = 0n;

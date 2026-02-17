@@ -35,6 +35,7 @@ import {
 import { MARKET_CATEGORIES, type CategoryName, hasCompetitions, getCompetitions } from '../src/constants/categories';
 import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
 import PlaygroundGroupedMarketCard from '../components/PlaygroundGroupedMarketCard';
+import SimulatorPanel from '../components/SimulatorPanel';
 import { getMarketPrice, getMarketVolume, type MarketPrice, type MarketVolume } from '../src/services/orderBookApi';
 
 export default function Playground() {
@@ -494,6 +495,9 @@ export default function Playground() {
           <span className="text-xs text-slate-300">Get tBCH</span>
         </a>
       </div>
+
+      {/* Trading Simulator */}
+      <SimulatorPanel />
 
       {/* Markets Section */}
       <div className="mb-6">
