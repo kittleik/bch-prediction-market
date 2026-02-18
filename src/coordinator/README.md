@@ -128,6 +128,16 @@ GET  /orders/:id                 # Get order details
 POST /orders/:id/cancel          # Cancel order
 ```
 
+### Sports API (Oracle Database)
+
+Proxies match data from the separate `oracle_sports_db` MongoDB for creating markets from real sports fixtures.
+
+```bash
+GET  /sports-api/matches         # List upcoming matches
+     ?sportKey=soccer_epl        # Optional: filter by sport
+     ?includeAll=true            # Optional: include past/completed matches
+```
+
 ### Trading Simulator
 
 Automated chipnet testing infrastructure. Runs real transactions with programmatic agents.
@@ -220,7 +230,8 @@ src/coordinator/
     ├── events.ts       # Multi-outcome event endpoints
     ├── linkedMarkets.ts # Linked binary market groups
     ├── orders.ts       # Order management
-    └── faucet.ts       # Test MUSD faucet (POST /claim, GET /balance)
+    ├── faucet.ts       # Test MUSD faucet (POST /claim, GET /balance)
+    └── sportsApi.ts    # Oracle sports DB proxy (GET /sports-api/matches)
 
 src/simulator/
 ├── engine.ts           # Simulator orchestrator (agent lifecycle, scenario execution)

@@ -578,7 +578,7 @@ export default function Playground() {
           className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-purple-500/50 transition-all disabled:opacity-50"
         >
           <Plus className="text-purple-400" size={22} />
-          <span className="text-xs text-slate-300">+ Create Market</span>
+          <span className="text-xs text-slate-300">Create Market</span>
         </button>
 
         <button

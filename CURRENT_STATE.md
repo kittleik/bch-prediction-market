@@ -1,6 +1,6 @@
 # BCH Prediction Market - Current State Report
 
-**Last Updated:** February 17, 2026
+**Last Updated:** February 18, 2026
 **Status:** 🚧 In Development - Core functionality working on Chipnet
 **Network:** Chipnet (testnet)
 **Payment:** MUSD Stablecoin (CashToken)
@@ -324,6 +324,12 @@ All contracts use `bytes32 musdCategory` parameter for MUSD token validation.
 | GET | `/linked-markets/:id` | Get linked markets details |
 | POST | `/linked-markets/:id/resolve` | Resolve all markets in group |
 
+#### Sports API (Oracle Database)
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| GET | `/sports-api/matches` | List upcoming matches from oracle_sports_db |
+
 ### Order Book (port 3003)
 
 | Method | Endpoint | Purpose |
@@ -450,7 +456,8 @@ bch-prediction-market/
 │   │   └── routes/
 │   │       ├── markets.ts           # Binary market routes
 │   │       ├── marketActions.ts     # Distribution, resolution, redemption
-│   │       └── linkedMarkets.ts     # Linked market routes
+│   │       ├── linkedMarkets.ts     # Linked market routes
+│   │       └── sportsApi.ts        # Oracle sports DB proxy (match data)
 │   ├── orderbook/
 │   │   ├── server.ts                # Order book API (cross-book matching, intent cleanup)
 │   │   ├── OrderBook.ts             # Matching engine
@@ -656,6 +663,11 @@ npm run mint:tmusd
   - `npm run test:chipnet` runs all scenarios and generates timestamped markdown reports
   - Testing uncovered and fixed 5 bugs: market wallet BCH depletion, LE/BE token category mismatch, market order depth zero-value, linked market resolution, stale order tracking
 
+- [x] **Sports API Integration** — Create markets from live sports data (oracle_sports_db)
+  - `GET /sports-api/matches` proxies upcoming match data from oracle MongoDB
+  - Unified "+ Create Market" button with Binary / Multi-Outcome / From API options
+  - Match browser with date grouping, auto-populated 3-way linked market creation
+  - Review step with editable fields before confirming
 - [x] **Unified Frontpage Market Cards** — Home page and Playground share identical market card components
   - PlaygroundMarketCard and PlaygroundGroupedMarketCard reused on frontpage
   - Resolve/edit controls conditionally rendered (admin-only on Playground)
@@ -1023,6 +1035,53 @@ The intent-based flow (`POST /orders/intent` → lock → `PUT /orders/intent/:i
 ---
 
 ## Recent Changes
+
+### February 18, 2026: Sports API Integration & Create Market Modal Refactor
+
+**Feature: Sports API Integration**
+
+Added a new route module (`src/coordinator/routes/sportsApi.ts`) that connects to a separate `oracle_sports_db` MongoDB instance and exposes upcoming match data to the frontend. The oracle database is populated by a standalone data pipeline that syncs English Premier League fixtures from The Odds API.
+
+**New Endpoint:**
+- `GET /sports-api/matches` — Returns upcoming scheduled matches, sorted by commence time
+  - Optional `?sportKey=soccer_epl` filter
+  - Optional `?includeAll=true` to include completed matches
+
+**Feature: Unified Create Market Modal**
+
+Refactored the Playground's market creation UI from two separate quick-action buttons ("+ Binary" and "+ Multi") into a single "+ Create Market" button that opens a three-option modal.
+
+**Step 1: Choose Type**
+- Binary — Simple YES/NO question (unchanged)
+- Multi-Outcome — Custom multiple outcomes (unchanged)
+- From API — Browse real sports fixtures from the oracle database (new)
+
+**Step 2 (From API): Match Browser**
+- Fetches matches from `/sports-api/matches`
+- Groups matches by date with time and league badge
+- Clickable cards to select a match
+
+**Step 3 (From API): Review & Confirm**
+- Auto-populates a 3-way linked market: Home team / Draw / Away team
+- Sets category to "Sports", subcategory to "Football", competition to the sport key
+- Resolution date set to match kickoff + 3 hours
+- Auto-generated resolution criteria referencing team names and data source
+- All fields editable before confirming
+- Calls existing `POST /linked-markets` to create the market (no new creation logic needed)
+
+**Frontend API Client:**
+- `getSportsMatches()` function and `SportsMatch` interface in `coordinatorApi.ts`
+
+**Files Created:**
+- `src/coordinator/routes/sportsApi.ts` — Oracle sports DB route with lazy connection
+- `docs/claude/create-market-modal-refactor-plan.md` — Implementation plan
+
+**Files Modified:**
+- `src/coordinator/server.ts` — Import and mount `sportsApiRoutes` at `/sports-api`
+- `src/services/coordinatorApi.ts` — `SportsMatch` interface, `getSportsMatches()` client
+- `pages/Playground.tsx` — Unified "+ Create Market" button, 3-option Step 1, From API match browser (Step 2), review & confirm (Step 3), new state variables for sports flow
+
+---
 
 ### February 17, 2026: Unified Market Cards, Metadata Editing & Fee Wallet
 
@@ -2045,4 +2104,4 @@ Total: 10 MUSD collected, 1M YES + 1M NO tokens distributed
 
 ---
 
-*Report generated: February 17, 2026*
+*Report generated: February 18, 2026*

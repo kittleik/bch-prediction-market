@@ -2,19 +2,21 @@ import React, { useState } from 'react';
 import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
 import PlaygroundGroupedMarketCard from '../components/PlaygroundGroupedMarketCard';
 import CategoryModal from '../components/CategoryModal';
-import { Filter, Newspaper, HelpCircle, RefreshCw, Wifi } from 'lucide-react';
+import { ArrowDownAZ, Check, Newspaper, HelpCircle, Wifi } from 'lucide-react';
 import { useMarkets } from '../src/hooks/useMarkets';
 import type { StoredMarket } from '../src/services/coordinatorApi';
 
 export default function Home() {
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'resolved'>('active');
+  const [sortOption, setSortOption] = useState<string>('newest');
+  const [showSortDropdown, setShowSortDropdown] = useState(false);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 
   // Fetch live markets from coordinator
   const { storedMarkets, marketPrices, marketVolumes, isLoading, error, refresh } = useMarkets(true);
 
-  // Filter to only show active/resolved markets (not pending)
-  const visibleMarkets = storedMarkets.filter(m => m.status !== 'pending');
+  const visibleMarkets = storedMarkets.filter(m => m.status === statusFilter);
 
   // Sports focused categories
   const categories = ['All', 'NFL', 'NBA', 'Football', 'UFC', 'Tennis'];
@@ -33,7 +35,39 @@ export default function Home() {
     return acc;
   }, {} as Record<string, StoredMarket[]>);
 
-  const groupEntries = Object.entries(groupedMarkets);
+  const sortedGroupEntries = Object.entries(groupedMarkets).sort(([, a], [, b]) => {
+    const mA = a[0];
+    const mB = b[0];
+
+    const groupVolume = (markets: StoredMarket[]) =>
+      markets.reduce((sum, m) => sum + (marketVolumes.get(m.id)?.totalVolume ?? 0), 0);
+
+    switch (sortOption) {
+      case 'oldest':
+        return new Date(mA.createdAt).getTime() - new Date(mB.createdAt).getTime();
+      case 'volume_desc':
+        return groupVolume(b) - groupVolume(a);
+      case 'volume_asc':
+        return groupVolume(a) - groupVolume(b);
+      case 'resolution_asc':
+        return (mA.resolutionDate ? new Date(mA.resolutionDate).getTime() : Infinity)
+             - (mB.resolutionDate ? new Date(mB.resolutionDate).getTime() : Infinity);
+      case 'resolution_desc':
+        return (mB.resolutionDate ? new Date(mB.resolutionDate).getTime() : -Infinity)
+             - (mA.resolutionDate ? new Date(mA.resolutionDate).getTime() : -Infinity);
+      default: // 'newest'
+        return new Date(mB.createdAt).getTime() - new Date(mA.createdAt).getTime();
+    }
+  });
+
+  const sortOptions = [
+    { key: 'newest', label: 'Newest First' },
+    { key: 'oldest', label: 'Oldest First' },
+    { key: 'volume_desc', label: 'Volume: High to Low' },
+    { key: 'volume_asc', label: 'Volume: Low to High' },
+    { key: 'resolution_asc', label: 'Resolution: Soonest' },
+    { key: 'resolution_desc', label: 'Resolution: Latest' },
+  ];
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8 animate-in fade-in duration-500">
@@ -79,6 +113,29 @@ export default function Home() {
         </div>
 
         <div className="flex items-center gap-3 text-sm text-slate-400">
+          <div className="flex bg-slate-800 rounded-lg p-0.5">
+            <button
+              onClick={() => setStatusFilter('active')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                statusFilter === 'active'
+                  ? 'bg-blue-500/20 text-blue-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Active
+            </button>
+            <button
+              onClick={() => setStatusFilter('resolved')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                statusFilter === 'resolved'
+                  ? 'bg-purple-500/20 text-purple-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Resolved
+            </button>
+          </div>
+
           <span
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border bg-amber-500/10 border-amber-500/30 text-amber-400"
             title="Connected to chipnet testnet"
@@ -87,17 +144,36 @@ export default function Home() {
             Chipnet
           </span>
 
-          <button
-            onClick={refresh}
-            disabled={isLoading}
-            className="flex items-center gap-1 hover:text-white transition-colors disabled:opacity-50"
-          >
-            <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
-          </button>
-
-          <button className="flex items-center gap-1 hover:text-white transition-colors">
-            <Filter size={16} /> Filter
-          </button>
+          <div className="relative">
+            <button
+              onClick={() => setShowSortDropdown(prev => !prev)}
+              className={`flex items-center gap-1 hover:text-white transition-colors ${sortOption !== 'newest' ? 'text-blue-400' : ''}`}
+            >
+              <ArrowDownAZ size={16} />
+              Sort
+            </button>
+            {showSortDropdown && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowSortDropdown(false)} />
+                <div className="absolute right-0 top-full mt-2 z-50 w-52 bg-slate-800 border border-slate-700 rounded-lg shadow-xl py-1">
+                  {sortOptions.map(opt => (
+                    <button
+                      key={opt.key}
+                      onClick={() => { setSortOption(opt.key); setShowSortDropdown(false); }}
+                      className={`w-full text-left px-3 py-2 text-xs transition-colors flex items-center justify-between ${
+                        sortOption === opt.key
+                          ? 'text-blue-400 bg-blue-500/10'
+                          : 'text-slate-300 hover:bg-slate-700 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                      {sortOption === opt.key && <Check size={14} />}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -112,9 +188,9 @@ export default function Home() {
       )}
 
       {/* Market Grid */}
-      {groupEntries.length > 0 ? (
+      {sortedGroupEntries.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {groupEntries.map(([groupKey, groupMarkets]) => {
+          {sortedGroupEntries.map(([groupKey, groupMarkets]) => {
             if (groupMarkets.length === 1) {
               const market = groupMarkets[0];
               const priceData = marketPrices.get(market.id);
