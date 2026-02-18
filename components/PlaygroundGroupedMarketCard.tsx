@@ -63,9 +63,6 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
     return acc + vol;
   }, 0);
 
-  // Check overall group status
-  const allResolved = markets.every(m => m.status === 'resolved');
-  const anyResolved = markets.some(m => m.status === 'resolved');
   const activeMarkets = markets.filter(m => m.status === 'active');
 
   const handleCardClick = () => {
@@ -134,18 +131,6 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
               {new Date(primaryMarket.createdAt).toLocaleDateString()}
             </span>
           </div>
-          {(allResolved || anyResolved) && (
-            <span
-              className={`px-2 py-0.5 rounded text-xs flex items-center gap-1 ${
-                allResolved
-                  ? 'bg-purple-500/20 text-purple-400'
-                  : 'bg-yellow-500/20 text-yellow-400'
-              }`}
-            >
-              {allResolved && <Trophy size={12} />}
-              {allResolved ? 'Resolved' : 'Partial'}
-            </span>
-          )}
         </div>
       </div>
 

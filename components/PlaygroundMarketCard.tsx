@@ -78,18 +78,6 @@ const PlaygroundMarketCard: React.FC<PlaygroundMarketCardProps> = ({
               {new Date(market.createdAt).toLocaleDateString()}
             </span>
           </div>
-          {market.status === 'resolved' && (
-            <span
-              className={`px-2 py-0.5 rounded text-xs flex items-center gap-1 ${
-                market.outcome === 'yes'
-                  ? 'bg-green-500/20 text-green-400'
-                  : 'bg-red-500/20 text-red-400'
-              }`}
-            >
-              <Trophy size={12} />
-              {market.outcome?.toUpperCase()} wins
-            </span>
-          )}
         </div>
       </div>
 
