@@ -48,7 +48,7 @@ const CategoryModal: React.FC<CategoryModalProps> = ({ isOpen, onClose }) => {
           <div>
             <h2 className="text-xl font-bold text-white flex items-center gap-2">
               <Rocket className="text-bch-green" size={20} />
-              Why start with Sports?
+              Why start with sports?
             </h2>
           </div>
           <button 
@@ -111,8 +111,8 @@ const CategoryModal: React.FC<CategoryModalProps> = ({ isOpen, onClose }) => {
 
         {/* Footer */}
         <div className="p-6 border-t border-slate-700/50 bg-slate-800/30 flex justify-end">
-           <Button onClick={onClose} variant="primary">
-             Got it
+           <Button onClick={onClose} variant="primary" disabled={voted.length === 0}>
+             Vote
            </Button>
         </div>
       </div>
