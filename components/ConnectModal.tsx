@@ -141,26 +141,23 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                   </div>
                 </button>
 
-                {/* Cauldron Wallet Button */}
+                {/* Cauldron Wallet Button - Coming Soon */}
                 <button
-                  onClick={onConnect}
-                  disabled={isConnecting}
-                  className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-slate-600 rounded-xl p-4 transition-all group disabled:opacity-50 disabled:cursor-not-allowed"
+                  disabled
+                  className="w-full bg-slate-800/60 border border-slate-700/50 rounded-xl p-4 cursor-not-allowed opacity-60"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <img src="/images/cauldron-wallet.png" alt="Cauldron Wallet" className="w-10 h-10 rounded-lg" />
+                      <img src="/images/cauldron-logo.png" alt="Cauldron Wallet" className="w-10 h-10 rounded-lg grayscale" />
                       <div className="text-left">
-                        <p className="text-white font-semibold">Cauldron Wallet</p>
-                        <p className="text-slate-500 text-xs">Connect with WalletConnect</p>
+                        <p className="text-slate-400 font-semibold">Cauldron Wallet</p>
+                        <p className="text-slate-600 text-xs">Integration in progress</p>
                       </div>
                     </div>
 
-                    {isConnecting ? (
-                      <Loader2 className="text-bch-green animate-spin" size={20} />
-                    ) : (
-                      <ChevronRight className="text-slate-500 group-hover:text-slate-300 transition-colors" size={20} />
-                    )}
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-400 bg-amber-400/10 border border-amber-400/20 rounded-full px-2.5 py-1">
+                      Coming Soon
+                    </span>
                   </div>
                 </button>
               </div>
@@ -222,7 +219,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 text-slate-400 hover:text-white text-sm transition-colors"
               >
-                <img src="/images/cauldron-wallet.png" alt="Cauldron" className="w-4 h-4 rounded" />
+                <img src="/images/cauldron-logo.png" alt="Cauldron" className="w-4 h-4 rounded" />
                 Cauldron
                 <ExternalLink size={12} className="text-slate-500" />
               </a>
