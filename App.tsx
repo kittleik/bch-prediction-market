@@ -24,13 +24,7 @@ function App() {
         {/* Footer */}
         <footer className="border-t border-slate-800 bg-slate-900 py-8">
           <div className="max-w-7xl mx-auto px-4 text-center text-slate-500 text-sm">
-            <p className="mb-2">&copy; {new Date().getFullYear()} BCH Predict. Built on Bitcoin Cash.</p>
-            <div className="flex justify-center gap-4">
-              <a href="#" className="hover:text-slate-300">Docs</a>
-              <a href="#" className="hover:text-slate-300">Terms</a>
-              <a href="#" className="hover:text-slate-300">Privacy</a>
-              <a href="#" className="hover:text-slate-300">Github</a>
-            </div>
+            <p>&copy; {new Date().getFullYear()} BCH Predict. Built on Bitcoin Cash.</p>
           </div>
         </footer>
       </div>

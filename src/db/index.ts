@@ -627,6 +627,17 @@ export async function updatePrices(id: string, yesPrice: number, noPrice: number
   console.log(`[DB] Updated prices for ${id}: YES=$${yesPrice.toFixed(2)}, NO=$${noPrice.toFixed(2)}`);
 }
 
+export async function updateSidePrice(
+  id: string,
+  side: 'yes' | 'no',
+  price: number,
+): Promise<void> {
+  await ensureDb();
+  const field = side === 'yes' ? 'lastYesPrice' : 'lastNoPrice';
+  await marketsCollection.updateOne({ _id: id }, { $set: { [field]: price } });
+  console.log(`[DB] Updated ${side.toUpperCase()} price for ${id}: $${price.toFixed(2)}`);
+}
+
 export async function resolveMarket(
   id: string,
   outcome: 0 | 1,
@@ -836,13 +847,13 @@ export async function getMarketPriceHistory(
   const bucketMs = bucketMinutes * 60 * 1000;
 
   // Aggregate trades by time bucket and side
-  // Compute volume-weighted average price for each bucket
+  // Use the last trade price in each bucket (not volume-weighted average)
   const pipeline = [
     { $match: { marketId } },
+    { $sort: { createdAt: 1 as const } },
     {
       $group: {
         _id: {
-          // Floor timestamp to bucket
           bucket: {
             $subtract: [
               '$createdAt',
@@ -851,21 +862,7 @@ export async function getMarketPriceHistory(
           },
           side: '$side',
         },
-        // Volume-weighted average price
-        totalValue: { $sum: { $multiply: ['$price', '$amount'] } },
-        totalAmount: { $sum: '$amount' },
-      },
-    },
-    {
-      $project: {
-        _id: 1,
-        avgPrice: {
-          $cond: {
-            if: { $gt: ['$totalAmount', 0] },
-            then: { $divide: ['$totalValue', '$totalAmount'] },
-            else: 0,
-          },
-        },
+        lastPrice: { $last: '$price' },
       },
     },
     { $sort: { '_id.bucket': 1 as const } },
@@ -879,7 +876,7 @@ export async function getMarketPriceHistory(
   for (const r of results) {
     const bucket = r._id.bucket as number;
     const side = r._id.side as 'yes' | 'no';
-    const price = r.avgPrice as number;
+    const price = r.lastPrice as number;
 
     if (!bucketMap.has(bucket)) {
       bucketMap.set(bucket, {});
@@ -929,9 +926,9 @@ export async function getMarketPriceHistory(
     let noPrice = entry?.noPrice;
 
     if (yesPrice !== undefined && noPrice === undefined) {
-      noPrice = 1 - yesPrice;
+      noPrice = lastNo;
     } else if (noPrice !== undefined && yesPrice === undefined) {
-      yesPrice = 1 - noPrice;
+      yesPrice = lastYes;
     } else if (yesPrice === undefined && noPrice === undefined) {
       // No trade in this bucket - forward-fill from last known
       yesPrice = lastYes;

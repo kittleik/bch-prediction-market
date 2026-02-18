@@ -756,15 +756,10 @@ async function runSecondaryMatching(
       console.log(`[Orders]   After fill - BUY: ${buyFilledAmount}/${buyAmount} (${buyStatus})`);
       console.log(`[Orders]   After fill - SELL: ${sellFilledAmount}/${sellAmount} (${sellStatus})`);
 
-      // Update market prices based on execution price
+      // Update only the traded side's price (don't derive complement for the other side)
       const price = Number(bestMatch.executionPrice) / 100_000_000;
-      const complementPrice = 1 - price;
-      if (tokenType === 'yes') {
-        await db.updatePrices(marketId, price, complementPrice);
-      } else {
-        await db.updatePrices(marketId, complementPrice, price);
-      }
-      console.log(`[Orders] Updated market prices from secondary fill @ $${price.toFixed(4)}`);
+      await db.updateSidePrice(marketId, tokenType as 'yes' | 'no', price);
+      console.log(`[Orders] Updated ${tokenType} price from secondary fill @ $${price.toFixed(4)}`);
 
       // Re-query for more matches
       console.log(`[Orders] Re-checking for more secondary matches...`);

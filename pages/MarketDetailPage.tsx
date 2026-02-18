@@ -134,7 +134,7 @@ export default function MarketDetailPage() {
 
   // Handle back navigation
   const handleBack = () => {
-    navigate('/playground');
+    navigate('/');
   };
 
   // Loading state

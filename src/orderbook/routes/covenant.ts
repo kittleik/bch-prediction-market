@@ -141,11 +141,7 @@ covenantRoutes.post('/orders/:id/fill', async (c) => {
 
     const market = await db.getMarket(order.market_id);
     if (market && market.status === 'active') {
-      if (order.token_type === 'yes') {
-        await db.updatePrices(order.market_id, price, market.last_no_price || 1 - price);
-      } else {
-        await db.updatePrices(order.market_id, market.last_yes_price || 1 - price, price);
-      }
+      await db.updateSidePrice(order.market_id, order.token_type as 'yes' | 'no', price);
     }
 
     console.log(`[OrderBook] 🔄 Covenant fill recorded: ${orderId} - ${fillAmount} tokens @ ${price} (tx: ${body.txid})`);

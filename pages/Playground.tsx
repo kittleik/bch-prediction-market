@@ -9,11 +9,13 @@ import {
   getFeeWalletInfo,
   getMarketSupply,
   resolveMarket,
+  getSportsMatches,
   type StoredMarket,
   type CoordinatorInfo,
   type FeeWalletInfo,
   type MarketSupply,
   type OutcomeInput,
+  type SportsMatch,
 } from '../src/services/coordinatorApi';
 import {
   Beaker,
@@ -33,6 +35,9 @@ import {
   Trash2,
   Layers,
   ToggleLeft,
+  Globe,
+  Calendar,
+  Check,
 } from 'lucide-react';
 import { MARKET_CATEGORIES, type CategoryName, hasCompetitions, getCompetitions } from '../src/constants/categories';
 import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
@@ -73,8 +78,14 @@ export default function Playground() {
   const [createError, setCreateError] = useState<string | null>(null);
 
   // Two-step modal state
-  const [createStep, setCreateStep] = useState<1 | 2>(1);
-  const [marketType, setMarketType] = useState<'binary' | 'multi'>('binary');
+  const [createStep, setCreateStep] = useState<1 | 2 | 3>(1);
+  const [marketType, setMarketType] = useState<'binary' | 'multi' | 'fromApi'>('binary');
+
+  // "From API" state
+  const [sportsMatches, setSportsMatches] = useState<SportsMatch[]>([]);
+  const [isLoadingSportsMatches, setIsLoadingSportsMatches] = useState(false);
+  const [selectedMatch, setSelectedMatch] = useState<SportsMatch | null>(null);
+  const [sportsError, setSportsError] = useState<string | null>(null);
 
   // Multi-outcome (linked market) state
   const [linkedMarketName, setLinkedMarketName] = useState('');
@@ -151,16 +162,81 @@ export default function Playground() {
     setLinkedMarketName('');
     setLinkedMarketDescription('');
     setOutcomes([{ name: '', description: '', resolutionCriteria: '' }, { name: '', description: '', resolutionCriteria: '' }]);
+    // From API defaults
+    setSportsMatches([]);
+    setSelectedMatch(null);
+    setSportsError(null);
   };
 
   // Open modal with specific type (for quick-create buttons)
-  const openCreateModal = (type: 'binary' | 'multi', skipStep1 = false) => {
+  const openCreateModal = (type: 'binary' | 'multi' | 'fromApi' = 'binary', skipStep1 = false) => {
     resetModal();
     setMarketType(type);
     if (skipStep1) {
       setCreateStep(2);
     }
     setShowCreateModal(true);
+  };
+
+  // Fetch sports matches when "From API" Step 2 is shown
+  const loadSportsMatches = async () => {
+    setIsLoadingSportsMatches(true);
+    setSportsError(null);
+    try {
+      const matches = await getSportsMatches();
+      setSportsMatches(matches);
+    } catch (err: any) {
+      console.error('Failed to fetch sports matches:', err);
+      setSportsError(err.message || 'Failed to fetch matches');
+    } finally {
+      setIsLoadingSportsMatches(false);
+    }
+  };
+
+  // Auto-populate linked market form from a selected sports match
+  const selectSportsMatch = (match: SportsMatch) => {
+    setSelectedMatch(match);
+
+    // Auto-populate multi-outcome form fields
+    setLinkedMarketName(`${match.homeTeam} vs ${match.awayTeam}`);
+    setLinkedMarketDescription(
+      `${match.sportTitle}: ${match.homeTeam} vs ${match.awayTeam}, ` +
+      `${new Date(match.commenceTime).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} ` +
+      `at ${new Date(match.commenceTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`
+    );
+    setOutcomes([
+      {
+        name: match.homeTeam,
+        description: `${match.homeTeam} wins the match`,
+        resolutionCriteria: `Resolves YES if ${match.homeTeam} wins the match in regular time.`,
+      },
+      {
+        name: 'Draw',
+        description: 'The match ends in a draw',
+        resolutionCriteria: `Resolves YES if ${match.homeTeam} vs ${match.awayTeam} ends in a draw in regular time.`,
+      },
+      {
+        name: match.awayTeam,
+        description: `${match.awayTeam} wins the match`,
+        resolutionCriteria: `Resolves YES if ${match.awayTeam} wins the match in regular time.`,
+      },
+    ]);
+    setNewMarketCategory('Sports');
+    setNewMarketSubcategory('Football');
+    setNewMarketCompetition(match.sportKey);
+
+    // Resolution date = match commence time + 3 hours
+    const resolutionDate = new Date(match.commenceTime);
+    resolutionDate.setHours(resolutionDate.getHours() + 3);
+    setNewMarketResolutionDate(resolutionDate.toISOString().slice(0, 16));
+
+    setNewMarketResolutionCriteria(
+      `Market resolves based on the official final result of ${match.homeTeam} vs ${match.awayTeam} ` +
+      `(${match.sportTitle}). Only regular time counts; extra time and penalties are excluded. ` +
+      `Data sourced from The Odds API.`
+    );
+
+    setCreateStep(3);
   };
 
   // Resolve state (per-market)
@@ -495,23 +571,14 @@ export default function Playground() {
       </div>
 
       {/* Quick Actions */}
-      <div className="grid grid-cols-4 gap-3 mb-6">
+      <div className="grid grid-cols-3 gap-3 mb-6">
         <button
-          onClick={() => openCreateModal('binary', true)}
+          onClick={() => { resetModal(); setShowCreateModal(true); }}
           disabled={!coordinatorOnline}
           className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-purple-500/50 transition-all disabled:opacity-50"
         >
-          <ToggleLeft className="text-purple-400" size={22} />
-          <span className="text-xs text-slate-300">+ Binary</span>
-        </button>
-
-        <button
-          onClick={() => openCreateModal('multi', true)}
-          disabled={!coordinatorOnline}
-          className="flex flex-col items-center gap-2 p-4 bg-slate-800/50 border border-slate-700 rounded-xl hover:border-blue-500/50 transition-all disabled:opacity-50"
-        >
-          <Layers className="text-blue-400" size={22} />
-          <span className="text-xs text-slate-300">+ Multi</span>
+          <Plus className="text-purple-400" size={22} />
+          <span className="text-xs text-slate-300">+ Create Market</span>
         </button>
 
         <button
@@ -668,11 +735,11 @@ export default function Playground() {
                   </div>
                   <div>
                     <h2 className="text-lg font-semibold text-white">Create Market</h2>
-                    <p className="text-sm text-slate-400">Step 1: Choose market type</p>
+                    <p className="text-sm text-slate-400">Choose market type</p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4 mb-6">
+                <div className="grid grid-cols-3 gap-3 mb-6">
                   {/* Binary Market Card */}
                   <button
                     onClick={() => setMarketType('binary')}
@@ -682,10 +749,9 @@ export default function Playground() {
                         : 'border-slate-700 bg-slate-800/50 hover:border-slate-600'
                     }`}
                   >
-                    <ToggleLeft className={`mb-2 ${marketType === 'binary' ? 'text-purple-400' : 'text-slate-400'}`} size={28} />
-                    <h3 className="font-semibold text-white mb-1">Binary Market</h3>
-                    <p className="text-xs text-slate-400">Simple YES/NO question</p>
-                    <p className="text-xs text-slate-500 mt-2">e.g., "Will BCH reach $1000?"</p>
+                    <ToggleLeft className={`mb-2 ${marketType === 'binary' ? 'text-purple-400' : 'text-slate-400'}`} size={24} />
+                    <h3 className="font-semibold text-white mb-1 text-sm">Binary</h3>
+                    <p className="text-xs text-slate-400">YES/NO question</p>
                   </button>
 
                   {/* Multi-Outcome Card */}
@@ -697,16 +763,34 @@ export default function Playground() {
                         : 'border-slate-700 bg-slate-800/50 hover:border-slate-600'
                     }`}
                   >
-                    <Layers className={`mb-2 ${marketType === 'multi' ? 'text-blue-400' : 'text-slate-400'}`} size={28} />
-                    <h3 className="font-semibold text-white mb-1">Multi-Outcome</h3>
-                    <p className="text-xs text-slate-400">Multiple possible outcomes</p>
-                    <p className="text-xs text-slate-500 mt-2">e.g., Match winner (Home/Draw/Away)</p>
+                    <Layers className={`mb-2 ${marketType === 'multi' ? 'text-blue-400' : 'text-slate-400'}`} size={24} />
+                    <h3 className="font-semibold text-white mb-1 text-sm">Multi-Outcome</h3>
+                    <p className="text-xs text-slate-400">Multiple outcomes</p>
+                  </button>
+
+                  {/* From API Card */}
+                  <button
+                    onClick={() => setMarketType('fromApi')}
+                    className={`p-4 rounded-xl border-2 transition-all text-left ${
+                      marketType === 'fromApi'
+                        ? 'border-emerald-500 bg-emerald-500/10'
+                        : 'border-slate-700 bg-slate-800/50 hover:border-slate-600'
+                    }`}
+                  >
+                    <Globe className={`mb-2 ${marketType === 'fromApi' ? 'text-emerald-400' : 'text-slate-400'}`} size={24} />
+                    <h3 className="font-semibold text-white mb-1 text-sm">From API</h3>
+                    <p className="text-xs text-slate-400">Sports data</p>
                   </button>
                 </div>
 
                 <div className="pt-4 border-t border-slate-700">
                   <button
-                    onClick={() => setCreateStep(2)}
+                    onClick={() => {
+                      setCreateStep(2);
+                      if (marketType === 'fromApi') {
+                        loadSportsMatches();
+                      }
+                    }}
                     className="w-full py-3 bg-purple-600 hover:bg-purple-500 rounded-lg text-white font-medium transition-colors flex items-center justify-center gap-2"
                   >
                     Next <ArrowRight size={18} />
@@ -1084,6 +1168,233 @@ export default function Playground() {
                       <><Loader2 className="animate-spin" size={18} /> Creating...</>
                     ) : (
                       <><Layers size={18} /> Create {outcomes.filter(o => o.name.trim()).length} Markets</>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Step 2C: From API - Match Selection */}
+            {createStep === 2 && marketType === 'fromApi' && (
+              <>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="p-2 bg-emerald-500/20 rounded-lg">
+                    <Globe className="text-emerald-400" size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-semibold text-white">From Sports API</h2>
+                    <p className="text-sm text-slate-400">Select an upcoming match</p>
+                  </div>
+                </div>
+
+                <div className="max-h-[55vh] overflow-y-auto pr-1">
+                  {isLoadingSportsMatches ? (
+                    <div className="flex flex-col items-center justify-center py-12 text-slate-400">
+                      <Loader2 className="animate-spin mb-3" size={28} />
+                      <p className="text-sm">Loading matches...</p>
+                    </div>
+                  ) : sportsError ? (
+                    <div className="text-center py-8">
+                      <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm mb-4">
+                        {sportsError}
+                      </div>
+                      <button
+                        onClick={loadSportsMatches}
+                        className="text-sm text-purple-400 hover:text-purple-300"
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : sportsMatches.length === 0 ? (
+                    <div className="text-center py-12 text-slate-500">
+                      <Globe size={32} className="mx-auto mb-2 opacity-50" />
+                      <p className="text-sm">No upcoming matches found</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(() => {
+                        // Group matches by date
+                        const grouped = sportsMatches.reduce((acc, match) => {
+                          const dateKey = new Date(match.commenceTime).toLocaleDateString('en-US', {
+                            weekday: 'short', month: 'short', day: 'numeric',
+                          });
+                          if (!acc[dateKey]) acc[dateKey] = [];
+                          acc[dateKey].push(match);
+                          return acc;
+                        }, {} as Record<string, SportsMatch[]>);
+
+                        return Object.entries(grouped).map(([dateLabel, matches]) => (
+                          <div key={dateLabel}>
+                            <div className="flex items-center gap-2 mb-2 mt-3 first:mt-0">
+                              <Calendar size={12} className="text-slate-500" />
+                              <span className="text-xs font-medium text-slate-500 uppercase tracking-wide">{dateLabel}</span>
+                            </div>
+                            {matches.map((match) => (
+                              <button
+                                key={match.eventId}
+                                onClick={() => selectSportsMatch(match)}
+                                className="w-full p-3 mb-1.5 rounded-lg border border-slate-700 bg-slate-800/50 hover:border-emerald-500/50 hover:bg-emerald-500/5 transition-all text-left group"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-2 mb-1">
+                                      <span className="px-1.5 py-0.5 bg-emerald-500/20 text-emerald-400 text-[10px] font-medium rounded">
+                                        {match.sportTitle}
+                                      </span>
+                                      <span className="text-[10px] text-slate-500">
+                                        {new Date(match.commenceTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+                                      </span>
+                                    </div>
+                                    <p className="text-sm text-white font-medium truncate">
+                                      {match.homeTeam} <span className="text-slate-500">vs</span> {match.awayTeam}
+                                    </p>
+                                  </div>
+                                  <ArrowRight size={16} className="text-slate-600 group-hover:text-emerald-400 transition-colors flex-shrink-0 ml-2" />
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        ));
+                      })()}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-4 border-t border-slate-700 mt-4">
+                  <button
+                    onClick={() => setCreateStep(1)}
+                    className="w-full py-3 bg-slate-700 hover:bg-slate-600 rounded-lg text-white font-medium transition-colors flex items-center justify-center gap-2"
+                  >
+                    <ArrowLeft size={18} /> Back
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Step 3: From API - Review & Confirm */}
+            {createStep === 3 && marketType === 'fromApi' && selectedMatch && (
+              <>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="p-2 bg-emerald-500/20 rounded-lg">
+                    <Check className="text-emerald-400" size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-semibold text-white">Review Market</h2>
+                    <p className="text-sm text-slate-400">Confirm details before creating</p>
+                  </div>
+                </div>
+
+                <div className="space-y-4 max-h-[55vh] overflow-y-auto pr-1">
+                  {/* Match Summary */}
+                  <div className="bg-emerald-500/5 border border-emerald-500/20 rounded-lg p-4">
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 text-xs font-medium rounded">
+                        {selectedMatch.sportTitle}
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        {new Date(selectedMatch.commenceTime).toLocaleDateString('en-US', {
+                          weekday: 'long', month: 'long', day: 'numeric',
+                        })} at {new Date(selectedMatch.commenceTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                    <p className="text-white font-semibold">
+                      {selectedMatch.homeTeam} vs {selectedMatch.awayTeam}
+                    </p>
+                  </div>
+
+                  {/* Group Name */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Market Name</label>
+                    <input
+                      type="text"
+                      value={linkedMarketName}
+                      onChange={(e) => setLinkedMarketName(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+                    />
+                  </div>
+
+                  {/* Outcomes Preview */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Outcomes ({outcomes.length})</label>
+                    <div className="space-y-2">
+                      {outcomes.map((outcome, i) => (
+                        <div key={i} className="flex items-center gap-2 bg-slate-900/50 border border-slate-700 rounded-lg px-3 py-2">
+                          <span className="text-xs text-slate-500 w-5">{i + 1}.</span>
+                          <input
+                            type="text"
+                            value={outcome.name}
+                            onChange={(e) => handleUpdateOutcome(i, 'name', e.target.value)}
+                            className="flex-1 bg-transparent text-sm text-white focus:outline-none"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Category & Competition */}
+                  <div className="grid grid-cols-3 gap-3 text-sm">
+                    <div className="bg-slate-900/50 border border-slate-700 rounded-lg p-3">
+                      <span className="text-slate-500 text-xs block mb-1">Category</span>
+                      <span className="text-white">{newMarketCategory}</span>
+                    </div>
+                    <div className="bg-slate-900/50 border border-slate-700 rounded-lg p-3">
+                      <span className="text-slate-500 text-xs block mb-1">Subcategory</span>
+                      <span className="text-white">{newMarketSubcategory}</span>
+                    </div>
+                    <div className="bg-slate-900/50 border border-slate-700 rounded-lg p-3">
+                      <span className="text-slate-500 text-xs block mb-1">Competition</span>
+                      <span className="text-white">{newMarketCompetition}</span>
+                    </div>
+                  </div>
+
+                  {/* Resolution Date */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Resolution Date</label>
+                    <input
+                      type="datetime-local"
+                      value={newMarketResolutionDate}
+                      onChange={(e) => setNewMarketResolutionDate(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+                    />
+                  </div>
+
+                  {/* Resolution Criteria */}
+                  <div>
+                    <label className="block text-sm text-slate-400 mb-2">Resolution Criteria</label>
+                    <textarea
+                      value={newMarketResolutionCriteria}
+                      onChange={(e) => setNewMarketResolutionCriteria(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/50 resize-none"
+                      rows={3}
+                    />
+                  </div>
+
+                  {createError && (
+                    <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">
+                      {createError}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-4 border-t border-slate-700 mt-4 flex gap-3">
+                  <button
+                    onClick={() => {
+                      setSelectedMatch(null);
+                      setCreateStep(2);
+                    }}
+                    className="px-4 py-3 bg-slate-700 hover:bg-slate-600 rounded-lg text-white font-medium transition-colors flex items-center gap-2"
+                  >
+                    <ArrowLeft size={18} /> Back
+                  </button>
+                  <button
+                    onClick={handleCreateLinkedMarket}
+                    disabled={isCreating || !linkedMarketName.trim() || outcomes.filter(o => o.name.trim()).length < 2}
+                    className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-lg text-white font-medium transition-colors flex items-center justify-center gap-2"
+                  >
+                    {isCreating ? (
+                      <><Loader2 className="animate-spin" size={18} /> Creating...</>
+                    ) : (
+                      <><Check size={18} /> Create 3-Way Market</>
                     )}
                   </button>
                 </div>

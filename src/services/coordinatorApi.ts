@@ -633,6 +633,37 @@ export async function getUserRedemptions(
 }
 
 // =============================================================================
+// Sports API (Oracle Sports Database)
+// =============================================================================
+
+export interface SportsMatch {
+  eventId: string;
+  sportKey: string;
+  sportTitle: string;
+  homeTeam: string;
+  awayTeam: string;
+  commenceTime: string;
+  status: string;
+  completed: boolean;
+  homeScore: number | null;
+  awayScore: number | null;
+  result: string | null;
+}
+
+/**
+ * Fetch upcoming matches from the oracle sports database
+ */
+export async function getSportsMatches(sportKey?: string): Promise<SportsMatch[]> {
+  const url = sportKey
+    ? `${COORDINATOR_URL}/sports-api/matches?sportKey=${sportKey}`
+    : `${COORDINATOR_URL}/sports-api/matches`;
+  const response = await fetch(url);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Failed to fetch matches');
+  return data.matches;
+}
+
+// =============================================================================
 // Market Transformation Utilities
 // =============================================================================
 

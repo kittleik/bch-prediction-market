@@ -369,13 +369,11 @@ const TradeForm: React.FC<TradeFormProps> = ({
   };
   const canPlaceMarketOrder = hasLiquidityForMarketOrder();
 
-  // Sort by sortOrder if present, otherwise by ID
+  // Sort by sortOrder with stable ID tiebreaker so tab order never shifts
   const allMarkets = [market, ...relatedMarkets].sort((a, b) => {
-    if (a.sortOrder !== undefined && b.sortOrder !== undefined) {
-      return a.sortOrder - b.sortOrder;
-    }
-    // If no sort order, sort by probability descending (favorites first)
-    return b.probYes - a.probYes;
+    const orderDiff = (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+    if (orderDiff !== 0) return orderDiff;
+    return a.id.localeCompare(b.id);
   });
 
   const isManyOptions = allMarkets.length > 3;
@@ -1761,7 +1759,7 @@ const TradeForm: React.FC<TradeFormProps> = ({
             </div>
 
             <p className="text-slate-400 text-xs mb-4">
-              Fees are enforced on-chain via smart contract. Redemption of winning shares is <span className="text-bch-green font-medium">FREE</span>.
+              Fees are enforced on-chain via smart contracts. Redemption of winning shares is <span className="text-bch-green font-medium">FREE</span>.
             </p>
 
             <button

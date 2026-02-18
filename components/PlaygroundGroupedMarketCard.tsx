@@ -134,22 +134,18 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
               {new Date(primaryMarket.createdAt).toLocaleDateString()}
             </span>
           </div>
-          <span
-            className={`px-2 py-0.5 rounded text-xs flex items-center gap-1 ${
-              allResolved
-                ? 'bg-purple-500/20 text-purple-400'
-                : anyResolved
-                ? 'bg-yellow-500/20 text-yellow-400'
-                : 'bg-blue-500/20 text-blue-400'
-            }`}
-          >
-            {allResolved && <Trophy size={12} />}
-            {allResolved
-              ? 'Resolved'
-              : anyResolved
-              ? 'Partial'
-              : 'Active'}
-          </span>
+          {(allResolved || anyResolved) && (
+            <span
+              className={`px-2 py-0.5 rounded text-xs flex items-center gap-1 ${
+                allResolved
+                  ? 'bg-purple-500/20 text-purple-400'
+                  : 'bg-yellow-500/20 text-yellow-400'
+              }`}
+            >
+              {allResolved && <Trophy size={12} />}
+              {allResolved ? 'Resolved' : 'Partial'}
+            </span>
+          )}
         </div>
       </div>
 

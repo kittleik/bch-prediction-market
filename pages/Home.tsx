@@ -2,25 +2,22 @@ import React, { useState } from 'react';
 import PlaygroundMarketCard from '../components/PlaygroundMarketCard';
 import PlaygroundGroupedMarketCard from '../components/PlaygroundGroupedMarketCard';
 import CategoryModal from '../components/CategoryModal';
-import { Filter, Trophy, TrendingUp, Newspaper, HelpCircle, RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import { Filter, Newspaper, HelpCircle, RefreshCw, Wifi } from 'lucide-react';
 import { useMarkets } from '../src/hooks/useMarkets';
 import type { StoredMarket } from '../src/services/coordinatorApi';
 
 export default function Home() {
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
-  const [useLiveData, setUseLiveData] = useState(true);
 
   // Fetch live markets from coordinator
-  const { storedMarkets, marketPrices, marketVolumes, isLoading, error, refresh } = useMarkets(useLiveData);
-
-  const isUsingLive = useLiveData && storedMarkets.length > 0;
+  const { storedMarkets, marketPrices, marketVolumes, isLoading, error, refresh } = useMarkets(true);
 
   // Filter to only show active/resolved markets (not pending)
   const visibleMarkets = storedMarkets.filter(m => m.status !== 'pending');
 
   // Sports focused categories
-  const categories = ['All', 'NFL', 'NBA', 'Soccer', 'UFC', 'Tennis'];
+  const categories = ['All', 'NFL', 'NBA', 'Football', 'UFC', 'Tennis'];
 
   const filteredMarkets = categoryFilter === 'All'
     ? visibleMarkets
@@ -82,37 +79,22 @@ export default function Home() {
         </div>
 
         <div className="flex items-center gap-3 text-sm text-slate-400">
-          {/* Live/Mock Toggle */}
-          <button
-            onClick={() => setUseLiveData(!useLiveData)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border transition-all ${
-              isUsingLive
-                ? 'bg-green-500/10 border-green-500/30 text-green-400'
-                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
-            }`}
-            title={isUsingLive ? 'Using live data from coordinator' : 'Using mock data'}
+          <span
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border bg-amber-500/10 border-amber-500/30 text-amber-400"
+            title="Connected to chipnet testnet"
           >
-            {isUsingLive ? <Wifi size={14} /> : <WifiOff size={14} />}
-            {isUsingLive ? 'Live' : 'Mock'}
+            <Wifi size={14} />
+            Chipnet
+          </span>
+
+          <button
+            onClick={refresh}
+            disabled={isLoading}
+            className="flex items-center gap-1 hover:text-white transition-colors disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
           </button>
 
-          {/* Refresh button (when using live) */}
-          {useLiveData && (
-            <button
-              onClick={refresh}
-              disabled={isLoading}
-              className="flex items-center gap-1 hover:text-white transition-colors disabled:opacity-50"
-            >
-              <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
-            </button>
-          )}
-
-          <button className="flex items-center gap-1 hover:text-white transition-colors">
-            <Trophy size={16} /> Top Volume
-          </button>
-          <button className="flex items-center gap-1 hover:text-white transition-colors">
-            <TrendingUp size={16} /> Newest
-          </button>
           <button className="flex items-center gap-1 hover:text-white transition-colors">
             <Filter size={16} /> Filter
           </button>
@@ -120,7 +102,7 @@ export default function Home() {
       </div>
 
       {/* Error Banner (when live data fails) */}
-      {useLiveData && error && (
+      {error && (
         <div className="mb-6 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-400 text-sm flex items-center justify-between">
           <span>Could not connect to coordinator.</span>
           <button onClick={refresh} className="underline hover:text-amber-300">

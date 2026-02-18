@@ -45,6 +45,7 @@ import { marketRoutes } from './routes/markets.js';
 import { orderRoutes } from './routes/orders.js';
 import { faucetRoutes } from './routes/faucet.js';
 import { redemptionRoutes } from './routes/redemptions.js';
+import { sportsApiRoutes } from './routes/sportsApi.js';
 
 // Simulator
 import { simulatorRoutes, initSimulatorEngine } from '../simulator/routes.js';
@@ -91,6 +92,9 @@ app.route('/faucet', faucetRoutes);
 
 // Mount redemption routes (/redemptions/*)
 app.route('/redemptions', redemptionRoutes);
+
+// Mount sports API routes (/sports-api/*)
+app.route('/sports-api', sportsApiRoutes);
 
 // Mount simulator routes (/simulator/*)
 const ORDERBOOK_URL = process.env.ORDERBOOK_URL || 'http://localhost:3003';

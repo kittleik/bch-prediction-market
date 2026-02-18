@@ -73,7 +73,7 @@ export const MOCK_MARKETS: Market[] = [
   {
     id: 'mkt_wolves_win',
     question: "Wolverhampton vs Man Utd: Wolves Win?",
-    category: "Soccer",
+    category: "Football",
     subCategory: "Premier League",
     volume: 150000,
     endDate: "2024-02-01",
@@ -90,7 +90,7 @@ export const MOCK_MARKETS: Market[] = [
   {
     id: 'mkt_wolves_draw',
     question: "Wolverhampton vs Man Utd: Match Draw?",
-    category: "Soccer",
+    category: "Football",
     subCategory: "Premier League",
     volume: 85000,
     endDate: "2024-02-01",
@@ -107,7 +107,7 @@ export const MOCK_MARKETS: Market[] = [
   {
     id: 'mkt_wolves_manu',
     question: "Wolverhampton vs Man Utd: Man Utd Win?",
-    category: "Soccer",
+    category: "Football",
     subCategory: "Premier League",
     volume: 210000,
     endDate: "2024-02-01",

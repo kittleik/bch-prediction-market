@@ -5,7 +5,7 @@
  */
 
 export const MARKET_CATEGORIES = {
-  Sports: ['NFL', 'NBA', 'Soccer', 'Tennis', 'UFC', 'Boxing', 'Golf', 'Baseball', 'Hockey', 'Other'],
+  Sports: ['NFL', 'NBA', 'Football', 'Tennis', 'UFC', 'Boxing', 'Golf', 'Baseball', 'Hockey', 'Other'],
   Politics: ['US Elections', 'International', 'Policy', 'Other'],
   Crypto: ['Bitcoin', 'Ethereum', 'Altcoins', 'DeFi', 'NFTs', 'Other'],
   Finance: ['Stocks', 'Commodities', 'Forex', 'Interest Rates', 'Other'],
@@ -21,7 +21,8 @@ export const MARKET_CATEGORIES = {
  * The `key` matches The Odds API sport_key for oracle integration.
  */
 export const SPORTS_COMPETITIONS: Record<string, Array<{ key: string; name: string }>> = {
-  Soccer: [
+  // Keys use `soccer_*` prefix to match The Odds API sport_key identifiers
+  Football: [
     { key: 'soccer_epl', name: 'English Premier League (EPL)' },
     { key: 'soccer_spain_la_liga', name: 'La Liga (Spain)' },
     { key: 'soccer_germany_bundesliga', name: 'Bundesliga (Germany)' },
