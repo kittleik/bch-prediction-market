@@ -113,7 +113,7 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
             <>
               {/* Description */}
               <p className="text-slate-400 text-sm">
-                Connect your Bitcoin Cash wallet to start trading on prediction markets.
+                Connect your Bitcoin Cash wallet to start trading.
               </p>
 
               {/* Wallet Options */}
@@ -171,8 +171,8 @@ const ConnectModal: React.FC<ConnectModalProps> = ({
                     <span className="text-xs text-bch-green font-bold">1</span>
                   </div>
                   <div>
-                    <p className="text-slate-300">Scan QR code</p>
-                    <p className="text-slate-500 text-xs">On desktop, scan with your mobile wallet</p>
+                    <p className="text-slate-300">Scan QR code or copy connection link</p>
+                    <p className="text-slate-500 text-xs">Scan with your mobile wallet or paste the link in a desktop wallet</p>
                   </div>
                 </div>
 

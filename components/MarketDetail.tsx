@@ -10,7 +10,7 @@ import RedemptionPanel from './RedemptionPanel';
 import StrandedOrdersPanel from './StrandedOrdersPanel';
 import { getOrderBook, getMultiOutcomeHistory } from '../constants';
 import { getMarketPriceHistory, PriceHistoryPoint } from '../src/services/orderBookApi';
-import { ArrowLeft, Share2, Star, Info, BarChart3, Tag, Layers, Calendar, Trophy, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Star, Info, BarChart3, Tag, Layers, Calendar, Trophy, CheckCircle2 } from 'lucide-react';
 import Button from './Button';
 import { getOutcomeColor } from '../src/utils/outcomeColors';
 
@@ -382,9 +382,17 @@ const MarketDetail: React.FC<MarketDetailProps> = ({
             <Button variant="outline" size="sm" className="gap-2">
               <Star size={14} /> Watch
             </Button>
-            <Button variant="outline" size="sm" className="gap-2">
-              <Share2 size={14} /> Share
-            </Button>
+            {market.contractAddress && (
+              <a
+                href={`https://chipnet.chaingraph.cash/address/${market.contractAddress}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Button variant="outline" size="sm" className="gap-2">
+                  <ExternalLink size={14} /> Explorer
+                </Button>
+              </a>
+            )}
           </div>
         </div>
       </div>

@@ -144,6 +144,7 @@ export default function Home() {
                   yesPrice={priceData?.yesPrice ?? null}
                   noPrice={priceData?.noPrice ?? null}
                   volume={volumeData?.totalVolume ?? 0}
+                  showExplorerLink={false}
                 />
               );
             } else {
@@ -153,6 +154,7 @@ export default function Home() {
                   markets={groupMarkets}
                   priceData={marketPrices}
                   volumeData={marketVolumes}
+                  showExplorerLink={false}
                 />
               );
             }

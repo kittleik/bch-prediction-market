@@ -11,6 +11,7 @@ interface PlaygroundGroupedMarketCardProps {
   onResolve?: (marketId: string, outcome: 0 | 1) => Promise<void>;
   isResolving?: boolean;
   onEdit?: (market: StoredMarket) => void;
+  showExplorerLink?: boolean;
 }
 
 /** Extract outcome label from question "Does 'X' win?" */
@@ -32,6 +33,7 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
   onResolve,
   isResolving,
   onEdit,
+  showExplorerLink = true,
 }) => {
   const navigate = useNavigate();
   const [selectedWinner, setSelectedWinner] = useState<string>('');
@@ -275,21 +277,23 @@ const PlaygroundGroupedMarketCard: React.FC<PlaygroundGroupedMarketCardProps> = 
       )}
 
       {/* Footer: Explorer Link */}
-      <div className="px-4 pb-3 flex justify-end">
-        {primaryMarket.contractAddress ? (
-          <a
-            href={`https://chipnet.chaingraph.cash/address/${primaryMarket.contractAddress}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
-          >
-            Explorer <ExternalLink size={10} />
-          </a>
-        ) : (
-          <span className="text-xs text-slate-500">{markets.length} outcomes</span>
-        )}
-      </div>
+      {showExplorerLink && (
+        <div className="px-4 pb-3 flex justify-end">
+          {primaryMarket.contractAddress ? (
+            <a
+              href={`https://chipnet.chaingraph.cash/address/${primaryMarket.contractAddress}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
+            >
+              Explorer <ExternalLink size={10} />
+            </a>
+          ) : (
+            <span className="text-xs text-slate-500">{markets.length} outcomes</span>
+          )}
+        </div>
+      )}
     </div>
   );
 };
