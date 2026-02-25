@@ -412,10 +412,18 @@ export function WalletProvider({ children }: WalletProviderProps) {
   const signMessage = useCallback(async (params: SignMessageParams): Promise<SignMessageResult> => {
     if (!isConnected || !address) throw new Error('Wallet not connected');
 
-    if (connectionMethod === 'riften') {
-      // Riften relay doesn't support signMessage directly yet
-      // For now, throw a clear error
-      throw new Error('Message signing is not yet supported via Riften Connect. Use WalletConnect for order signing.');
+    if (connectionMethod === 'riften' && riftenRef.current) {
+      const result = await riftenRef.current.signMessage(params.message, {
+        address: params.address,
+        userPrompt: 'Sign order for BCH Predict',
+      });
+      // Store public key on address
+      if (result.publicKey && addresses.length > 0) {
+        const updatedAddresses = [...addresses];
+        updatedAddresses[0] = { ...updatedAddresses[0], publicKey: result.publicKey };
+        setAddresses(updatedAddresses);
+      }
+      return result;
     }
 
     const result = await wcSignMessage(params);
