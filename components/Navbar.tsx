@@ -54,9 +54,13 @@ const Navbar: React.FC = () => {
     tokenAddress,
     pairingUri,
     connect,
+    connectRiften,
     disconnect,
     cancelConnect,
     refreshMusdBalance,
+    connectionMethod,
+    riftenStatus,
+    walletName,
   } = useWallet();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -271,7 +275,10 @@ const Navbar: React.FC = () => {
         isConnecting={isConnecting}
         error={error}
         onConnect={handleConnect}
+        onConnectRiften={connectRiften}
         pairingUri={pairingUri}
+        connectionMethod={connectionMethod}
+        riftenStatus={riftenStatus}
       />
 
       {/* Faucet Modal */}
