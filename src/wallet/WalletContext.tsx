@@ -2,9 +2,12 @@
  * BCH Prediction Market - Wallet Context
  * 
  * React context providing wallet connection state and methods.
+ * Supports two connection methods:
+ *   1. WalletConnect (Cashonize, etc.)
+ *   2. Riften Connect (Cauldron Wallet)
  */
 
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import {
   connect as wcConnect,
   disconnect as wcDisconnect,
@@ -25,22 +28,28 @@ import {
 } from './walletconnect';
 import { fetchBalance as electrumFetchBalance, toTokenAddress, getElectrumProvider, type BalanceResult, type Utxo } from './electrum';
 import { getCoordinatorConfig } from '../services/coordinatorApi';
+import { RiftenConnect, type ConnectionStatus } from '@riftenlabs/riften-connect';
+import { hexToBin, sha256, binToHex } from '@bitauth/libauth';
 
 // =============================================================================
 // Types
 // =============================================================================
+
+export type ConnectionMethod = 'walletconnect' | 'riften' | null;
 
 export interface WalletState {
   // Connection state
   isConnecting: boolean;
   isConnected: boolean;
   error: string | null;
+  connectionMethod: ConnectionMethod;
   
   // Wallet info
   address: string | null;
   tokenAddress: string | null;
   addresses: WcAddress[];
   displayAddress: string | null;
+  walletName: string | null;
   
   // Balance info
   balance: BalanceResult | null;
@@ -51,11 +60,15 @@ export interface WalletState {
   musdUtxos: Utxo[];
   isLoadingMusdBalance: boolean;
   
-  // QR Code URI for connection
+  // QR Code URI for connection (WalletConnect or Riften)
   pairingUri: string | null;
+  
+  // Riften Connect status
+  riftenStatus: ConnectionStatus;
   
   // Methods
   connect: () => Promise<void>;
+  connectRiften: () => void;
   disconnect: () => Promise<void>;
   cancelConnect: () => void;
   refreshBalance: () => Promise<void>;
@@ -74,40 +87,38 @@ const WalletContext = createContext<WalletState | undefined>(undefined);
 // Helpers
 // =============================================================================
 
-/**
- * Normalize addresses to WcAddress[] format
- * Handles different wallet response formats
- */
 function normalizeAddresses(addrs: any): WcAddress[] {
   if (!addrs) return [];
-  
-  // If it's already an array
   if (Array.isArray(addrs)) {
     return addrs.map((addr) => {
-      // If it's already in {address: string} format
-      if (typeof addr === 'object' && addr.address) {
-        return addr;
-      }
-      // If it's just a string
-      if (typeof addr === 'string') {
-        return { address: addr };
-      }
+      if (typeof addr === 'object' && addr.address) return addr;
+      if (typeof addr === 'string') return { address: addr };
       return addr;
     });
   }
-  
-  // If it's a single string
-  if (typeof addrs === 'string') {
-    return [{ address: addrs }];
-  }
-  
-  // If it's an object with address
-  if (typeof addrs === 'object' && addrs.address) {
-    return [addrs];
-  }
-  
-  console.warn('[Wallet] Unknown address format:', addrs);
+  if (typeof addrs === 'string') return [{ address: addrs }];
+  if (typeof addrs === 'object' && addrs.address) return [addrs];
   return [];
+}
+
+// Riften Connect persistence
+const RIFTEN_STORAGE_KEY = 'riften-connect-session';
+
+function saveRiftenCredentials(creds: { privateKey: string; secret: string } | null) {
+  if (creds) {
+    localStorage.setItem(RIFTEN_STORAGE_KEY, JSON.stringify(creds));
+  } else {
+    localStorage.removeItem(RIFTEN_STORAGE_KEY);
+  }
+}
+
+function loadRiftenCredentials(): { privateKey: string; secret: string } | null {
+  try {
+    const stored = localStorage.getItem(RIFTEN_STORAGE_KEY);
+    return stored ? JSON.parse(stored) : null;
+  } catch {
+    return null;
+  }
 }
 
 // =============================================================================
@@ -129,70 +140,77 @@ export function WalletProvider({ children }: WalletProviderProps) {
   const [musdBalance, setMusdBalance] = useState<bigint | null>(null);
   const [musdUtxos, setMusdUtxos] = useState<Utxo[]>([]);
   const [isLoadingMusdBalance, setIsLoadingMusdBalance] = useState(false);
+  const [connectionMethod, setConnectionMethod] = useState<ConnectionMethod>(null);
+  const [walletName, setWalletName] = useState<string | null>(null);
+  const [riftenStatus, setRiftenStatus] = useState<ConnectionStatus>('disconnected');
+
+  // Riften Connect instance ref
+  const riftenRef = useRef<RiftenConnect | null>(null);
 
   // Derived state
   const address = addresses[0]?.address || null;
   const tokenAddress = address ? (() => { try { return toTokenAddress(address); } catch { return null; } })() : null;
   const displayAddress = address ? formatAddress(address) : null;
 
-  // Initialize and check for existing session
+  // Initialize WalletConnect and check for existing sessions
   useEffect(() => {
     async function init() {
       try {
         await initWalletConnect();
         
-        // Check if already connected
         if (wcIsConnected()) {
-          console.log('[Wallet] Existing session detected');
+          console.log('[Wallet] Existing WalletConnect session detected');
           setIsConnected(true);
+          setConnectionMethod('walletconnect');
           
-          // First, try to get addresses from session (instant, no RPC)
           const sessionAddrs = getAddressesFromSession();
-          if (sessionAddrs.length > 0) {
-            console.log('[Wallet] Addresses from session:', sessionAddrs);
-            setAddresses(sessionAddrs);
-          }
+          if (sessionAddrs.length > 0) setAddresses(sessionAddrs);
           
-          // Then try RPC with timeout (wallet might not respond if not open)
           try {
             const timeoutPromise = new Promise<never>((_, reject) => 
               setTimeout(() => reject(new Error('RPC timeout')), 3000)
             );
             const addrs = await Promise.race([wcGetAddresses(), timeoutPromise]);
-            console.log('[Wallet] Got addresses via RPC:', JSON.stringify(addrs));
-            const normalizedAddrs = normalizeAddresses(addrs);
-            setAddresses(normalizedAddrs);
-          } catch (addrErr) {
-            console.warn('[Wallet] RPC failed or timed out, using session addresses:', addrErr);
-            // Already set from session above, so no action needed
+            setAddresses(normalizeAddresses(addrs));
+          } catch {
+            // Using session addresses
           }
         }
       } catch (err) {
         console.error('[Wallet] Init error:', err);
       }
     }
-    
     init();
   }, []);
 
-  // Connect to wallet
+  // Cleanup Riften on unmount
+  useEffect(() => {
+    return () => {
+      riftenRef.current?.disconnect();
+    };
+  }, []);
+
+  // =========================================================================
+  // WalletConnect methods
+  // =========================================================================
+
   const connect = useCallback(async () => {
     setIsConnecting(true);
     setError(null);
     setPairingUri(null);
+    setConnectionMethod('walletconnect');
 
     try {
       const addrs = await wcConnect(DEFAULT_CHAIN, {
         onUri: (uri) => {
-          console.log('[Wallet] Got pairing URI');
+          console.log('[Wallet] Got WC pairing URI');
           setPairingUri(uri);
         },
         onConnected: (connectedAddrs) => {
-          console.log('[Wallet] Connected with addresses (raw):', connectedAddrs);
           const normalizedAddrs = normalizeAddresses(connectedAddrs);
-          console.log('[Wallet] Connected with addresses (normalized):', normalizedAddrs);
           setAddresses(normalizedAddrs);
           setIsConnected(true);
+          setWalletName('Cashonize');
           setPairingUri(null);
           setIsConnecting(false);
         },
@@ -204,10 +222,8 @@ export function WalletProvider({ children }: WalletProviderProps) {
         },
       });
       
-      // In case callbacks weren't triggered
       if (addrs && addrs.length > 0) {
-        const normalizedAddrs = normalizeAddresses(addrs);
-        setAddresses(normalizedAddrs);
+        setAddresses(normalizeAddresses(addrs));
         setIsConnected(true);
       }
     } catch (err: any) {
@@ -221,66 +237,143 @@ export function WalletProvider({ children }: WalletProviderProps) {
     }
   }, []);
 
-  // Disconnect wallet
+  // =========================================================================
+  // Riften Connect methods
+  // =========================================================================
+
+  const connectRiften = useCallback(() => {
+    // Disconnect any existing connection first
+    if (riftenRef.current) {
+      riftenRef.current.disconnect();
+      riftenRef.current.removeAllListeners();
+    }
+    if (isConnected && connectionMethod === 'walletconnect') {
+      wcDisconnect().catch(() => {});
+    }
+
+    setIsConnecting(true);
+    setError(null);
+    setPairingUri(null);
+    setConnectionMethod('riften');
+    setRiftenStatus('connecting');
+
+    const riften = new RiftenConnect({ network: 'chipnet' });
+    riftenRef.current = riften;
+
+    riften.on('statusChange', (status) => {
+      setRiftenStatus(status);
+      if (status === 'disconnected') {
+        // Only clear connection if we were previously connected via riften
+        // (avoid clearing when first connecting)
+      }
+    });
+
+    riften.on('walletReady', (info) => {
+      console.log('[Wallet] Riften wallet ready:', info.name);
+      setWalletName(info.name);
+      setIsConnected(true);
+      setIsConnecting(false);
+      setPairingUri(null);
+
+      // Save credentials for session restore
+      saveRiftenCredentials(riften.credentials);
+
+      // Set addresses from wallet's pubkeys
+      const tokenAddrs = riften.tokenAddresses;
+      const regularAddrs = riften.regularAddresses;
+      if (regularAddrs.length > 0) {
+        setAddresses(regularAddrs.map(a => ({ address: a })));
+      } else if (tokenAddrs.length > 0) {
+        // Fallback: use token addresses
+        setAddresses(tokenAddrs.map(a => ({ address: a })));
+      }
+    });
+
+    riften.on('addressesUpdated' as any, () => {
+      const regularAddrs = riften.regularAddresses;
+      if (regularAddrs.length > 0) {
+        setAddresses(regularAddrs.map(a => ({ address: a })));
+      }
+    });
+
+    riften.on('error', (err) => {
+      console.error('[Wallet] Riften error:', err);
+      setError(err.message);
+    });
+
+    riften.on('disconnected', () => {
+      if (connectionMethod === 'riften') {
+        setIsConnected(false);
+        setAddresses([]);
+        setBalance(null);
+        setWalletName(null);
+        setConnectionMethod(null);
+        saveRiftenCredentials(null);
+      }
+    });
+
+    const uri = riften.connect();
+    setPairingUri(uri);
+    console.log('[Wallet] Riften connect URI generated');
+  }, [isConnected, connectionMethod]);
+
+  // =========================================================================
+  // Shared methods
+  // =========================================================================
+
   const disconnect = useCallback(async () => {
     try {
-      await wcDisconnect();
+      if (connectionMethod === 'riften' && riftenRef.current) {
+        riftenRef.current.disconnect();
+        riftenRef.current.removeAllListeners();
+        riftenRef.current = null;
+        saveRiftenCredentials(null);
+      } else {
+        await wcDisconnect();
+      }
     } catch (err) {
       console.error('[Wallet] Disconnect error:', err);
     } finally {
       setIsConnected(false);
       setAddresses([]);
       setBalance(null);
+      setMusdBalance(null);
+      setMusdUtxos([]);
       setError(null);
       setPairingUri(null);
+      setConnectionMethod(null);
+      setWalletName(null);
+      setRiftenStatus('disconnected');
     }
-  }, []);
+  }, [connectionMethod]);
 
-  // Cancel a pending connection (before wallet approves)
   const cancelConnect = useCallback(() => {
     console.log('[Wallet] Canceling pending connection');
-    wcCancelPendingConnection();
+    if (connectionMethod === 'riften' && riftenRef.current) {
+      riftenRef.current.disconnect();
+      riftenRef.current.removeAllListeners();
+      riftenRef.current = null;
+    } else {
+      wcCancelPendingConnection();
+    }
     setIsConnecting(false);
     setPairingUri(null);
     setError(null);
-  }, []);
+    setConnectionMethod(null);
+    setRiftenStatus('disconnected');
+  }, [connectionMethod]);
 
   // Fetch balance from Electrum
-  // We use the token-aware address format to ensure we get all UTXOs including tokens
   const refreshBalance = useCallback(async () => {
-    if (!address) {
-      console.warn('[Wallet] Cannot refresh balance: no address');
-      return;
-    }
-
+    if (!address) return;
     setIsLoadingBalance(true);
     try {
-      // Convert to token-aware address format for querying
-      // This ensures we get all UTXOs (BCH + tokens) in one query
       let queryAddress = address;
-      try {
-        queryAddress = toTokenAddress(address);
-        console.log('[Wallet] Fetching balance for token address:', queryAddress);
-      } catch {
-        console.log('[Wallet] Fetching balance for:', address);
-      }
-      
+      try { queryAddress = toTokenAddress(address); } catch {}
       const result = await electrumFetchBalance(queryAddress);
       setBalance(result);
-      
-      console.log('[Wallet] Balance updated:', 
-        result.satoshis.toString(), 'sats,', 
-        result.tokens.size, 'token categories');
-        
-      // Log token details for debugging
-      if (result.tokens.size > 0) {
-        for (const [category, info] of result.tokens.entries()) {
-          console.log(`[Wallet] Token ${category.slice(0, 8)}...: ${info.fungible} FT, ${info.nfts} NFTs`);
-        }
-      }
     } catch (err: any) {
       console.error('[Wallet] Balance fetch error:', err);
-      // Don't set error state - balance fetch failures shouldn't block the UI
     } finally {
       setIsLoadingBalance(false);
     }
@@ -288,44 +381,19 @@ export function WalletProvider({ children }: WalletProviderProps) {
 
   // Fetch MUSD balance
   const refreshMusdBalance = useCallback(async () => {
-    if (!address) {
-      console.warn('[Wallet] Cannot refresh MUSD balance: no address');
-      return;
-    }
-
+    if (!address) return;
     setIsLoadingMusdBalance(true);
     try {
-      // Get MUSD category from coordinator
       const config = await getCoordinatorConfig();
       const musdCategory = config.musdCategory;
-      
-      // Get token address
       let queryAddress = address;
-      try {
-        queryAddress = toTokenAddress(address);
-      } catch {
-        // Use regular address if conversion fails
-      }
-      
-      // Fetch all UTXOs
+      try { queryAddress = toTokenAddress(address); } catch {}
       const provider = getElectrumProvider();
       const utxos = await provider.getUtxos(queryAddress);
-      
-      // Filter for MUSD
-      const musdOnlyUtxos = utxos.filter(
-        (u: Utxo) => u.token?.category === musdCategory
-      );
-      
-      // Sum MUSD balance
-      const total = musdOnlyUtxos.reduce(
-        (sum: bigint, u: Utxo) => sum + (u.token?.amount ?? 0n),
-        0n
-      );
-      
+      const musdOnlyUtxos = utxos.filter((u: Utxo) => u.token?.category === musdCategory);
+      const total = musdOnlyUtxos.reduce((sum: bigint, u: Utxo) => sum + (u.token?.amount ?? 0n), 0n);
       setMusdUtxos(musdOnlyUtxos);
       setMusdBalance(total);
-      
-      console.log(`[Wallet] MUSD balance: ${Number(total) / 1_000_000} MUSD (${musdOnlyUtxos.length} UTXOs)`);
     } catch (err: any) {
       console.error('[Wallet] MUSD balance fetch error:', err);
     } finally {
@@ -341,53 +409,82 @@ export function WalletProvider({ children }: WalletProviderProps) {
     }
   }, [address, isConnected, refreshBalance, refreshMusdBalance]);
 
-  // Sign message (for order signing)
-  // Also stores the recovered public key on the address for future use
+  // Sign message
   const signMessage = useCallback(async (params: SignMessageParams): Promise<SignMessageResult> => {
-    if (!isConnected || !address) {
-      throw new Error('Wallet not connected');
+    if (!isConnected || !address) throw new Error('Wallet not connected');
+
+    if (connectionMethod === 'riften' && riftenRef.current) {
+      const result = await riftenRef.current.signMessage(params.message, {
+        address: params.address,
+        userPrompt: 'Sign order for BCH Predict',
+      });
+      // Store public key on address
+      if (result.publicKey && addresses.length > 0) {
+        const updatedAddresses = [...addresses];
+        updatedAddresses[0] = { ...updatedAddresses[0], publicKey: result.publicKey };
+        setAddresses(updatedAddresses);
+      }
+      return result;
     }
 
     const result = await wcSignMessage(params);
-
-    // Store the public key on the address if we got one
     if (result.publicKey && addresses.length > 0) {
       const updatedAddresses = [...addresses];
       updatedAddresses[0] = { ...updatedAddresses[0], publicKey: result.publicKey };
       setAddresses(updatedAddresses);
-      console.log('[Wallet] Stored public key from signMessage:', result.publicKey.substring(0, 20) + '...');
     }
-
     return result;
-  }, [isConnected, address, addresses]);
+  }, [isConnected, address, addresses, connectionMethod]);
 
-  // Sign transaction (for settlement)
+  // Sign transaction
   const signTransaction = useCallback(async (
     wcTransactionObj: WcTransactionObject
   ): Promise<SignedTxObject | undefined> => {
-    if (!isConnected) {
-      throw new Error('Wallet not connected');
+    if (!isConnected) throw new Error('Wallet not connected');
+
+    if (connectionMethod === 'riften' && riftenRef.current) {
+      const result = await riftenRef.current.signTransaction(
+        wcTransactionObj.transaction as any,
+        wcTransactionObj.sourceOutputs as any,
+        {
+          userPrompt: wcTransactionObj.userPrompt,
+          broadcast: wcTransactionObj.broadcast,
+        },
+      );
+      // Compute txid: double-sha256 of raw tx bytes, reversed
+      const txBytes = hexToBin(result.signedTransactionHex);
+      const hash1 = sha256.hash(txBytes);
+      const hash2 = sha256.hash(hash1);
+      const txid = binToHex(hash2.reverse());
+      return {
+        signedTransaction: result.signedTransactionHex,
+        signedTransactionHash: txid,
+      };
     }
 
     return wcSignTransaction(wcTransactionObj);
-  }, [isConnected]);
+  }, [isConnected, connectionMethod]);
 
   // Context value
   const value: WalletState = {
     isConnecting,
     isConnected,
     error,
+    connectionMethod,
     address,
     tokenAddress,
     addresses,
     displayAddress,
+    walletName,
     balance,
     isLoadingBalance,
     musdBalance,
     musdUtxos,
     isLoadingMusdBalance,
     pairingUri,
+    riftenStatus,
     connect,
+    connectRiften,
     disconnect,
     cancelConnect,
     refreshBalance,
@@ -407,16 +504,11 @@ export function WalletProvider({ children }: WalletProviderProps) {
 // Hook
 // =============================================================================
 
-/**
- * Hook to access wallet state and methods
- */
 export function useWallet(): WalletState {
   const context = useContext(WalletContext);
-  
   if (context === undefined) {
     throw new Error('useWallet must be used within a WalletProvider');
   }
-  
   return context;
 }
 
