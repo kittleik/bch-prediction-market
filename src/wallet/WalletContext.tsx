@@ -29,6 +29,7 @@ import {
 import { fetchBalance as electrumFetchBalance, toTokenAddress, getElectrumProvider, type BalanceResult, type Utxo } from './electrum';
 import { getCoordinatorConfig } from '../services/coordinatorApi';
 import { RiftenConnect, type ConnectionStatus } from '@riftenlabs/riften-connect';
+import { hexToBin, sha256, binToHex } from '@bitauth/libauth';
 
 // =============================================================================
 // Types
@@ -442,15 +443,22 @@ export function WalletProvider({ children }: WalletProviderProps) {
     if (!isConnected) throw new Error('Wallet not connected');
 
     if (connectionMethod === 'riften' && riftenRef.current) {
-      // Use Riften Connect for signing
       const result = await riftenRef.current.signTransaction(
         wcTransactionObj.transaction as any,
         wcTransactionObj.sourceOutputs as any,
-        { userPrompt: wcTransactionObj.userPrompt },
+        {
+          userPrompt: wcTransactionObj.userPrompt,
+          broadcast: wcTransactionObj.broadcast,
+        },
       );
+      // Compute txid: double-sha256 of raw tx bytes, reversed
+      const txBytes = hexToBin(result.signedTransactionHex);
+      const hash1 = sha256.hash(txBytes);
+      const hash2 = sha256.hash(hash1);
+      const txid = binToHex(hash2.reverse());
       return {
         signedTransaction: result.signedTransactionHex,
-        signedTransactionHash: '', // Will be computed by caller if needed
+        signedTransactionHash: txid,
       };
     }
 
